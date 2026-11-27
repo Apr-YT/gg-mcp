@@ -87,7 +87,7 @@ adb 在 `D:\Kiln\platform-tools\adb.exe`（已入 PATH，`where adb` 可验）�
 
 | 分册 | 主题 | 条目 |
 |---|---|---|
-| `AGENTS.driver.md` | 驱动 / 内核模块 / hwbp / 隐蔽性 | 4, 20, 21, 22, 23, 24, 27, 28, 29, 31, 32, 33, 34, 43, 56, 58, 59 |
+| `AGENTS.driver.md` | 驱动 / 内核模块 / hwbp / 隐蔽性 | 4, 20, 21, 22, 23, 24, 27, 28, 29, 31, 32, 33, 34, 43, 56, 58, 59, 60 |
 | `AGENTS.agentd.md` | 设备端 agentd / 搜索引擎 / 会话 | 1, 5, 6, 7, 8, 9, 12, 13, 14, 16, 17, 19, 26, 30, 37, 38, 40, 41, 42, 44, 45, 46, 47, 49, 50, 52, 54, 55 |
 | `AGENTS.server.md` | PC server / wire 协议 / UI | 2, 10, 11, 15, 18, 25, 35, 36, 39, 48, 51, 53, 57 |
 
@@ -132,6 +132,9 @@ apk/ 悬浮窗 APK 与 ggtool/ UI Demo 线已于 2026-08-27 下线（commit bcdc
 同日更早：真机 itest 补验全绿（冻结/回滚两条用例改为确定性判据
 （SIGSTOP + 同页哨兵）后连跑 5 轮、每轮 67 条断言全绿）；删除旧 `scripts\deploy.bat`，
 真机纪律与约定里的调用入口统一为 `scripts\deploy.ps1`）。
+同日更晚：驱动册新增第 60 条（readdir 单全局 `old_filldir` 竞态在 64 位纯环境
+**0 vs 0、不可证伪**；含 tango32 翻译层前提与"要证伪需要什么机器"的条件；
+探针 mixed 模式见 `4ef5fa1`）。
 上一条校准：2026-11-12（真机 itest 补验全绿，10-23~11-10 十批设备端改动闭环；
 新增 54/55（agentd 册：AoB pattern 上限漂移、itest 靶点构造陷阱）、56（driver 册：
 rwproc 写不 fault-in 未驻留页且返回 0）、57（server 册：test_wire_io d3 的确定性条件））。

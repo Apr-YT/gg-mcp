@@ -432,4 +432,37 @@
      必须回归本条两个读数，并确认 X 型的 5/5 不被破坏。
      复测资产：`tests/integration/hwbp_smoke.c`（T08 打印 total/items）。
 
+60. **readdir 竞态（单全局 `old_filldir`）在本机不可证伪：0 vs 0（2026-11-27 真机实测）**
 
+   背景：内存模块 `hide_procfs_dir.h` 旧实现只有一个 `static filldir_t old_filldir;`——
+   `handler_pre` 每次命中都覆盖它，`my_filldir` 每次委托都读它。理论上 32 位进程
+   （compat_getdents → `compat_filldir`，写 `compat_linux_dirent`）与 64 位进程
+   （getdents64 → `filldir64`，写 `linux_dirent64`）并发 readdir 时会串用 actor，
+   一方拿到异类布局写出坏条目。2026-11-27 已把断点模块那套「按 `dir_context` 指针
+   索引的小表 + spinlock」逐字移植过来（`76a008e`），但**真机没跑出差异**：
+
+   | 模块 | 参数 | 32 位 errors | 64 位 errors |
+   |---|---|---|---|
+   | 旧 42,256 B（md5 `b5056496`，单全局） | 8 线程 × 2000 轮，两进程同时跑 | **0** | **0** |
+   | 旧 42,256 B（同上） | mixed：同进程内 legacy getdents + getdents64 对撞 | **0** | **0** |
+   | 新 44,224 B（md5 `2311b3fc`，ctx 小表） | 同上两组 | **0** | **0** |
+
+   **结论原样记录：0 vs 0，不可证伪。不要写成「修复已验证」。**
+
+   原因（这条比结论本身更有用）：Redmi myron 是 64 位纯环境 ——
+   `ro.product.cpu.abilist` 只有 **arm64-v8a**，32 位二进制由
+   `/system_ext/bin/tango_translator` + 内核 `tango32` 模块翻译执行
+   （`/proc/<pid>/exe -> /system_ext/bin/tango_translator`、`personality=0`，
+   `tango32` 自带 `filldir64`）。所以 32 位那侧的 readdir 在内核里同样落到
+   `filldir64` 一族，与 64 位同族：旧实现的全局永远只被写成同一个值，
+   跨 actor 串扰**构造不出来**。旁证：32 位那侧耗时是 64 位的 4~6 倍（翻译层开销）。
+
+   - 探针：`tests/integration/proc_readdir_race.c`（`mixed` 模式 + start/end 时间戳）。
+     32 位必须用 legacy `getdents(2)`，64 位用 `getdents64`；**别拿 getdents64 做
+     跨 ABI 对照**（32/64 位都走 `filldir64`，v1 因此误报过 16000 errors）。
+   - **要证伪这条缺陷需要什么机器**：真正的 AArch32 EL0 + `CONFIG_COMPAT`，
+     `ro.product.cpu.abilist` 含 `armeabi-v7a`，且 `/proc/<pid>/exe` 就是 32 位 ELF
+     本身（不是 translator）。满足后并发跑 `proc_readdir_race32 8 2000 mixed` 与
+     `proc_readdir_race64 8 2000`：旧版应出现非 0 errors，新版应为 0。
+   - 判定纪律：基线跑不出错时只能说「本环境不可证伪」，不能反推「代码没问题」——
+     单全局读写的竞态在源码层面是确定的（反汇编可见每次委托都 `ldr` 该全局）。
