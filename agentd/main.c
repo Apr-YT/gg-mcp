@@ -660,7 +660,16 @@ int main(int argc, char **argv) {
 
     /* 注意：g_eng 的清零与锁初始化已前移到参数解析之前（见 main() 开头），
      * 否则 --shell / --safe / --hwbp 会被这里的 memset 抹掉。 */
-    if (logpath) g_eng.logf = fopen(logpath, "a");
+    /* 日志里有节点路径/客户端行为等细节，不能是世界可读的 0644：
+     * 用 open(0600) 建（不是先建 644 再 chmod），并对历史遗留文件 fchmod 收紧。 */
+    if (logpath) {
+        int lfd = open(logpath, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+        if (lfd >= 0) {
+            fchmod(lfd, 0600);
+            g_eng.logf = fdopen(lfd, "a");
+            if (!g_eng.logf) close(lfd);
+        }
+    }
     log_msg("starting (port=%d driver=%s safe=%d)",
             port, dtype, g_eng.safe_mode);
 

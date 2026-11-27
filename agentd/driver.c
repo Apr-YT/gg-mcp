@@ -437,15 +437,17 @@ static int rwproc_open_node(gg_driver_t *d, const char *key, int want_kind) {
         snprintf(path, sizeof(path), "/proc/%s/%s", key, key);
         int fd = open(path, O_RDWR);
         if (fd < 0) {
+            /* 报错进日志、也随 gg_kernel_status 回客户端：不能带真实 path，
+             * 它就是 /proc/<key>/<key>。 */
             snprintf(d->last_error, sizeof(d->last_error),
-                     "open %s failed: %s", path, strerror(errno));
+                     "open /proc/<key>/<key> failed: %s", strerror(errno));
             return -1;
         }
         int kind = rwproc_node_kind(fd);
         if (kind != want_kind) {
             snprintf(d->last_error, sizeof(d->last_error),
-                     "%s is the %s module, not %s (GET_NUM_BRPS probe) — --rwproc-key / "
-                     "--rwproc-bp-key 配反了", path,
+                     "/proc/<key>/<key> is the %s module, not %s (GET_NUM_BRPS probe) — "
+                     "--rwproc-key / --rwproc-bp-key 配反了",
                      kind == RWPROC_KIND_BP ? "breakpoint" : "memory", want);
             close(fd);
             return -1;
@@ -467,7 +469,8 @@ static int rwproc_open_node(gg_driver_t *d, const char *key, int want_kind) {
         if (rwproc_node_kind(cand) == want_kind) {
             fd = cand;
             snprintf(d->last_error, sizeof(d->last_error),
-                     "auto-discovered %s node: %s", want, sub);
+                     "auto-discovered %s node: /proc/<%d-char name>", want,
+                     (int)strlen(de->d_name));
         } else {
             close(cand);
         }
@@ -566,8 +569,12 @@ int rwproc_attach(gg_driver_t *d) {
     /* 后端标识串拆开拼：二进制里不留 "rwproc33" 连续字面量（status JSON 值不变） */
     snprintf(d->ko_module, sizeof(d->ko_module), "%s%d", "rwproc", 33);
     snprintf(d->ko_version, sizeof(d->ko_version), "rwProcMem33");
+    /* 节点 key 不能出现在这里：ko_file 会进 agentd.log，也会随 gg_kernel_status
+     * 回给 PC 客户端。只保留长度，够判断"配没配/配了几位"，反推不出 key。
+     * （2026-11-27 修：原先拼的是 mem=<key> bp=<key>，日志与状态接口都是泄密面） */
     snprintf(d->ko_file, sizeof(d->ko_file),
-             "proc nodes: mem=%s bp=%s", d->rwproc_mem_key, d->rwproc_bp_key);
+             "proc nodes: mem=%d-hex bp=%d-hex",
+             (int)strlen(d->rwproc_mem_key), (int)strlen(d->rwproc_bp_key));
     d->ko_loaded = 1;
     return 0;
 }
