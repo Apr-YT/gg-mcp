@@ -111,6 +111,7 @@ struct ProcEntry {
 
 struct HitRow {
     uint64_t    addr = 0;
+    std::string addr_hex;   // 设备端本来就回字符串，刷新时存下来，别每帧再 snprintf
     std::string value;
     std::string value_hex;
 };
@@ -253,6 +254,11 @@ static ToolResult call_tool(gg::Session* sess, const char* name, const json& arg
 
 static const char* kTypeNames[] = {"byte", "word", "dword", "qword", "float", "double", "bytes"};
 static const char* kRegionNames[] = {"all", "anonymous", "writable"};
+/* 单页硬顶：与设备端一致（agentd/cmd_search.c: `if (limit > 10000) limit = 10000`）。
+ * 曾经 UI 提供 20000 档，多出的部分被设备静默截断，而翻页仍按 page_limit 步进 ——
+ * 3 万条结果时第 10001~20000 条永远翻不到（"第 X - Y" 行号也跟着错）。
+ * 两侧用同一个数字，别各写一份。 */
+static constexpr int kMaxPageLimit = 10000;
 
 static bool parse_num(const char* s, uint64_t* out) {
     if (!s) return false;
@@ -430,6 +436,10 @@ static void refresh_results(int limit) {
     // 结果数可能变小（refine / undo / 换搜索），offset 要夹回合法范围；
     // 否则会拉到空页，看起来像"结果没了"。
     if (limit <= 0) limit = 1000;
+    if (limit > kMaxPageLimit) limit = kMaxPageLimit;
+    /* offset 步进用的是 g_app.page_limit，请求用的是 limit —— 两者必须等大，
+     * 否则翻页会跳过被设备截断的那一段。这里顺手把 page_limit 收进硬顶内。 */
+    if (g_app.page_limit > kMaxPageLimit) g_app.page_limit = kMaxPageLimit;
     if (g_app.page_offset >= g_app.hit_total)
         g_app.page_offset = (g_app.hit_total > 0)
                           ? ((g_app.hit_total - 1) / limit) * limit : 0;
@@ -442,8 +452,8 @@ static void refresh_results(int limit) {
     if (q.data.contains("results") && q.data["results"].is_array()) {
         for (const auto& it : q.data["results"]) {
             HitRow h;
-            const std::string a = it.value("addr", std::string("0"));
-            h.addr = strtoull(a.c_str(), nullptr, 0);
+            h.addr_hex = it.value("addr", std::string("0"));
+            h.addr = strtoull(h.addr_hex.c_str(), nullptr, 0);
             h.value = it.value("value", std::string());
             h.value_hex = it.value("value_hex", std::string());
             g_app.hits.push_back(h);
@@ -696,23 +706,86 @@ static void do_unfreeze(uint64_t addr) {
     logf("[解冻] %s", a);
 }
 
-// 批量冻结：搜索结果往往是"同一个值的多个副本"，真正要冻的是全部。
-// 逐个 freeze（驱动侧一条命令一次），带上限防止误点把设备冻死。
-static void do_freeze_all() {
-    if (!g_app.sess || g_app.hits.empty()) { logf("[批量冻结] 没有结果"); return; }
+/* 批量冻结 / 批量写入的共享 job。
+ *
+ * 逐条 call_tool 的行为与异步化之前**完全一致**（顺序、参数、成功计数、
+ * short write 归类都不变），只是从 UI 线程搬到 worker —— 之前这两条是界面上
+ * 唯一无上界的 O(N) 阻塞循环：N 最多到 freeze_limit（滑条上限 5000），
+ * 每条一次 wire 往返，界面全程不重绘。
+ *
+ * 地址与值都在投递时快照：worker 绝不读 g_app（纪律同其它 post_*）。 */
+struct BatchJob {
+    std::vector<uint64_t> addrs;
+    char        value[128] = "";
+    int         type_idx = 2;
+    bool        write = false;      // true = gg_write，false = gg_freeze
+    int         ok = 0;
+    int         short_n = 0;        // 只读页 short write 计数（仅 write 用）
+};
+
+static void exec_batch(gg::Session* sess, BatchJob* j) {
+    for (size_t i = 0; i < j->addrs.size(); i++) {
+        char a[32];
+        snprintf(a, sizeof(a), "0x%llx", (unsigned long long)j->addrs[i]);
+        ToolResult r = call_tool(sess, j->write ? "gg_write" : "gg_freeze",
+                                 json{{"addr", a}, {"type", kTypeNames[j->type_idx]},
+                                      {"value", j->value}});
+        if (r.ok) j->ok++;
+        else if (j->write && r.err.find("short write") != std::string::npos) j->short_n++;
+    }
+}
+
+static void apply_batch(BatchJob* j) {
+    const int n = (int)j->addrs.size();
+    if (!j->write) {
+        logf("[批量冻结] %d/%d 成功（值=%s）", j->ok, n, j->value);
+        return;
+    }
+    logf("[批量写] %d/%d 成功（值=%s）%s", j->ok, n, j->value,
+         j->short_n ? "（有只读页 short write，属正常）" : "");
+    refresh_results(g_app.page_limit);
+    ui_publish("write_all");
+}
+
+/* 当前页前 N 条地址 + 值/类型快照。cap<=0 表示除 freeze_limit 外不额外设上限
+ * （冻结没有 500 硬顶，写入有 —— 与异步化之前一致）。 */
+static std::shared_ptr<BatchJob> make_batch_job(bool write, int cap) {
+    auto j = std::make_shared<BatchJob>();
     int n = (int)g_app.hits.size();
     if (n > g_app.freeze_limit) n = g_app.freeze_limit;
+    if (cap > 0 && n > cap) n = cap;
+    j->addrs.reserve(n);
+    for (int i = 0; i < n; i++) j->addrs.push_back(g_app.hits[i].addr);
+    snprintf(j->value, sizeof(j->value), "%s", g_app.write_input);
+    j->type_idx = g_app.type_idx;
+    j->write = write;
+    return j;
+}
+
+static void run_batch_now(const std::shared_ptr<BatchJob>& j) {
+    exec_batch(g_app.sess, j.get());
+    apply_batch(j.get());
+}
+
+static void post_batch(const std::shared_ptr<BatchJob>& j, const char* label) {
+    gg::Session* sess = g_app.sess;
+    g_runner.post(label,
+                  [sess, j] { exec_batch(sess, j.get()); },
+                  [j] { apply_batch(j.get()); });
+}
+
+// 批量冻结：搜索结果往往是"同一个值的多个副本"，真正要冻的是全部。
+// 逐个 freeze（驱动侧一条命令一次），带上限防止误点把设备冻死。
+// do_* 是同步入口（CLI --write-all / AI 指令用），post_* 是界面按钮用的。
+static void do_freeze_all() {
+    if (!g_app.sess || g_app.hits.empty()) { logf("[批量冻结] 没有结果"); return; }
     if (!g_app.write_input[0]) { logf("[批量冻结] 先在\"写入值\"里填目标值"); return; }
-    int okn = 0;
-    for (int i = 0; i < n; i++) {
-        char a[32];
-        snprintf(a, sizeof(a), "0x%llx", (unsigned long long)g_app.hits[i].addr);
-        ToolResult r = call_tool(g_app.sess, "gg_freeze",
-                                 json{{"addr", a}, {"type", kTypeNames[g_app.type_idx]},
-                                      {"value", g_app.write_input}});
-        if (r.ok) okn++;
-    }
-    logf("[批量冻结] %d/%d 成功（值=%s）", okn, n, g_app.write_input);
+    run_batch_now(make_batch_job(false, 0));
+}
+static void post_freeze_all() {
+    if (!g_app.sess || g_app.hits.empty()) { logf("[批量冻结] 没有结果"); return; }
+    if (!g_app.write_input[0]) { logf("[批量冻结] 先在\"写入值\"里填目标值"); return; }
+    post_batch(make_batch_job(false, 0), "批量冻结");
 }
 
 // 导出结果：搜到地址之后通常要拿去别处用（脚本、CE、自己的分析工具）。
@@ -761,24 +834,16 @@ static void do_write_all() {
         logf("[批量写] 值非法或为空: \"%s\"", g_app.write_input);
         return;
     }
-    int n = (int)g_app.hits.size();
-    if (n > g_app.freeze_limit) n = g_app.freeze_limit;
-    if (n > 500) n = 500;
-
-    int okn = 0, short_n = 0;
-    for (int i = 0; i < n; i++) {
-        char a[32];
-        snprintf(a, sizeof(a), "0x%llx", (unsigned long long)g_app.hits[i].addr);
-        ToolResult r = call_tool(g_app.sess, "gg_write",
-                                 json{{"addr", a}, {"type", kTypeNames[g_app.type_idx]},
-                                      {"value", g_app.write_input}});
-        if (r.ok) okn++;
-        else if (r.err.find("short write") != std::string::npos) short_n++;
+    run_batch_now(make_batch_job(true, 500));
+}
+static void post_write_all() {
+    if (!g_app.sess || g_app.hits.empty()) { logf("[批量写] 没有结果"); return; }
+    uint64_t v = 0;
+    if (!parse_num(g_app.write_input, &v)) {
+        logf("[批量写] 值非法或为空: \"%s\"", g_app.write_input);
+        return;
     }
-    logf("[批量写] %d/%d 成功（值=%s）%s", okn, n, g_app.write_input,
-         short_n ? "（有只读页 short write，属正常）" : "");
-    refresh_results(g_app.page_limit);
-    ui_publish("write_all");
+    post_batch(make_batch_job(true, 500), "批量写入");
 }
 
 // ===========================================================================
@@ -1337,6 +1402,38 @@ static json ui_run_cmd(const json& cmd) {
 //   400ms 心跳（写 ts，让 AI 知道我还活着）
 //   200ms 取指令（人等着看结果，要紧一点）
 //   900ms 跟随（比对设备侧结果数，发现 AI 改过就自动刷新）
+/* 跟随探测 job：只查设备侧 result_count，发现外部改动才拉页。
+ *
+ * 为什么必须异步：UI 线程直接发这条查询时，只要 worker 或**别的客户端**（AI 的
+ * MCP server）正在跑长操作，界面就跟着冻 —— Session::call_tool 整段持会话锁，
+ * 而 agentd 侧的 RESULT_COUNT 也不在快速通道里（要排 g_eng.mtx，见 agentd/main.c
+ * 的 fast-path 分支）。实测外部 pointer_scan 期间 UI 心跳出现过 0.8s 停顿。
+ * 改成 job 后 UI 线程只做 apply，不再等锁。 */
+struct FollowJob {
+    ToolResult tr;
+};
+
+static void exec_follow_count(gg::Session* sess, FollowJob* j) {
+    j->tr = call_tool(sess, "gg_result_count", json::object());
+}
+
+static void apply_follow_count(FollowJob* j) {
+    if (!j->tr.ok) return;
+    const int64_t remote = j->tr.data.value("count", (int64_t)0);
+    if (g_app.total_seen >= 0 && remote != g_app.total_seen) {
+        g_app.ai_note = "结果集被外部改动（" + std::to_string(g_app.total_seen) +
+                        " → " + std::to_string(remote) + "），已同步";
+        g_app.ai_note_t = ImGui::GetTime();
+        logf("[同步] 结果集外部变化 %lld -> %lld，自动刷新",
+             (long long)g_app.total_seen, (long long)remote);
+        /* 这里仍是同步拉页（评估第 5 条，本轮不动）：只在"确实变了"时才走，
+         * 不像 count 查询那样每 0.9s 一次。 */
+        refresh_results(g_app.page_limit);
+    }
+    g_app.total_seen = remote;
+    g_app.hit_total = remote;   // 顶上显示的数字也跟着对
+}
+
 static void ui_tick() {
     const double now = ImGui::GetTime();
 
@@ -1369,22 +1466,18 @@ static void ui_tick() {
 
     // 自动跟随：AI 那边搜过之后设备侧结果集会变，我这边不刷新就还是旧表格 ——
     // 人会以为 AI 没干活。只比对数字，不主动拉全量（拉 1000 条要几十毫秒）。
-    if (g_app.connected && g_app.sess && now - g_app.t_follow > 0.9) {
+    //
+    // 查询本身投给 worker（exec_follow_count），UI 线程只做 apply。
+    // 仍然保留 busy() 跳过：自己刚发的搜索正在跑时投递这条 count 没有意义 ——
+    // 它只会在 job 结束后拿到一个马上要被覆盖的数字，等于再白拉一页。
+    // 跳过时不动 t_follow，job 一结束下一帧立刻补一次跟随：空闲时行为不变。
+    if (g_app.connected && g_app.sess && !g_runner.busy() && now - g_app.t_follow > 0.9) {
         g_app.t_follow = now;
-        ToolResult r = call_tool(g_app.sess, "gg_result_count", json::object());
-        if (r.ok) {
-            const int64_t remote = r.data.value("count", (int64_t)0);
-            if (g_app.total_seen >= 0 && remote != g_app.total_seen) {
-                g_app.ai_note = "结果集被外部改动（" + std::to_string(g_app.total_seen) +
-                                " → " + std::to_string(remote) + "），已同步";
-                g_app.ai_note_t = now;
-                logf("[同步] 结果集外部变化 %lld -> %lld，自动刷新",
-                     (long long)g_app.total_seen, (long long)remote);
-                refresh_results(g_app.page_limit);
-            }
-            g_app.total_seen = remote;
-            g_app.hit_total = remote;   // 顶上显示的数字也跟着对
-        }
+        auto j = std::make_shared<FollowJob>();
+        gg::Session* sess = g_app.sess;
+        g_runner.post("结果集跟随",
+                      [sess, j] { exec_follow_count(sess, j.get()); },
+                      [j] { apply_follow_count(j.get()); });
     }
 }
 
@@ -1539,8 +1632,9 @@ static void draw_search_panel() {
 
     ImGui::SameLine();
     ImGui::SetNextItemWidth(90);
-    const char* limits[] = {"200", "500", "1000", "5000", "20000"};
-    const int limit_vals[] = {200, 500, 1000, 5000, 20000};
+    /* 上限 10000 = 设备端硬顶（见 kMaxPageLimit），输出改这一行时同步 agentd。 */
+    const char* limits[] = {"200", "500", "1000", "5000", "10000"};
+    const int limit_vals[] = {200, 500, 1000, 5000, kMaxPageLimit};
     int li = 2;
     for (int i = 0; i < 5; i++) if (limit_vals[i] == g_app.page_limit) li = i;
     if (ImGui::Combo("##lim", &li, limits, 5)) g_app.page_limit = limit_vals[li];
@@ -1596,24 +1690,30 @@ static void draw_results() {
         ImGui::TableSetupScrollFreeze(0, 1);
         ImGui::TableHeadersRow();
 
-        for (int i = 0; i < (int)g_app.hits.size(); i++) {
-            const HitRow& h = g_app.hits[i];
-            ImGui::TableNextRow();
-            ImGui::TableSetColumnIndex(0);
-            char abuf[32];
-            snprintf(abuf, sizeof(abuf), "0x%llx", (unsigned long long)h.addr);
-            ImGui::PushID(i);
-            bool sel = (g_app.hit_sel == i);
-            if (ImGui::Selectable(abuf, sel, ImGuiSelectableFlags_SpanAllColumns |
-                                                  ImGuiSelectableFlags_AllowDoubleClick)) {
-                g_app.hit_sel = i;
-                if (ImGui::IsMouseDoubleClicked(0)) do_read_one(h.addr);
+        /* 只画可见行：一页最多 10000 条，逐行 TableNextRow+Text 是每帧 O(n) 的
+         * 布局与顶点生成（万级行 = 每帧几万个 widget），而屏幕上一屏只看得见
+         * 二三十行。地址列用 refresh_results 预算好的 addr_hex，不再每帧 snprintf。 */
+        ImGuiListClipper clipper;
+        clipper.Begin((int)g_app.hits.size());
+        while (clipper.Step()) {
+            for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; i++) {
+                const HitRow& h = g_app.hits[i];
+                ImGui::TableNextRow();
+                ImGui::TableSetColumnIndex(0);
+                ImGui::PushID(i);
+                bool sel = (g_app.hit_sel == i);
+                if (ImGui::Selectable(h.addr_hex.c_str(), sel,
+                                      ImGuiSelectableFlags_SpanAllColumns |
+                                      ImGuiSelectableFlags_AllowDoubleClick)) {
+                    g_app.hit_sel = i;
+                    if (ImGui::IsMouseDoubleClicked(0)) do_read_one(h.addr);
+                }
+                ImGui::TableSetColumnIndex(1);
+                ImGui::TextUnformatted(h.value.c_str());
+                ImGui::TableSetColumnIndex(2);
+                ImGui::TextUnformatted(h.value_hex.c_str());
+                ImGui::PopID();
             }
-            ImGui::TableSetColumnIndex(1);
-            ImGui::TextUnformatted(h.value.c_str());
-            ImGui::TableSetColumnIndex(2);
-            ImGui::TextUnformatted(h.value_hex.c_str());
-            ImGui::PopID();
         }
         ImGui::EndTable();
     }
@@ -1644,12 +1744,13 @@ static void draw_actions() {
     ImGui::EndDisabled();
 
     ImGui::SameLine();
-    ImGui::BeginDisabled(g_app.hits.empty());
-    if (ImGui::Button("批量冻结前 N 条")) do_freeze_all();
+    /* busy 时连批量也禁用：它们已经是 job，允许排队就会一次点出两批同地址冻结/写入。 */
+    ImGui::BeginDisabled(g_app.hits.empty() || g_runner.busy());
+    if (ImGui::Button("批量冻结前 N 条")) post_freeze_all();
     ImGui::EndDisabled();
 
     ImGui::SameLine();
-    ImGui::BeginDisabled(g_app.hits.empty() || !g_app.write_input[0]);
+    ImGui::BeginDisabled(g_app.hits.empty() || !g_app.write_input[0] || g_runner.busy());
     if (g_app.confirm_write_all) {
         int n = (int)g_app.hits.size();
         if (n > g_app.freeze_limit) n = g_app.freeze_limit;
@@ -1658,7 +1759,7 @@ static void draw_actions() {
         snprintf(lbl, sizeof(lbl), "确认写 %d 条？", n);
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.72f, 0.24f, 0.20f, 1.0f));
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.85f, 0.32f, 0.26f, 1.0f));
-        if (ImGui::Button(lbl)) { do_write_all(); g_app.confirm_write_all = false; }
+        if (ImGui::Button(lbl)) { post_write_all(); g_app.confirm_write_all = false; }
         ImGui::PopStyleColor(2);
         ImGui::SameLine();
         if (ImGui::Button("取消##wa")) g_app.confirm_write_all = false;
