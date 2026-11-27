@@ -97,6 +97,12 @@ typedef struct gg_results {
     gg_exact_undo_t exact_undo[GG_FUZZY_UNDO_DEPTH];
     int       exact_undo_head;
     int       exact_undo_depth;
+
+    /* 并行搜索里 pthread_create 失败的 worker 数（0 = 全部正常）。
+     * >0 表示有 region 根本没被扫过 —— 结果"少了一块"却和"确实只有这么多"
+     * 长得一样，必须随响应下发（handler 的 degraded 字段），不许静默。
+     * 由 results_init 清零，search_* 在每轮扫描后写入。 */
+    int       worker_fail;
 } gg_results_t;
 
 void results_init(gg_results_t *r, size_t cap);

@@ -160,6 +160,11 @@ void h_search(int fd, uint32_t seq, cJSON *p) {
     cJSON *r = cJSON_CreateObject();
     cJSON_AddNumberToObject(r, "count", (double)found);
     cJSON_AddBoolToObject(r, "truncated", found >= (int64_t)g_eng.results.cap);
+    /* 并行 worker 没起来 → 有 region 没扫，count 只是"扫过的那部分"的命中数。
+     * 不标出来，调用方会把它当成完整结果（覆盖不全不许静默）。 */
+    cJSON_AddBoolToObject(r, "degraded", g_eng.results.worker_fail > 0 ? 1 : 0);
+    if (g_eng.results.worker_fail > 0)
+        cJSON_AddNumberToObject(r, "worker_fail", g_eng.results.worker_fail);
     send_ok(fd, GGCMD_SEARCH, seq, r);
     cJSON_Delete(r);
 }
@@ -185,6 +190,10 @@ void h_search_range(int fd, uint32_t seq, cJSON *p) {
     cJSON *r = cJSON_CreateObject();
     cJSON_AddNumberToObject(r, "count", (double)found);
     cJSON_AddBoolToObject(r, "truncated", found >= (int64_t)g_eng.results.cap);
+    /* 同 h_search：worker 创建失败 = 覆盖不全，必须显式降级 */
+    cJSON_AddBoolToObject(r, "degraded", g_eng.results.worker_fail > 0 ? 1 : 0);
+    if (g_eng.results.worker_fail > 0)
+        cJSON_AddNumberToObject(r, "worker_fail", g_eng.results.worker_fail);
     send_ok(fd, GGCMD_SEARCH_RANGE, seq, r);
     cJSON_Delete(r);
 }

@@ -9,6 +9,7 @@
 #include "third_party/cJSON.h"   /* results_deserialize 的 JSON 解析 */
 
 #include <math.h>
+#include <errno.h>       /* pthread_create 失败码（EAGAIN）要落进诊断日志 */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -312,15 +313,39 @@ static void *search_worker_main(void *arg) {
 }
 
 /* 并行执行: 调用方已填好 ws[i].rbegin/rend/hit_cap; 创建线程 → join → 合并到 r。
- * 返回合并总数; err 置 1 表示结果截断（达到 cap）。 */
+ * 返回合并总数; err 置 1 表示结果截断（达到 cap）。
+ * worker_fail 置为创建失败的 worker 数（0 = 全部正常）。
+ *
+ * ⚠ 只能 join **创建成功** 的线程。原实现不看 pthread_create 返回值就无条件
+ * join 栈上的 pthread_t 数组 —— 创建失败时那个槽位是未初始化的垃圾值，
+ * pthread_join 会把它当线程对象指针解引用（bionic 上就是 SIGSEGV），
+ * 一次 EAGAIN 能把整个 root 守护进程带崩。 */
 static uint64_t search_run_parallel(search_worker_t *ws, pthread_t *ths, size_t nt,
-                                    gg_results_t *r, int *err) {
+                                    gg_results_t *r, int *err, int *worker_fail) {
+    int started[GG_SEARCH_NTHREADS];
+    int nfail = 0;
+    int first_errno = 0;
     for (size_t i = 0; i < nt; i++) {
         ws[i].hits = NULL;
         ws[i].hits_n = 0;
-        pthread_create(&ths[i], NULL, search_worker_main, &ws[i]);
+        started[i] = 0;
+        errno = 0;
+        if (pthread_create(&ths[i], NULL, search_worker_main, &ws[i]) == 0) {
+            started[i] = 1;
+        } else {
+            nfail++;
+            if (!first_errno) first_errno = errno;
+        }
     }
-    for (size_t i = 0; i < nt; i++) pthread_join(ths[i], NULL);
+    if (nfail) {
+        /* 这些 region 没被读过：结果集是不完整的，调用方必须看到 degraded。 */
+        log_msg("search: %d/%zu worker threads failed to start (errno=%d %s) — "
+                "结果覆盖不全, 响应标 degraded",
+                nfail, nt, first_errno, first_errno ? strerror(first_errno) : "?");
+    }
+    for (size_t i = 0; i < nt; i++) {
+        if (started[i]) pthread_join(ths[i], NULL);
+    }
     uint64_t total = 0;
     for (size_t i = 0; i < nt; i++) {
         for (size_t j = 0; j < ws[i].hits_n; j++) {
@@ -329,6 +354,7 @@ static uint64_t search_run_parallel(search_worker_t *ws, pthread_t *ths, size_t 
         }
         free(ws[i].hits);
     }
+    if (worker_fail) *worker_fail = nfail;
     return total;
 }
 
@@ -514,6 +540,8 @@ int64_t search_exact(gg_driver_t *d, pid_t pid, gg_results_t *r,
                      const char *module) {
     int sz = vt_size(vtype);
     if (sz <= 0) return -1;
+    /* 任何提前返回都不能把上一轮的 worker_fail 留给调用方（会报假 degraded） */
+    r->worker_fail = 0;
 
     size_t nreg = 0;
     gg_map_region_t *regs = process_search_regions(pid, &nreg, region_type);
@@ -540,8 +568,9 @@ int64_t search_exact(gg_driver_t *d, pid_t pid, gg_results_t *r,
             ws[i].hit_cap = keep_cap;
         }
         search_split_regions(ws, nt, nreg);
-        int err = 0;
-        total = search_run_parallel(ws, ths, nt, r, &err);
+        int err = 0, wfail = 0;
+        total = search_run_parallel(ws, ths, nt, r, &err, &wfail);
+        r->worker_fail = wfail;
     }
     free(regs);
 
@@ -762,6 +791,7 @@ int64_t search_aob(gg_driver_t *d, pid_t pid, gg_results_t *r,
                    const uint8_t *pat, const uint8_t *mask,
                    size_t plen, int region_type, const char *module) {
     if (!pat || plen == 0 || plen > GG_AOB_PAT_MAX) return -1;
+    r->worker_fail = 0;   /* 同 search_exact：提前返回不留旧值 */
     int has_wild = 0;
     if (mask) {
         for (size_t i = 0; i < plen; i++) if (mask[i] != 0xFF) { has_wild = 1; break; }
@@ -793,8 +823,9 @@ int64_t search_aob(gg_driver_t *d, pid_t pid, gg_results_t *r,
             ws[i].hit_cap = keep_cap;
         }
         search_split_regions(ws, nt, nreg);
-        int err = 0;
-        total = search_run_parallel(ws, ths, nt, r, &err);
+        int err = 0, wfail = 0;
+        total = search_run_parallel(ws, ths, nt, r, &err, &wfail);
+        r->worker_fail = wfail;
     }
     free(regs);
 
@@ -818,6 +849,8 @@ int64_t search_range(gg_driver_t *d, pid_t pid, gg_results_t *r,
                      const char *module) {
     int sz = vt_size(vtype);
     if (sz <= 0) return -1;
+    /* 任何提前返回都不能把上一轮的 worker_fail 留给调用方（会报假 degraded） */
+    r->worker_fail = 0;
 
     /* double 输入本身受 2^53 限制；worker 内整数类型走 u64 比较不丢精度。
      *
@@ -861,8 +894,9 @@ int64_t search_range(gg_driver_t *d, pid_t pid, gg_results_t *r,
             ws[i].hit_cap = keep_cap;
         }
         search_split_regions(ws, nt, nreg);
-        int err = 0;
-        total = search_run_parallel(ws, ths, nt, r, &err);
+        int err = 0, wfail = 0;
+        total = search_run_parallel(ws, ths, nt, r, &err, &wfail);
+        r->worker_fail = wfail;
     }
     free(regs);
 
