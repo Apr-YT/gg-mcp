@@ -292,6 +292,16 @@ try {
 }
 if (-not $ready) { Write-Host "  警告: 未检测到就绪标记，仍请检查日志确认 agentd 已起" -ForegroundColor DarkYellow }
 
+# 6.5) 清理中转目录。/data/local/tmp 是世界可遍历的，里面 666 的 gdm/脚本副本
+#      既是可拷走的指纹，也没必要跨次留存；下次部署会 mkdir -p 重建。
+#      清不掉只警告，不让已经成功的部署因为这步失败。
+try {
+    Adb-Sh "su -c ""rm -rf $TmpDir""" | Out-Null
+    Write-Host "  已清理中转目录 $TmpDir"
+} catch {
+    Write-Host "  警告: 清理 $TmpDir 失败：$($_.Exception.Message)" -ForegroundColor DarkYellow
+}
+
 Write-Host ""
 Write-Host "== 部署完成 ==" -ForegroundColor Green
 Write-Host "启动 PC 端 MCP 服务器:"
