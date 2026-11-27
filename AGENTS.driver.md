@@ -619,3 +619,60 @@
      旧 .ko（66496B）里 `pid` 立即数是 0x648=1608，就是错布局构建的物证。
      改模块前先按 §9 校验构建配置，别把「构建树配置漂移」当成设备限制。
 
+   **R3：`CMD_SET_PROCESS_ROOT(10)` 与命令 13 同处理下线（2026-11-27）**
+   - 原实现（`proc_root.h` + `proc_root_auto_offset.h`）按编译期 `&task->real_cred +
+     g_real_cred_offset` 定位 cred，偏移靠「comm 字符串扫描 + `real_cred == cred`
+     相消」猜。两个前提在布局漂移下都不成立：comm 扫描会把任意 16 字节字符串命中
+     当真；`real_cred == cred` 在 `override_creds()` 期间必然不等。猜错的结果是
+     **直接改目标进程 cred 的 uid/gid/cap_\***，不报错。
+   - 处理：`DispatchCommand` 里 `case CMD_SET_PROCESS_ROOT: return -EOPNOTSUPP;`，
+     `OnCmdSetProcessRoot()`、`init_proc_root_offset()` 调用与两个头文件一并删除
+     （全仓已核：除被注释的 `test.h` 两行外无其他调用点），命令号 10 保留不复用。
+   - 将来若确实需要提权：只做**调用者自提权**——
+     `commit_creds(prepare_kernel_cred(current))`，并要求 pid==getpid，**不做任意 pid**。
+     两者都是 `EXPORT_SYMBOL`；且 6.12 的 `prepare_kernel_cred(NULL)` 会
+     `WARN_ON_ONCE(!daemon)` 直接返回 NULL，所以实参必须是 `current`。
+   - agentd 侧只有 `RWPROC_CMD_SET_PROCESS_ROOT = 10` 的声明、无调用点（护栏按 WARN 报）。
+
+   **R6：`init_vm_file_offset()` 改差值语义（2026-11-27）**
+   - 旧实现在命中的瞬间对**扫描变量** `g_vm_file_offset` 累加
+     （`g += 2*8 + vm_pgoff_offset + 8`）——「扫描位置」和「结果」是同一个变量，
+     命中一次就把 for 的递增/上界语义破坏掉；而 `g_init_vm_file_offset_success`
+     已经置位，于是静默缓存一个错偏移，后续 `get_vm_file()` 按错位读指针。
+   - 现在抽出 `accept_vm_file_offset()`：先算候选的绝对偏移
+     `found = accurate_offset + 2*8 + vm_pgoff_offset + 8`，再取差值
+     `g_vm_file_offset = found - compiled`（`compiled = &vma->vm_file - vma`，
+     正是消费侧 `get_vm_file()` 需要的修正量）；校验 `IS_ERR_OR_NULL(found)`
+     与 8 字节对齐，不过就继续扫下一个候选、不污染 g。
+   - 两个分支（6.1.75+ 的 `VMA_ITERATOR` 与旧的 `mm->mmap` 链）同改，避免只修一半。
+   - **真机读数（2026-11-27，重插设备后闭环）**：
+     - `CMD10` 经串口探针 `r36probe <node> raw 10` → `ret=-1 errno=95(EOPNOTSUPP)`；
+       调用前后 `uptime` 同一秒、load average 不变，`dmesg | tail` 无 oops。
+     - maps 列表（走 `get_vm_file()` → 差值语义的 `g_vm_file_offset`）：
+       `MAPS_COUNT=116`、`MAPS_LIST=116`，条目里的路径是
+       `/system/lib64/libc++.so`、`/system/lib64/libnetd_client.so` 等真实映射，
+       无野指针、无 oops。说明 `g = found - compiled` 与旧累加语义在设备上等价，
+       但不再破坏扫描变量的递增语义。
+     - `run_itest.ps1` → `ITEST ALL PASS`；`check_stealth.sh` 24 PASS / 1 FAIL，
+       唯一 FAIL 是 `agentd fd 表有 1 个节点链接`（bp 模块的 proc fd 常驻，
+       脚本第 6 项注释里早已登记为已知暴露面，本轮无变化）。
+
+   **构建 config 强制检查：已落地（2026-11-27）**
+   - 新增 `scripts/ko_layout_assert.h`：把设备 BTF 的 12 项布局（`sizeof(task_struct)`
+     + 11 个关键字段偏移）写成 `_Static_assert`。
+   - `build_hwbp_ko.sh`（步骤 4.5）与 `build_rwproc_ko.sh`（构建前）都会编一个探针
+     模块 include 该头文件：任一项不等即编译失败，脚本打印 `GG_LAYOUT mismatch`
+     并 `exit 1` —— **配置漂移不再能编出 .ko**。本次两模块构建均打印
+     `OK: 12 项布局与设备 BTF 一致`。
+   - 探针是完整模块（`MODULE_LICENSE("GPL")`），否则 modpost 会以
+     `missing MODULE_LICENSE()` 报错，看起来像布局校验失败（已踩过一次）。
+   - 换设备/换内核版本时，先用设备 `/sys/kernel/btf/vmlinux` 取新值改这个头文件。
+
+   **ko-sync：Makefile 与生成物收口（2026-11-27）**
+   - `build_rwproc_ko.sh` 不再自己 `printf` 一份 Makefile，改成从 `ko/rwProcMem33/`
+     快照 `cp` —— 快照是唯一事实源。历史上「脚本写一份、快照一份」使
+     `check_ko_src_sync.py` 常态报 Makefile 漂移（实际 flags 完全一致，只差注释）。
+   - `*.mod.c` 是 modpost 生成物，已从 `ko/` 删除；`check_ko_src_sync.py` 与
+     `sync_ko_src.py` 都加 `GENERATED_SUFFIXES = (".mod.c", ".mod.o")` 排除。
+     现在护栏输出 `OK (180 source files identical)`。
+

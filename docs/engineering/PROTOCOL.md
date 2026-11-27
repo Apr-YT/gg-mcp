@@ -106,7 +106,8 @@ read(fd, buf, 33 + data_size);   // 头在 buf[0..32]，数据区在 buf[33..]
 | 5 | CLOSE_PROCESS | param1=句柄 |
 | 6 / 7 | GET_PROCESS_MAPS_COUNT / LIST | **未接入**（maps 走 `/proc/<pid>/maps` 自行解析），全仓无调用点 |
 | 8 | CHECK_PROCESS_ADDR_PHY | **未接入** |
-| 9–12 | GET_PID_LIST / SET_PROCESS_ROOT / GET_PROCESS_RSS / GET_PROCESS_CMDLINE_ADDR | **未接入** |
+| 9 / 11 / 12 | GET_PID_LIST / GET_PROCESS_RSS / GET_PROCESS_CMDLINE_ADDR | **未接入** |
+| 10 | SET_PROCESS_ROOT | **已下线（2026-11-27，R3）**：`DispatchCommand` 返回 `-EOPNOTSUPP`(95)，实现（`proc_root.h` / `proc_root_auto_offset.h`）已删除，命令号保留不复用。将来若需要提权，只做调用者自提权（`commit_creds(prepare_kernel_cred(current))`，要求 pid==getpid），不做任意 pid |
 | 13 | HIDE_KERNEL_MODULE | 从 `/proc/modules` 与 sysfs 摘除自身 |
 | 14 | ANON_GET_FD | 在当前进程装匿名 inode fd，返回值=fd 号（环通道用） |
 | 15 / 16 | GGTOUCH_TAP / GGTOUCH_SWIPE | display 坐标，驱动内换算 raw 后注入 input；结构 12 / 20 字节 |

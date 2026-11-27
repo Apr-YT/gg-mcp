@@ -125,7 +125,32 @@ adb 在 `D:\Kiln\platform-tools\adb.exe`（已入 PATH，`where adb` 可验）�
 apk/ 悬浮窗 APK 与 ggtool/ UI Demo 线已于 2026-08-27 下线（commit bcdcf1f，可从 git 历史恢复）。
 旧版工作区指令（apk/ggtool 时代）归档在 `docs/archive/AGENTD_HISTORY.md`。
 
-本文件最后校准：2026-11-27（**P0 收口：多线程串台 + 命令 13 下线**：① `CMD_INST_PROCESS_HWBP_ALL(13)`
+本文件最后校准：2026-11-27（**R3/R6 + 偏移归因收口**：① `CMD_SET_PROCESS_ROOT(10)`
+与命令 13 同处理下线——`DispatchCommand` 返回 `-EOPNOTSUPP`，实现（`proc_root.h` /
+`proc_root_auto_offset.h`）整段删除，命令号 10 保留；将来若需提权只做调用者自提权
+`commit_creds(prepare_kernel_cred(current))` 且要求 pid==getpid。② `init_vm_file_offset()`
+的 `g_vm_file_offset += …` 改差值语义 `g = found - compiled`，加 `IS_ERR_OR_NULL` 与
+8 字节对齐校验，两个分支同改。③ 文档口径改正：那 3 次硬重启 = 命令 13（A/B 表见
+`AGENTS.driver.md` 第 64 条：2 线程×1 次两组都 2/2，而 2×500 旧口径 501/1000、
+6×3000 旧口径 3082/18000）；`task_struct` 偏移问题的根因是**构建 config 漂移**
+（旧 .ko 的 `pid` 立即数 0x648=1608），不是「设备上编译期偏移不可用」——用设备
+config 重建后 11 个字段偏移与设备 BTF **逐个相等**（`HWBP_INVARIANTS.md` §9.1）。
+④ **构建必须用设备 config，且已变成强制检查**：`scripts/ko_layout_assert.h` 把设备 BTF 的
+12 项布局写成 `_Static_assert`，`build_hwbp_ko.sh`（步骤 4.5）与 `build_rwproc_ko.sh`
+（构建前）各编一个探针模块 include 它，任一不等即 `GG_LAYOUT mismatch` + `exit 1`。
+⑤ ko-sync 收口：`build_rwproc_ko.sh` 改为 `cp` 快照里的 Makefile（快照是唯一事实源），
+`*.mod.c`（modpost 生成物）从 `ko/` 删除并被 `check_ko_src_sync.py` / `sync_ko_src.py`
+按 `GENERATED_SUFFIXES` 排除，护栏现为 `OK (180 source files identical)`。
+⑥ `tests/unit/test_watch.c` 的 `rwproc_hwbp_get_hits` 桩补齐第 6 参（`uint64_t *flags`，
+降级位）+ 新增降级位透传用例 —— 这是当时 `run_tests.bat` 唯一的编译失败点。
+**真机闭环（同日，设备重插后）**：两模块用设备 config 重编（61248 / 43144 字节，
+无 `.debug_*`、无构建机路径、`this_module=0x640`），CMD10 → `errno=95 EOPNOTSUPP`
+且 `uptime` 连续、无 oops；maps 列表 116 条、路径为 `/system/lib64/*.so` 真实映射
+（差值语义的 `vm_file` 偏移正确）；`run_itest.ps1` → ITEST ALL PASS；
+`check_stealth.sh` 24 PASS / 1 FAIL（唯一 FAIL 是 bp 模块 proc fd 常驻，脚本里早登记
+为已知暴露面）。9 道结构护栏全绿。
+
+上一条校准：2026-11-27（**P0 收口：多线程串台 + 命令 13 下线**：① `CMD_INST_PROCESS_HWBP_ALL(13)`
 改 `-EOPNOTSUPP`、实现整段删除——它走 `group_leader`/`next_thread` inline，错布局下把 `mm` 当
 `task_struct` 遍历，调用即崩，agentd 本来也不用它（用户态枚举 `/proc/<pid>/task` 逐线程注册）。
 ② step 归属由 tid 数字改 `task_struct *` 指针身份，tid 一律 `__task_pid_nr_ns()`。真机 A/B（其余

@@ -142,6 +142,15 @@ make M=/mnt/d/project/workbuddy/GG-mcp/build/rwProcMem33/hwBreakpointProcModule/
    `pahole -C task_struct /tmp/dev.btf` + `probe.c` 的 `offsetof` 数组比对）。
 3. 只要发现 `pid` 不是 0x708（1800），**整批偏移都不可信**，不要部署。
 
+> **✅ 已落地（2026-11-27）**：上面 1–3 已不再只是人工纪律。
+> `scripts/ko_layout_assert.h` 把下列 12 项（§9.1 第三列）写成 `_Static_assert`，
+> `build_hwbp_ko.sh`（步骤 4.5）与 `build_rwproc_ko.sh`（构建前）各编一个探针模块
+> include 它 —— 任一项不等即编译失败，脚本打印 `GG_LAYOUT mismatch` 并 `exit 1`。
+> 本次两模块构建均输出 `OK: 12 项布局与设备 BTF 一致`。
+> 事故形态复盘：`DEVCONF` 传给脚本是对的，但此前有别的实验把 `/root/gki/.config`
+> 换成了 AOSP 默认 config，后续构建沿用了它；现在这类污染在编译期就会被拦下。
+> 换设备/换内核版本时，先用设备 BTF 取新值改这个头文件。
+
 ### 9.3 与 step-over 的关系（R2，2026-11-27）
 
 - `step_pending` 的归属改成 `task_struct *` 指针比较（`step_task == current`），
