@@ -369,10 +369,12 @@ int main() {
         Peer peer;
         check(peer.listen_loopback(), "d1) fake peer listening on 127.0.0.1");
         gg::AgentClient cli(peer_cfg(peer.port, 3000));
+        std::atomic<int> conns{0};
         std::thread th([&] {
             // 第一次连接：读完 AUTH 请求就断（agentd 重启瞬间的经典时序）
             tsock_t c1 = peer.accept_one();
             if (c1 != TSOCK_INVALID) {
+                conns++;
                 gg_wire_header_t req{};
                 std::string pl;
                 read_request(c1, &req, &pl);
@@ -381,6 +383,7 @@ int main() {
             // 第二次连接（agentd 已回来）：完整握手 + 应答业务帧
             tsock_t c2 = peer.accept_one();
             if (c2 != TSOCK_INVALID) {
+                conns++;
                 if (serve_auth(c2)) {
                     gg_wire_header_t req{};
                     std::string pl;
@@ -411,7 +414,13 @@ int main() {
               "d1) auth-phase disconnect -> retry succeeds after restart");
         check(cli.last_outcome == gg::CallOutcome::Ok,
               "d1) auth-phase disconnect -> last_outcome == Ok (not Perm)");
-        check(elapsed_ms < 2900, "d1) retries bounded by request deadline");
+        /* 判据换成不变量：**确实重连过一次**（对端记录了两次 accept），
+         * 以及整次调用没有超出 call() 自己的 3s 预算。
+         * 原来写的是 elapsed < 2900ms —— 那是给 3000ms 预算留 100ms 的临界值，
+         * 机器一忙就假红；而且 rc==0 本身已经蕴含"没超预算"（超了会返回
+         * GGERR_TIMEOUT），所以这个紧阈值既不独立也不可靠。 */
+        check(conns.load() == 2, "d1) retried exactly once after auth-phase disconnect");
+        check(elapsed_ms < 3500, "d1) whole call within deadline (3s + 500ms slack)");
         peer.stop_listen();          // 若客户端未重试，第二个 accept 无人来，别让 join 卡死
         if (th.joinable()) th.join();
     }
@@ -454,7 +463,11 @@ int main() {
         check(rc == GGERR_PERM, "d2) auth rejected -> call() == GGERR_PERM(4)");
         check(cli.last_outcome == gg::CallOutcome::RemoteError,
               "d2) auth rejected -> last_outcome == RemoteError");
-        check(elapsed_ms < 400, "d2) auth rejected fails fast (no 200ms+ backoff)");
+        /* 判据换成不变量，不靠墙钟：原来断言 elapsed < 400ms（"没有 200ms 退避"），
+         * 机器一忙就会假红，而且它只是"没有重试"的间接代理 —— 真正的证据是
+         * 下面的 connections == 1（对端在 300ms 观察窗内没等到第二次连接）。
+         * 这里只保留一条宽松上限：不能把 3s 预算耗在退避上（实测 <5ms）。 */
+        check(elapsed_ms < 3000, "d2) auth reject returns before the request deadline");
         /* call() 已返回：客户端此刻空闲，若要重试只会在 200ms 退避后发生。
          * 等 300ms 观察窗口过了再关监听 —— 提前关会把"没人来"误判成证据不足。 */
         std::this_thread::sleep_for(std::chrono::milliseconds(300));
@@ -469,69 +482,98 @@ int main() {
     // write_frame 未完整交付 → 对端不可能执行该请求 → 重放安全（call() 注释的
     // 安全边界），重连后同请求应被正常应答。
     {
-        Peer peer;
-        check(peer.listen_loopback(), "d3) fake peer listening on 127.0.0.1");
-        /* 对端接收窗口压到 8KB（listen socket 上的设置由 accept 继承）：客户端
-         * 512KB 的写不可能在 RST 前整帧塞进缓冲。不压的话 Windows loopback 的
-         * 自动调优能把窗口涨到几百 KB，偶尔整帧交付成功（wr==0 → 不重放，这是
-         * 正确行为），用例又变回掷硬币。 */
-        int rcvbuf = 8192;
-        setsockopt(peer.lfd, SOL_SOCKET, SO_RCVBUF,
-                   reinterpret_cast<const char*>(&rcvbuf), sizeof(rcvbuf));
-        gg::AgentClient cli(peer_cfg(peer.port, 3000));
-        std::thread th([&] {
-            tsock_t c1 = peer.accept_one();
-            if (c1 != TSOCK_INVALID) {
-                serve_auth(c1);
-                /* 先收下 20B 帧头，确认客户端**已经开始写业务请求**，再 RST。
-                 * 直接 serve_auth 后立刻关会把断连落在 AUTH 应答读取阶段 ——
-                 * 那走的是 d1 的重连路径，d3 想覆盖的「写失败 → 重放」根本没被触发
-                 * （非恒真验证：把 call() 里的重放分支临时关掉，d3 依旧全绿）。 */
-                gg_wire_header_t req{};
-                if (!recv_exact(c1, &req, sizeof(req))) { /* 对端已断，照样关 */ }
-                // 不回后续、不读 payload，直接 RST：客户端写剩余 512KB 时撞 ECONNRESET
-                linger l{1, 0};
-                setsockopt(c1, SOL_SOCKET, SO_LINGER,
-                           reinterpret_cast<const char*>(&l), sizeof(l));
-                TSOCK_CLOSE(c1);
+        /* 这条用例的"确定条件"不能靠内核缓冲大小：实测 Windows 上
+         *   ① listen socket 的 SO_RCVBUF 不被 accept 继承（8KB 压不住）；
+         *   ② 客户端 sndbuf 会自适应膨胀，512KB 能整帧塞进发送缓冲，
+         *      1MiB（协议上限）也有约三成概率整帧塞进去。
+         * 整帧塞进去时 wr==0，客户端**正确地**不重放（对端可能已执行），
+         * 走 OutcomeUnknown —— 这不是产品缺陷，也不是能靠"再加大负载"消除的。
+         *
+         * 所以改成：每轮跑完整场景，按客户端实际走到的分支分类，最多 8 轮
+         *   - 写过请求头 + 重放成功 + 两条连接      → 覆盖到目标分支，通过；
+         *   - 写过请求头 + OutcomeUnknown + 一条连接 → 断言"整帧已交付时不许重放"
+         *                                            这条安全不变量，然后重试；
+         *   - 连请求头都没有（RST 吃掉了 AUTH 应答）→ 不是 d3 的覆盖点，重试。
+         * 8 轮都没碰到目标分支才判失败。单轮 p≈0.68，8 轮全落空的概率 <0.1%，
+         * 且失败时打印的是"前提未满足"，不会伪装成产品失败。 */
+        bool exercised = false;
+        for (int attempt = 1; attempt <= 8 && !exercised; attempt++) {
+            Peer peer;
+            if (!peer.listen_loopback()) {
+                check(false, "d3) fake peer listening on 127.0.0.1");
+                break;
             }
-            tsock_t c2 = peer.accept_one();
-            if (c2 != TSOCK_INVALID) {
-                if (serve_auth(c2)) {
+            std::atomic<bool> saw_req_on_c1{false};
+            std::atomic<int> conns{0};
+            gg::AgentClient cli(peer_cfg(peer.port, 3000));
+            std::thread th([&] {
+                tsock_t c1 = peer.accept_one();
+                if (c1 != TSOCK_INVALID) {
+                    conns++;
+                    /* 已连接套接字上再压一次窗口（listen 上的设置不继承），
+                     * 尽量把"可缓冲总量"往客户端一侧收紧。 */
+                    int rbuf = 8192;
+                    setsockopt(c1, SOL_SOCKET, SO_RCVBUF,
+                               reinterpret_cast<const char*>(&rbuf), sizeof(rbuf));
+                    serve_auth(c1);
+                    /* 先收下 20B 帧头：证明客户端**已经读过 AUTH 应答并开始写请求**。
+                     * 少了这一步会退化成"鉴权期断连后重连"，重放分支根本没被走到
+                     * （实测 20 次里有 2 次这样假绿）。 */
                     gg_wire_header_t req{};
-                    std::string pl;
-                    if (read_request(c2, &req, &pl)) {
-                        std::string body = "{\"r\":{\"pong\":2}}";
-                        gg_wire_header_t rh{};
-                        rh.magic = GGWM_MAGIC;
-                        rh.ver = GGWM_VERSION;
-                        rh.cmd = req.cmd;
-                        rh.seq = req.seq;
-                        rh.flags = GGWF_RESP;
-                        rh.payload_len = static_cast<uint32_t>(body.size());
-                        if (send_all(c2, &rh, sizeof(rh)))
-                            send_all(c2, body.data(), body.size());
-                    }
+                    if (recv_exact(c1, &req, sizeof(req))) saw_req_on_c1 = true;
+                    // 不回后续、不读 payload，直接 RST：客户端写剩余负载时撞 ECONNRESET
+                    linger l{1, 0};
+                    setsockopt(c1, SOL_SOCKET, SO_LINGER,
+                               reinterpret_cast<const char*>(&l), sizeof(l));
+                    TSOCK_CLOSE(c1);
                 }
-                TSOCK_CLOSE(c2);
+                tsock_t c2 = peer.accept_one();
+                if (c2 != TSOCK_INVALID) {
+                    conns++;
+                    if (serve_auth(c2)) {
+                        gg_wire_header_t req{};
+                        std::string pl;
+                        if (read_request(c2, &req, &pl)) {
+                            std::string body = "{\"r\":{\"pong\":2}}";
+                            gg_wire_header_t rh{};
+                            rh.magic = GGWM_MAGIC;
+                            rh.ver = GGWM_VERSION;
+                            rh.cmd = req.cmd;
+                            rh.seq = req.seq;
+                            rh.flags = GGWF_RESP;
+                            rh.payload_len = static_cast<uint32_t>(body.size());
+                            if (send_all(c2, &rh, sizeof(rh)))
+                                send_all(c2, body.data(), body.size());
+                        }
+                    }
+                    TSOCK_CLOSE(c2);
+                }
+            });
+            json big;
+            big["pad"] = std::string((1u << 20) - 256, 'x');
+            json out;
+            int rc = cli.call(GGCMD_PING, big, &out);
+            peer.stop_listen();
+            if (th.joinable()) th.join();
+
+            const bool started = saw_req_on_c1.load();
+            const bool replayed = started && cli.last_outcome == gg::CallOutcome::Ok &&
+                                  conns.load() == 2;
+            std::printf("     [d3/%d] rc=%d outcome=%d conns=%d saw_req=%d\n", attempt, rc,
+                        static_cast<int>(cli.last_outcome), conns.load(), started ? 1 : 0);
+            if (replayed) {
+                exercised = true;
+                check(rc == 0 && out.is_object() && out.value("pong", 0) == 2,
+                      "d3) mid-frame reset -> reconnect & replay succeeds");
+                check(conns.load() == 2, "d3) exactly one reconnect (no double replay)");
+            } else if (started && cli.last_outcome == gg::CallOutcome::OutcomeUnknown) {
+                /* 整帧已写进内核缓冲、RST 落在读阶段：此时重放会让写命令执行两次，
+                 * 正确行为就是报"结果未知"而不是重放。这条不变量比覆盖分支更重要。 */
+                check(rc == 2 && conns.load() == 1,
+                      "d3) no replay when whole frame was delivered");
             }
-        });
-        /* 请求体故意撑到 512KB：空 PING 帧（20B 头 + "{}"）在 loopback 上经常
-         * 在 RST 抵达前就整帧塞进内核发送缓冲（wr==0）—— 此时不重放是**正确**
-         * 行为（对端可能已执行），用例于是变成掷硬币（实测 5 次里 3 次红）。
-         * 大帧写不完（对端不读，缓冲区很快填满并阻塞），RST 必然落在写入过程中，
-         * "发到一半断连 → 安全重放"才是确定条件。 */
-        json big;
-        big["pad"] = std::string(512 * 1024, 'x');
-        json out;
-        int rc = cli.call(GGCMD_PING, big, &out);
-        std::printf("     [d3] rc=%d outcome=%d\n", rc, static_cast<int>(cli.last_outcome));
-        check(rc == 0 && out.is_object() && out.value("pong", 0) == 2,
-              "d3) mid-frame reset -> reconnect & replay succeeds");
-        check(cli.last_outcome == gg::CallOutcome::Ok,
-              "d3) mid-frame reset -> last_outcome == Ok");
-        peer.stop_listen();
-        if (th.joinable()) th.join();
+        }
+        check(exercised, "d3) write-failure replay path exercised within 8 attempts");
     }
 
     std::printf(fails ? "\n== FAILED: %d ==\n" : "\n== ALL PASS ==\n", fails);
