@@ -25,6 +25,9 @@ build/ko/_dev/
 
 # 部署生成物：由 scripts/deploy.ps1 写入（含设备 wire_key，绝不能入库）
 configs/gg-ghost.json
+# PC 侧的驱动节点 key 副本：deploy.ps1 写，结构护栏 check_key_plaintext.py 读。
+# 与设备 /data/adb/GG-Ghost/agentd.conf 同内容，绝不入库。
+configs/agentd.local.conf
 
 # 设备端部署目录
 *.kpm

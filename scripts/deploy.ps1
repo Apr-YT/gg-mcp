@@ -138,6 +138,12 @@ Adb-Sh "su -c ""chmod 600 $DevDir/agentd.conf""" | Out-Null
 # 复制完立刻删掉中转副本 —— 它跨次部署会一直留在 /data/local/tmp 里
 Adb-Sh "su -c ""rm -f $TmpDir/agentd.conf""" | Out-Null
 Remove-Item $confTmp -Force
+# PC 侧留一份同内容副本：结构护栏 tests\unit\check_key_plaintext.py 拿真 key 去
+# grep 仓库，才能发现「设备换了 key、仓库某处还硬编码着旧值」这类假绿。
+# 该文件已 gitignore；ACL 收紧到当前用户，别让同机其他账户读到。
+$localConf = Join-Path $Root "configs\agentd.local.conf"
+"RWPROC_MEM_KEY=$RwprocMemKey`nRWPROC_BP_KEY=$RwprocBpKey" | Set-Content -NoNewline -Encoding ascii $localConf
+try { icacls $localConf /inheritance:r /grant:r ("{0}:(R,W)" -f $env:USERNAME) | Out-Null } catch { }
 
 # 2) KO 内核驱动（可跳过）
 if (-not $SkipKo) {
