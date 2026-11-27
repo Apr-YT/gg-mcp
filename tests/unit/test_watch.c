@@ -29,14 +29,19 @@ static void check(int cond, const char *m) {
 static rwproc_hwbp_hit_item_t g_hits[MOCK_MAX];
 static int g_real = 0;
 static int g_get_calls = 0;
+static uint64_t g_flags = 0;      /* 模拟模块回传的 GG_HWBP_FLAG_* */
 
+/* 签名必须与 agentd/driver.h 一致（第 6 个参数 flags 是 2026-11-27 加降级位时
+ * 新增的；测试桩当时没跟上，导致 test_watch 编译失败）。 */
 int rwproc_hwbp_get_hits(gg_driver_t *d, uint64_t bp_id,
-                         rwproc_hwbp_hit_item_t *out, int cap, int *real) {
+                         rwproc_hwbp_hit_item_t *out, int cap, int *real,
+                         uint64_t *flags) {
     (void)d; (void)bp_id;
     g_get_calls++;
     int take = g_real < cap ? g_real : cap;
     memcpy(out, g_hits, (size_t)take * sizeof(*out));
     *real = g_real;
+    if (flags) *flags = g_flags;
     return 0;
 }
 
@@ -104,6 +109,7 @@ int usleep(unsigned int usec) { (void)usec; return 0; }
 static void mock_clear(void) {
     g_real = 0;
     g_get_calls = 0;
+    g_flags = 0;
     memset(g_hits, 0, sizeof(g_hits));
 }
 
@@ -226,6 +232,15 @@ int main(void) {
     check(n == 2 && w.hit_count == 1, "8a) cap=2 取 2, 剩余 1 保留");
     n = watch_poll(&w, w.drv, out, 64);
     check(n == 1 && w.hit_count == 0, "8b) 再 poll 取剩余 1 并清空");
+
+    /* === 9) 降级位透传: 模块回 flags=DEGRADED -> w.degraded（新签名第 6 参） === */
+    mock_clear();
+    mock_add(0, 7001, 0xD000, 1);
+    g_real = 1;
+    g_flags = RWBP_HIT_FLAG_DEGRADED;
+    watch_init(&w);
+    n = watch_poll(&w, w.drv, out, 64);
+    check(n == 1 && w.degraded == 1, "9) flags 带 DEGRADED -> w.degraded=1");
 
     printf(fails ? "\n== FAILED: %d ==\n" : "\n== ALL PASS ==\n", fails);
     return fails ? 1 : 0;
