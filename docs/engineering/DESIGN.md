@@ -254,9 +254,9 @@ memset/read 就把结果覆盖 —— 表现为读到别的地址的数据、句
 
 ### 5.5 watch（硬件断点）
 
-- 断点是 **per-task** 的（perf_event），每个线程独立占槽位。要在用户态枚举
-  `/proc/<pid>/task`，对每个线程做一次 `OPEN → INST → CLOSE`，或走驱动侧
-  `INST_PROCESS_HWBP_ALL`(13)。当前 agentd 走后者（一次调用注册全线程）。
+- 断点是 **per-task** 的（perf_event），每个线程独立占槽位。当前 agentd 在用户态枚举
+  `/proc/<pid>/task`，对每个线程做一次 `OPEN → INST → CLOSE`（`rwproc_hwbp_start_all`）。
+  驱动侧 `INST_PROCESS_HWBP_ALL`(13) 在 `ko/` 快照里**没有实现**，不要依赖它。
 - 注册完成立刻释放进程句柄：`perf_event` 已绑定到 task，模块后续按 `bp_id` 操作。
   不释放则每个断点泄漏一个内核 pid 引用。
 - 命中在新模块里有 `CLEAR_HIT_BUF`(16)，但调用方仍应按已消费数去重（`GG_WATCH_MAX_HITS`）。
