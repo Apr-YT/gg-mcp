@@ -63,6 +63,10 @@ ccflags-y += -Wno-missing-prototypes -Wno-unused-function
 # 与模块目录里的 Makefile 保持一致：不生成 .debug_* 段（默认构建会把完整
 # DWARF 打进 .ko，命令码与 ioctl 报文布局可被 readelf 零成本读出）。
 ccflags-y += -g0
+# 同上：把 __FILE__ 写进 .rodata 的构建机绝对路径重写成 /build（只靠 -g0
+# 不够——cvector.h / api_proxy.h 的路径来自字符串常量而非调试段，strip 后
+# 仍在）。check_stealth.sh 的「含构建机绝对路径」FAIL 就是缺这一条。
+ccflags-y += -ffile-prefix-map=$(src)=/build
 MK
 echo "  源文件: $(ls "$SRC" | tr '\n' ' ')"
 
@@ -174,6 +178,10 @@ MOD="$SRC/rwNova.ko"
 echo "=== 6) 产物校验 ==="
 mkdir -p "$REPO/build/ko_built"
 cp "$MOD" "$OUT"
+# 去掉 .debug_* 段：设备 config 若开 CONFIG_DEBUG_INFO，内核会强制 -g，
+# ccflags 的 -g0 压不住，必须编译后 strip。--strip-debug 只删调试段，
+# 保留 .symtab / __versions（加载与 modversions 必需），check_stealth 要求这形态。
+llvm-strip --strip-debug "$OUT"
 ls -l "$OUT" | awk '{print "  "$5" bytes  "$9}'
 echo "  vermagic: $(strings "$MOD" | grep -m1 vermagic)"
 echo "  this_module 段（设备真值应为 640 = 1600 字节）:"

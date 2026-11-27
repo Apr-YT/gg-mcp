@@ -45,7 +45,7 @@ echo "[build] clang: $CLANG"
 "$CLANG" --version | head -1
 
 # LLVM 工具（llvm-ar/llvm-nm/ld.lld）须在 PATH
-for t in llvm-ar llvm-nm ld.lld; do command -v "$t" >/dev/null || { echo "[ERR] 缺 $t（LLVM 工具链不完整）"; exit 1; }; done
+for t in llvm-ar llvm-nm ld.lld llvm-strip; do command -v "$t" >/dev/null || { echo "[ERR] 缺 $t（LLVM 工具链不完整）"; exit 1; }; done
 
 build_mod() { # $1=模块目录 $2=模块名
   local dir="$1" name="$2"
@@ -68,6 +68,9 @@ build_mod() { # $1=模块目录 $2=模块名
     fi
   fi
   cp "$dir/$name.ko" "$OUT_DIR/$name.ko"
+  # 内核 CONFIG_DEBUG_INFO=y 时 ccflags -g0 压不住，编译后 strip 掉 .debug_*
+  # （保留 .symtab/__versions）。换机器重编也能保证产物不带构建机调试信息。
+  llvm-strip --strip-debug "$OUT_DIR/$name.ko"
   echo "  -> $OUT_DIR/$name.ko"
 }
 
@@ -90,6 +93,8 @@ build_mod "$RWMEM_DIR" "rwNova33"
 # 必须用模块级 ccflags-y。这份 Makefile 也在 .gitignore 的 build/ 下面。
 printf 'obj-m += hwBreakpointProc_module.o
 ccflags-y += -Wno-error
+ccflags-y += -g0
+ccflags-y += -ffile-prefix-map=$(src)=/build
 ' > "$HWBP_DIR/Makefile"
 build_mod "$HWBP_DIR"  "hwBreakpointProc_module"   || echo "[WARN] hwbp 编译失败，沿用已有 rwNova_6.12.69.ko"
 
