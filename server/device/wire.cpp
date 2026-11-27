@@ -154,7 +154,7 @@ int AgentClient::ensure_connected_retry(Clock::time_point deadline) {
 
     int delay_ms = 200;
     int rc = ensure_connected_locked();
-    while (rc != 0 && rc != -2) {
+    while (rc != 0 && rc != -2 && rc != -3) {
         int remain = static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(
                                           budget_end - Clock::now()).count());
         if (remain <= 0) break;
@@ -193,6 +193,12 @@ int AgentClient::auth_locked(Clock::time_point deadline) {
         }
         if (h.flags & GGWF_EVENT) continue;   // 事件帧可能先到
         if (h.seq != seq) continue;           // 杂散帧
+        /* seq 对上但 cmd 不是 AUTH：这帧不是本次握手的应答，继续拿它做
+         * 鉴权判定就是错配。按协议错误处理，交给上层断开重连。 */
+        if (h.cmd != GGCMD_AUTH) {
+            last_error = "wire auth response cmd mismatch (protocol error)";
+            return -3;
+        }
         break;
     }
     if (h.flags & GGWF_ERR) {
@@ -242,6 +248,9 @@ int AgentClient::ensure_connected_locked() {
                 GG_CLOSE_SOCK(static_cast<sock_t>(fd_));
                 fd_ = -1;
                 if (ar == -2) return -2;
+                /* -3 = 握手应答 cmd 不对（协议错误）：重试同一对端只会拿到同样的
+                 * 坏帧，交给上层报 ProtocolError，别伪装成"设备没连上"。 */
+                if (ar == -3) return -3;
                 continue;   // 当作连接失败处理：走下一个 attempt / 上层退避重试
             }
             return 0;
@@ -516,8 +525,9 @@ int AgentClient::read_full_frame(int fd, gg_wire_header_t* h, std::string* paylo
             GG_LOG(1, "[wire] fragmented read broke at %zu bytes (rc=%d)\n", full.size(), rr);
             return rr;
         }
-        if (part_h.seq != seq || (part_h.flags & GGWF_RESP) == 0) {
-            GG_LOG(1, "[wire] fragmented read: unexpected frame (seq %u vs %u)\n", part_h.seq, seq);
+        if (part_h.seq != seq || (part_h.flags & GGWF_RESP) == 0 || part_h.cmd != h->cmd) {
+            GG_LOG(1, "[wire] fragmented read: unexpected frame (seq %u vs %u, cmd %u vs %u)\n",
+                    part_h.seq, seq, (unsigned)part_h.cmd, (unsigned)h->cmd);
             return -3;
         }
         if (full.size() + part.size() > (size_t)GGWM_MAX_REASSEMBLED) {
@@ -551,6 +561,11 @@ int AgentClient::call(uint16_t cmd, const json& params, json* out) {
                 last_outcome = CallOutcome::RemoteError;
                 return GGERR_PERM;
             }
+            if (cr == -3) {
+                // 握手应答 cmd 不对：协议错误，last_error 已由 auth_locked 写明
+                last_outcome = CallOutcome::ProtocolError;
+                return GGERR_INTERNAL;
+            }
             last_outcome = CallOutcome::ConnectFailed;
             return GGERR_NO_DEVICE;
         }
@@ -582,6 +597,9 @@ int AgentClient::call(uint16_t cmd, const json& params, json* out) {
         } else if (cr == -2) {
             last_outcome = CallOutcome::RemoteError;
             return GGERR_PERM;
+        } else if (cr == -3) {
+            last_outcome = CallOutcome::ProtocolError;
+            return GGERR_INTERNAL;
         }
     }
     if (wr != 0) {
@@ -639,6 +657,19 @@ int AgentClient::call(uint16_t cmd, const json& params, json* out) {
             GG_LOG(3, "[wire] skip stray frame cmd=%u seq=%u (want %u)\n",
                     (unsigned)h.cmd, (unsigned)h.seq, (unsigned)seq);
             continue;
+        }
+        /* seq 对上但 cmd 不对：请求与应答错位。旧实现只看 seq，会把另一条命令的
+         * 响应体当成自己的结果返回给上层（实测 cmd=999 的帧被静默接受）。
+         * 这里不能 continue —— 流已经不同步，继续读只会把后续合法帧也错配；
+         * 按协议错误断开连接并明确报错。 */
+        if (h.cmd != cmd) {
+            GG_LOG(1, "[wire] response cmd mismatch: got %u want %u (seq %u)\n",
+                    (unsigned)h.cmd, (unsigned)cmd, (unsigned)seq);
+            GG_CLOSE_SOCK(static_cast<sock_t>(fd_));
+            fd_ = -1;
+            last_outcome = CallOutcome::ProtocolError;
+            last_error = "response cmd mismatch from agentd";
+            return GGERR_INTERNAL;
         }
         break;
     }

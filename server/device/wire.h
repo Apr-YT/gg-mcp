@@ -58,10 +58,12 @@ public:
 private:
     using Clock = std::chrono::steady_clock;
 
+    // 返回：0 成功；-2 鉴权被拒（配置问题，不重试）；-3 握手协议错误
+    // （应答 cmd 不符，不重试）；其余为 GGERR_NO_DEVICE 等正码（可退避重试）。
     int ensure_connected_locked();   // 前提: mtx_ 已持有
     /* 连接失败时带退避的重连（agentd 重启窗口内不让调用立即失败）：
      * 指数退避 200ms 起、单次上限 2s，总预算 min(30s, deadline 剩余)。
-     * 鉴权被拒（-2）不重试 —— 重试没有意义，立即返回让上层报配置错。 */
+     * -2（鉴权被拒）与 -3（握手协议错误）不重试 —— 重试只会得到同样的结果。 */
     int ensure_connected_retry(Clock::time_point deadline);
     int tcp_connect();               // 单次 TCP 连接（不跑 adb）
     int auth_locked(Clock::time_point deadline);   // 连接后握手（GGCMD_AUTH）

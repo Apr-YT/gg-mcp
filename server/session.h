@@ -1,9 +1,11 @@
 // session.h — MCP 工具会话：持有 AgentClient，实现全部工具
 #pragma once
 
+#include <list>
 #include <map>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "annotations.h"
@@ -92,10 +94,15 @@ public:
         }
         AnnotationStore& store() { return s->store_; }
         /* 屏幕差分基线：自由函数 handler 访问不到 Session 的 private，
-         * 只能经 CallCtx（嵌套类是外层隐式 friend）转一手。 */
+         * 只能经 CallCtx（嵌套类是外层隐式 friend）转一手。
+         * 基线表有 32 键上限 + LRU 淘汰，所以只能经这两个方法访问（都会记最近使用），
+         * 不允许直接拿 map 引用乱写。调用方必须已持有 screen_mtx()。 */
         std::mutex& screen_mtx() { return s->screen_mtx_; }
-        std::map<std::string, std::vector<unsigned char>>& screen_frames() {
-            return s->screen_frames_;
+        std::vector<unsigned char>* screen_frame_get(const std::string& key) {
+            return s->screen_frame_get_locked(key);
+        }
+        void screen_frame_put(const std::string& key, std::vector<unsigned char> frame) {
+            return s->screen_frame_put_locked(key, std::move(frame));
         }
         const ServerConfig& cfg() { return s->cfg_; }
         const std::string& last_error() { return s->client_.last_error; }
@@ -111,14 +118,25 @@ private:
     static int norm_region(const json& r);     // "anonymous"→1 等；缺省 anonymous
     static int norm_op(const json& o);         // "increased"→1 等；缺省 changed
 
+    /* 屏幕基线表的两个访问原语（调用方须持 screen_mtx_）。
+     * get 命中时把 key 提到 LRU 头部；put 会淘汰最久未用的键，见 kScreenMaxKeys。 */
+    std::vector<unsigned char>* screen_frame_get_locked(const std::string& key);
+    void screen_frame_put_locked(const std::string& key, std::vector<unsigned char> frame);
+
     ServerConfig cfg_;
     AgentClient client_;
     AnnotationStore store_;
     std::mutex mtx_;
     /* 屏幕差分基线（gg_screen_diff）：key = "x:y:w:h"，值是上一次的降采样灰度帧。
-     * 用独立锁：device_call 不持 mtx_，混用会让差分和工具调用互相等。 */
+     * 用独立锁：device_call 不持 mtx_，混用会让差分和工具调用互相等。
+     *
+     * 上限 32 键 + LRU：每个基线是一整帧 ROI 灰度（最大约几十 KB），无限增长
+     * 会被"每次换坐标"的调用慢慢吃干内存。淘汰对调用方是透明的 —— 被淘汰的
+     * 区域下次调用重建基线（返回 baseline=true），只损失一次比较，不报错。 */
+    static constexpr size_t kScreenMaxKeys = 32;
     std::mutex screen_mtx_;
     std::map<std::string, std::vector<unsigned char>> screen_frames_;
+    std::list<std::string> screen_lru_;   // 头部 = 最近使用；只含 screen_frames_ 里存在的键
 };
 
 }  // namespace gg

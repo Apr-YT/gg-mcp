@@ -65,7 +65,10 @@ static const std::vector<ToolDef>& build() {
              "substring=true 搜子串。"
              "组合搜索：value=\"v1;v2;v3::span\"（如 \"100;80;30::32\"），找一组"
              "顺序无关地挤在 span 字节内的值（血量/护盾/弹药并排摆放的招牌场景）；"
-             "结果集存第一个值的地址，refine 照常收缩。span 缺省 256、上限 4096",
+             "结果集存第一个值的地址，refine 照常收缩。span 缺省 256、上限 4096。"
+             "响应总是带 degraded：true 表示有工作线程失败，count 只代表实际扫过的"
+             "那部分（结果不完整），此时另附 worker_fail（失败线程数）—— "
+             "不要把 count 当完整结果，要完整覆盖得重搜或缩小 region/module",
              json{
                  {"value", prop("string", "要搜索的值（如 \"100\"、\"0x64\"、\"3.14\"；type=bytes 时为 hex 序列如 \"48 65 4C 4C\"）")},
                  {"type", prop("string", "值类型", "\"enum\":[\"byte\",\"word\",\"dword\",\"qword\",\"float\",\"double\",\"bytes\"]")},
@@ -126,6 +129,8 @@ static const std::vector<ToolDef>& build() {
         tool("gg_screen_diff",
              "屏幕区域差分：判断指定矩形区域**画面有没有变化**（不读数字，不做 OCR）。"
              "第一次调用建立基线返回 baseline=true；之后每次与上一次比较。"
+             "基线只保留最近使用的 32 个区域（LRU）：被淘汰的区域下次调用会重建基线"
+             "（返回 baseline=true，只损失一次比较，不报错）。"
              "用法：数值变化前后各调一次，changed=true 说明该区域确实变了，再去 refine 搜索。"
              "为什么不用它读数：OCR 认错一个数字会让整轮搜索报废，精确值一律走 gg_read。"
              "延迟约 200ms（设备端 raw 截图 + 只回传 ROI 灰度）",
@@ -165,7 +170,10 @@ static const std::vector<ToolDef>& build() {
              "区间搜索：min <= 值 <= max（按类型解释）。找指针/地址类目标的主力工具。"
              "注意：区间搜索后**首次 gg_search_refine 只建立基线（候选数不变），第二次起才按 op 收缩**"
              "—— 区间候选值各不相同，无法像精确搜索那样拿单一值当基线。"
-             "aligned=false 可扫非对齐位置（查 packed 结构才需要，默认只扫自然对齐）",
+             "aligned=false 可扫非对齐位置（查 packed 结构才需要，默认只扫自然对齐）。"
+             "响应总是带 degraded：true 表示有工作线程失败，count 只代表实际扫过的"
+             "那部分（结果不完整），此时另附 worker_fail（失败线程数）—— "
+             "不要把 count 当完整结果，要完整覆盖得重搜或缩小 region/module",
              json{
                  {"min", prop("number", "区间最小值")},
                  {"max", prop("number", "区间最大值")},

@@ -7,7 +7,7 @@
 // stdio 传输：供 Claude Desktop / Claude Code 等本地 MCP 客户端。
 // http 传输：POST /mcp（Streamable HTTP 风格），供 Cline 等远程客户端。
 #include "mcp/protocol.h"
-#include "net_guard.h"   // host_is_loopback / origin_allowed（可测版本）
+#include "net_guard.h"   // host_is_loopback / origin_policy_ok（可测版本）
 #include "session.h"
 
 #include <fstream>
@@ -127,7 +127,12 @@ static int run_http(Session& session, McpProtocol& proto, const ServerConfig& cf
     /* 默认值是 SIZE_MAX：一个 Content-Length 极大的请求就能把进程撑爆。 */
     svr.set_payload_max_length(8u * 1024u * 1024u);
     svr.Post("/mcp", [&](const httplib::Request& req, httplib::Response& res) {
-        if (!origin_allowed(req.get_header_value("Origin"))) {
+        /* Origin 是 scheme+host+port 三元组：端口必须与监听端口一致，否则
+         * http://127.0.0.1:<其它端口> 上的页面能直接驱动本服务（CSRF）。
+         * 未配 token 时再 fail-closed：带 Origin 的请求一律拒绝 —— 原生 MCP
+         * 客户端不发 Origin，浏览器跨源必带。两层的分工见 net_guard.h。 */
+        if (!origin_policy_ok(req.get_header_value("Origin"), cfg.http_port,
+                              !cfg.http_token.empty())) {
             res.status = 403;
             res.set_content("{\"error\":\"forbidden origin\"}", "application/json");
             return;

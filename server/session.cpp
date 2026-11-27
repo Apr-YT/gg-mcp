@@ -327,6 +327,34 @@ json Session::CallCtx::send(uint16_t cmd) {
     return s->ok(out);
 }
 
+/* 屏幕基线表的访问原语（调用方须持 screen_mtx_）。
+ * get 命中即把 key 提到 LRU 头部（"读"也是使用）；put 时超上限淘汰最久未用的键。
+ * 淘汰不写日志：这是正常容量管理，不是错误；对调用方只表现为下次重建基线。 */
+std::vector<unsigned char>* Session::screen_frame_get_locked(const std::string& key) {
+    auto it = screen_frames_.find(key);
+    if (it == screen_frames_.end()) return nullptr;
+    screen_lru_.remove(key);
+    screen_lru_.push_front(key);
+    return &it->second;
+}
+
+void Session::screen_frame_put_locked(const std::string& key, std::vector<unsigned char> frame) {
+    auto it = screen_frames_.find(key);
+    if (it != screen_frames_.end()) {
+        it->second = std::move(frame);
+        screen_lru_.remove(key);
+    } else {
+        screen_frames_.emplace(key, std::move(frame));
+        if (screen_frames_.size() > kScreenMaxKeys) {
+            /* 新键还没进 lru，所以 back() 一定是"比新键更久未用"的那个旧键。
+             * lru 与 frames 的键集合由这两个函数保证始终一致。 */
+            screen_frames_.erase(screen_lru_.back());
+            screen_lru_.pop_back();
+        }
+    }
+    screen_lru_.push_front(key);
+}
+
 // ==================== 表驱动 handlers（匿名 namespace） ====================
 namespace {
 
@@ -466,20 +494,21 @@ json tool_screen_diff(Session::CallCtx& c, const json& a) {
                       ":" + std::to_string(shot.value("w", 0)) + ":" + std::to_string(shot.value("h", 0));
 
     std::lock_guard<std::mutex> lk(c.screen_mtx());
-    auto it = c.screen_frames().find(key);
-    /* 尺寸变化（设备自动抬了 scale）就重建基线：拿不同尺寸的两帧逐像素比毫无意义 */
-    bool baseline = reset || it == c.screen_frames().end() || it->second.size() != cur.size();
+    std::vector<unsigned char>* prev = c.screen_frame_get(key);
+    /* 尺寸变化（设备自动抬了 scale）就重建基线：拿不同尺寸的两帧逐像素比毫无意义。
+     * prev 为空同样重建 —— 该区域可能从未采过，也可能基线已被 LRU 淘汰。 */
+    bool baseline = reset || prev == nullptr || prev->size() != cur.size();
     json r;
     if (baseline) {
         r["baseline"] = true;
         r["note"] = "首帧已建立基线。等画面上的数值真的变化后再调一次";
-        c.screen_frames()[key] = std::move(cur);
+        c.screen_frame_put(key, std::move(cur));
     } else {
-        const std::vector<unsigned char>& prev = it->second;
+        const std::vector<unsigned char>& prev_ref = *prev;
         size_t diff_px = 0;
         int maxd = 0;
         for (size_t i = 0; i < cur.size(); i++) {
-            int d = std::abs((int)cur[i] - (int)prev[i]);
+            int d = std::abs((int)cur[i] - (int)prev_ref[i]);
             if (d >= threshold) diff_px++;
             if (d > maxd) maxd = d;
         }
@@ -488,7 +517,9 @@ json tool_screen_diff(Session::CallCtx& c, const json& a) {
         r["ratio"] = ratio;
         r["max_delta"] = maxd;
         r["changed_pixels"] = diff_px;
-        it->second = std::move(cur);   /* 滚动基线：下一次仍与最近一帧比 */
+        /* 滚动基线：下一次仍与最近一帧比。用 put 而不是直接写 prev：
+         * put 会维护 LRU 顺序（否则"最近比较过的区域"会被当成最久未用淘汰掉）。 */
+        c.screen_frame_put(key, std::move(cur));
     }
     r["sw"] = shot.value("sw", 0);
     r["sh"] = shot.value("sh", 0);
@@ -577,22 +608,22 @@ json tool_screen_watch_refine(Session::CallCtx& c, const json& a) {
         double ratio = 0.0;
         {
             std::lock_guard<std::mutex> lk(c.screen_mtx());
-            auto& frames = c.screen_frames();
-            auto it = frames.find(key);
-            if (reset || it == frames.end() || it->second.size() != cur.size()) {
-                /* reset 只作用于第一帧，避免每轮都重建基线导致永远检测不到变化 */
+            std::vector<unsigned char>* prev = c.screen_frame_get(key);
+            /* reset 只作用于第一帧，避免每轮都重建基线导致永远检测不到变化。
+             * prev 为空也重建：没采过，或基线已被 LRU 淘汰。 */
+            if (reset || prev == nullptr || prev->size() != cur.size()) {
                 reset = false;
-                frames[key] = cur;
+                c.screen_frame_put(key, std::move(cur));
                 baseline = true;
             } else {
-                const std::vector<unsigned char>& prev = it->second;
+                const std::vector<unsigned char>& prev_ref = *prev;
                 for (size_t i = 0; i < cur.size(); i++) {
-                    int d = std::abs((int)cur[i] - (int)prev[i]);
+                    int d = std::abs((int)cur[i] - (int)prev_ref[i]);
                     if (d >= threshold) diff_px++;
                     if (d > maxd) maxd = d;
                 }
                 ratio = cur.empty() ? 0.0 : (double)diff_px / (double)cur.size();
-                frames[key] = cur;   /* 滚动基线 */
+                c.screen_frame_put(key, std::move(cur));   /* 滚动基线 */
             }
         }
         if (baseline) {
