@@ -14,8 +14,25 @@ set -e
 DIR=/data/adb/GG-Ghost
 KO_DIR=$DIR/ko
 LOG=$DIR/install_ko.log
+CONF=$DIR/agentd.conf
 
 log() { echo "[install_ko] $1" | tee -a "$LOG"; }
+
+# 驱动 proc 节点 key 是运行期 insmod 参数（模块里已无编译期默认值）。
+# 与 agentd 共用同一份部署配置，缺了直接拒绝加载 —— 否则模块 init 会 -EINVAL。
+if [ ! -r "$CONF" ]; then
+    log "[FAIL] 缺少 $CONF（insmod 需要 proc_key，拒绝加载）"
+    log "       由 scripts/deploy.ps1 生成；或手工写入 RWPROC_MEM_KEY=<hex> / RWPROC_BP_KEY=<hex>（0600）"
+    exit 3
+fi
+. "$CONF"
+if [ -z "$RWPROC_MEM_KEY" ] || [ -z "$RWPROC_BP_KEY" ]; then
+    log "[FAIL] $CONF 里 RWPROC_MEM_KEY / RWPROC_BP_KEY 不完整，拒绝加载"
+    exit 3
+fi
+case "$RWPROC_MEM_KEY$RWPROC_BP_KEY" in
+    *[!0-9a-fA-F]*) log "[FAIL] $CONF 里的 key 不是十六进制，拒绝加载"; exit 3 ;;
+esac
 
 log "== 环境检查 =="
 [ "$(id -u)" = "0" ] || { log "需要 root (su) 运行"; exit 1; }
@@ -57,9 +74,17 @@ for ko in $KOS; do
         log "已加载: $name（跳过）"
         continue
     fi
-    log "insmod $ko"
-    err=$(insmod "$ko" 2>&1)
+    # proc_key 必须按模块分配：内存模块用 MEM key，断点模块用 BP key
+    case "$name" in
+        rwNova33*) KEYARG="proc_key=$RWPROC_MEM_KEY" ;;
+        rwNova*)   KEYARG="proc_key=$RWPROC_BP_KEY" ;;
+        *)         KEYARG="" ;;
+    esac
+    log "insmod $ko $KEYARG"
+    set +e
+    err=$(insmod "$ko" $KEYARG 2>&1)
     rc=$?
+    set -e
     if [ $rc -eq 0 ]; then
         log "加载成功: $name"
     elif echo "$err" | grep -qi "exists"; then

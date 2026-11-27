@@ -519,7 +519,26 @@ static ssize_t rwProcMem_read(struct file* filp,
     return DispatchCommand(&hdr, buf + header_size);
 }
 
+/* ── proc 节点 key：运行期 insmod 参数，编译期不留任何默认值 ─────────────
+ *   insmod rwNova33_<ver>.ko proc_key=<hex>
+ * 缺失/过短在 dev_init 开头直接拒绝加载。参数缓冲复制到 bss 副本后立即清零，
+ * 模块 .rodata 里因此不再有 key 明文（自检项 11 会验）。 */
+static char g_proc_key_param[80] = {0};
+static char g_node_key[80] = {0};
+module_param_string(proc_key, g_proc_key_param, sizeof(g_proc_key_param), 0);
+
 static int rwProcMem_dev_init(void) {
+	/* 先取 key：没 key 不进入任何注册流程（不回退默认值） */
+	{
+		size_t klen = strnlen(g_proc_key_param, sizeof(g_proc_key_param));
+		if (klen < 16 || klen >= sizeof(g_node_key)) {
+			pr_err("proc_key missing or too short: insmod with proc_key=<hex>\n");
+			return -EINVAL;
+		}
+		memcpy(g_node_key, g_proc_key_param, klen + 1);
+		memzero_explicit(g_proc_key_param, sizeof(g_proc_key_param));
+	}
+
 	g_rwProcMem_devp = x_kmalloc(sizeof(struct rwProcMemDev), GFP_KERNEL);
 	memset(g_rwProcMem_devp, 0, sizeof(struct rwProcMemDev));
 
@@ -560,19 +579,19 @@ static int rwProcMem_dev_init(void) {
 	 *       让 proc_mkdir 一定成功。remove_proc_subtree 已 EXPORT_SYMBOL，
 	 *       可直接调用；名字不存在时它返回 -ENOENT，无害。
 	 * ────────────────────────────────────────────────────────────────────────*/
-	remove_proc_subtree(CONFIG_PROC_NODE_AUTH_KEY, NULL);
+	remove_proc_subtree(g_node_key, NULL);
 
-	g_rwProcMem_devp->proc_parent = proc_mkdir(CONFIG_PROC_NODE_AUTH_KEY, NULL);
+	g_rwProcMem_devp->proc_parent = proc_mkdir(g_node_key, NULL);
 	if (g_rwProcMem_devp->proc_parent) {
-		g_rwProcMem_devp->proc_entry = proc_create(CONFIG_PROC_NODE_AUTH_KEY, S_IRUSR | S_IWUSR, g_rwProcMem_devp->proc_parent, &rwProcMem_proc_ops);
+		g_rwProcMem_devp->proc_entry = proc_create(g_node_key, S_IRUSR | S_IWUSR, g_rwProcMem_devp->proc_parent, &rwProcMem_proc_ops);
 	} else {
 		/* 双保险：万一 proc_mkdir 仍失败（例如内存不足），退化为把控制文件
 		 * 直接挂在 /proc 根下，保证驱动功能可用，不让"告警+失效"重演。 */
 		printk_debug(KERN_INFO "[rwProcMem] proc_mkdir failed, fallback to /proc root\n");
-		g_rwProcMem_devp->proc_entry = proc_create(CONFIG_PROC_NODE_AUTH_KEY, S_IRUSR | S_IWUSR, NULL, &rwProcMem_proc_ops);
+		g_rwProcMem_devp->proc_entry = proc_create(g_node_key, S_IRUSR | S_IWUSR, NULL, &rwProcMem_proc_ops);
 	}
 	if (g_rwProcMem_devp->proc_entry) {
-		start_hide_procfs_dir(CONFIG_PROC_NODE_AUTH_KEY);
+		start_hide_procfs_dir(g_node_key);
 	} else {
 		printk_debug(KERN_INFO "[rwProcMem] proc_create failed\n");
 	}
@@ -604,7 +623,7 @@ static int rwProcMem_dev_init(void) {
 #endif
 
 #ifdef CONFIG_DEBUG_PRINTK
-	printk_debug(KERN_EMERG "Hello, %s debug\n", CONFIG_PROC_NODE_AUTH_KEY);
+	printk_debug(KERN_EMERG "Hello, %s debug\n", g_node_key);
 	//test1();
 	//test2();
 	//test3();
@@ -638,7 +657,7 @@ static void rwProcMem_dev_exit(void) {
 	}
 
 	/* 兜底：不管上面走到哪一步，都按名字把 /proc/<KEY> 整棵子树清除干净 */
-	remove_proc_subtree(CONFIG_PROC_NODE_AUTH_KEY, NULL);
+	remove_proc_subtree(g_node_key, NULL);
 
 	stop_hide_procfs_dir();
 #endif

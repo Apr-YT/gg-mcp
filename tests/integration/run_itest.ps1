@@ -38,8 +38,15 @@ Write-Host "== 设备端集成测试 ==" -ForegroundColor Cyan
 # 节点在 /proc 里能扫到但目录名不匹配时驱动找不到，必须显式给。
 # su -c 不继承调用方环境变量，所以直接把 key 拼进远端命令行。
 $memKey = ""; $bpKey = ""
+# 2026-11-27 起驱动 key 不再写在 start_agentd.sh 里，改为部署配置 agentd.conf
+# （设备上 0600，由 deploy.ps1 生成）。优先从设备读，读不到再退回旧的脚本解析。
+$confTxt = (& $Adb shell "su -c 'cat /data/adb/GG-Ghost/agentd.conf 2>/dev/null'" 2>$null)
+foreach ($line in $confTxt) {
+    if ($line -match 'RWPROC_MEM_KEY=(\S+)') { $memKey = $Matches[1] }
+    if ($line -match 'RWPROC_BP_KEY=(\S+)')  { $bpKey  = $Matches[1] }
+}
 $sas = Join-Path $Root "scripts\start_agentd.sh"
-if (Test-Path $sas) {
+if (-not $memKey -and (Test-Path $sas)) {
     # 必须显式 -Encoding UTF8：PS 5.1 默认按 ANSI(GBK) 读，含中文注释的 UTF-8
     # 文件会被解析成乱码并把多行粘成一行，正则于是永远匹配不到。
     foreach ($line in (Get-Content $sas -Encoding UTF8)) {
@@ -47,7 +54,7 @@ if (Test-Path $sas) {
         if ($line -match '^\s*RWPROC_BP_KEY=(\S*)')  { $bpKey = $Matches[1] }
     }
 }
-if (-not $memKey) { Write-Host "  警告: 未从 start_agentd.sh 读到 RWPROC_MEM_KEY，itest 可能找不到节点" -ForegroundColor DarkYellow }
+if (-not $memKey) { Write-Host "  警告: 未从设备 agentd.conf / start_agentd.sh 读到 RWPROC_MEM_KEY，itest 可能找不到节点" -ForegroundColor DarkYellow }
 $remote = if ($memKey) { "GG_MEM_KEY=$memKey GG_BP_KEY=$bpKey $DevDir/itest" } else { "$DevDir/itest" }
 # adb 会把进度/提示写到 stderr，Stop 模式下会被当致命错误；真正失败由 itest 退出码体现
 $ErrorActionPreference = 'Continue'

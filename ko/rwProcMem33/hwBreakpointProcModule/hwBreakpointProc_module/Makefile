@@ -6,3 +6,5 @@ ccflags-y += -Wno-error
 #   readelf -S hwBreakpointProc_module.ko | grep debug_   # 应为空
 # 保留符号表（不要 --strip-all），否则 __this_module 段会一起丢。
 ccflags-y += -g0
+# 同上：把 __FILE__ 写进 .rodata 的构建路径重写掉（只靠 -g0 不够）。
+ccflags-y += -ffile-prefix-map=$(src)=/build

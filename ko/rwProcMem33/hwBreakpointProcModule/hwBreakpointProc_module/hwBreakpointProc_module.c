@@ -1038,7 +1038,24 @@ static int hwBreakpointProc_release(struct inode *inode, struct file *filp) {
 	return 0;
 }
 
+/* ── proc 节点 key：运行期 insmod 参数，编译期不留任何默认值 ─────────────
+ *   insmod rwNova_<ver>.ko proc_key=<hex>
+ * 缺失/过短在 dev_init 开头直接拒绝加载；参数缓冲用完立即清零。 */
+static char g_proc_key_param[80] = {0};
+static char g_node_key[80] = {0};
+module_param_string(proc_key, g_proc_key_param, sizeof(g_proc_key_param), 0);
+
 static int hwBreakpointProc_dev_init(void) {
+	{
+		size_t klen = strnlen(g_proc_key_param, sizeof(g_proc_key_param));
+		if (klen < 16 || klen >= sizeof(g_node_key)) {
+			pr_err("proc_key missing or too short: insmod with proc_key=<hex>\n");
+			return -EINVAL;
+		}
+		memcpy(g_node_key, g_proc_key_param, klen + 1);
+		memzero_explicit(g_proc_key_param, sizeof(g_proc_key_param));
+	}
+
 	/* ── 【AFEI 移植 · 步骤0】运行时 CFI 绕过（必须最先）────────────────────
 	 * 本模块大量使用 perf_event 回调等函数指针，CFI 检查失败会 panic。
 	 * 必须在任何可能触发间接调用的操作之前完成 patch。
@@ -1078,24 +1095,24 @@ static int hwBreakpointProc_dev_init(void) {
 	 * 永不执行 ⇒ /proc/<KEY> 残留 ⇒ 下次 proc_mkdir 撞名 WARN 且注册失败。
 	 * 修复：注册前无条件 remove_proc_subtree(KEY, NULL) 摘掉任何同名残留。
 	 * ────────────────────────────────────────────────────────────────────*/
-	remove_proc_subtree(CONFIG_PROC_NODE_AUTH_KEY, NULL);
+	remove_proc_subtree(g_node_key, NULL);
 
-	g_hwBreakpointProc_devp->proc_parent = proc_mkdir(CONFIG_PROC_NODE_AUTH_KEY, NULL);
+	g_hwBreakpointProc_devp->proc_parent = proc_mkdir(g_node_key, NULL);
 	if (g_hwBreakpointProc_devp->proc_parent) {
-		g_hwBreakpointProc_devp->proc_entry = proc_create(CONFIG_PROC_NODE_AUTH_KEY, S_IRUSR | S_IWUSR, g_hwBreakpointProc_devp->proc_parent, &hwBreakpointProc_proc_ops);
+		g_hwBreakpointProc_devp->proc_entry = proc_create(g_node_key, S_IRUSR | S_IWUSR, g_hwBreakpointProc_devp->proc_parent, &hwBreakpointProc_proc_ops);
 	} else {
 		printk_debug(KERN_INFO "[rwNova] proc_mkdir failed, fallback to /proc root\n");
-		g_hwBreakpointProc_devp->proc_entry = proc_create(CONFIG_PROC_NODE_AUTH_KEY, S_IRUSR | S_IWUSR, NULL, &hwBreakpointProc_proc_ops);
+		g_hwBreakpointProc_devp->proc_entry = proc_create(g_node_key, S_IRUSR | S_IWUSR, NULL, &hwBreakpointProc_proc_ops);
 	}
 	if (g_hwBreakpointProc_devp->proc_entry) {
-		start_hide_procfs_dir(CONFIG_PROC_NODE_AUTH_KEY);
+		start_hide_procfs_dir(g_node_key);
 	} else {
 		printk_debug(KERN_INFO "[rwNova] proc_create failed\n");
 	}
 #endif
 
 #ifdef DEBUG_PRINTK
-	printk_debug(KERN_EMERG "Hello, %s debug\n", CONFIG_PROC_NODE_AUTH_KEY);
+	printk_debug(KERN_EMERG "Hello, %s debug\n", g_node_key);
 	//test1();
 	//test2();
 	//test3();
@@ -1136,7 +1153,7 @@ static void hwBreakpointProc_dev_exit(void) {
 	}
 
 	/* 【根因修复·对称清理】兜底按名字摘掉整棵子树，避免节点泄漏 */
-	remove_proc_subtree(CONFIG_PROC_NODE_AUTH_KEY, NULL);
+	remove_proc_subtree(g_node_key, NULL);
 
 	stop_hide_procfs_dir();
 #endif

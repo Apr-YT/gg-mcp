@@ -10,7 +10,7 @@ param(
     [string]$Serial = "",
     [switch]$SkipKo,
     [string]$GgApk = "",
-    # 驱动 proc 节点 auth key（与 .ko 编译时的 CONFIG_PROC_NODE_AUTH_KEY 一致）。
+    # 驱动 proc 节点 auth key（加载时作为 insmod 参数 proc_key= 传入，模块里无编译期默认值）。
     # 首次部署必须给；之后会从设备上的 $DevDir/agentd.conf 读回，不必每次传。
     [string]$RwprocMemKey = "",
     [string]$RwprocBpKey = ""
@@ -124,7 +124,7 @@ try { $existingConf = (Adb-Sh "su -c ""cat $DevDir/agentd.conf 2>/dev/null""") -
 if (-not $RwprocMemKey -and $existingConf -match 'RWPROC_MEM_KEY=([0-9a-fA-F]+)') { $RwprocMemKey = $Matches[1] }
 if (-not $RwprocBpKey -and $existingConf -match 'RWPROC_BP_KEY=([0-9a-fA-F]+)') { $RwprocBpKey = $Matches[1] }
 if (-not $RwprocMemKey -or -not $RwprocBpKey) {
-    throw "缺少驱动节点 key：首次部署请传 -RwprocMemKey <hex> -RwprocBpKey <hex>（须与 .ko 编译时的 CONFIG_PROC_NODE_AUTH_KEY 一致）"
+    throw "缺少驱动节点 key：首次部署请传 -RwprocMemKey <hex> -RwprocBpKey <hex>（加载时作为 proc_key 传给 insmod）"
 }
 "RWPROC_MEM_KEY=$RwprocMemKey`nRWPROC_BP_KEY=$RwprocBpKey" | Set-Content -NoNewline -Encoding ascii $confTmp
 Adb-Cmd "push" $confTmp "$TmpDir/agentd.conf"

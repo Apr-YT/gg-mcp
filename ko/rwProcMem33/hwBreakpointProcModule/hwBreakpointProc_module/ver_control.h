@@ -8,7 +8,8 @@
 // 生成proc用户层交互节点文件
 #define CONFIG_USE_PROC_FILE_NODE
 // 隐蔽通信密钥
-#define CONFIG_PROC_NODE_AUTH_KEY "dce3771681d4c7a143d5d06b7d32548e"
+/* 节点 key 不再编译期定义：改由 insmod 参数 proc_key=<hex> 传入
+ * （见 hwBreakpointProc_module.c 的 module_param_string）。不要再放默认值。 */
 
 // 调试打印模式
 //#define CONFIG_DEBUG_PRINTK

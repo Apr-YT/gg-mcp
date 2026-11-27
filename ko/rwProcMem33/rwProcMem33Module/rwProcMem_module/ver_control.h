@@ -7,7 +7,9 @@
 // 生成proc用户层交互节点文件
 #define CONFIG_USE_PROC_FILE_NODE
 // 隐蔽通信密钥
-#define CONFIG_PROC_NODE_AUTH_KEY "e84523d7b60d5d341a7c4d1861773ecd"
+/* 节点 key 不再编译期定义：改由 insmod 参数 proc_key=<hex> 传入
+ * （见 rwProcMem_module.c 的 module_param_string）。这里保留占位说明，
+ * 不要再放任何默认值 —— 留兜底等于没改。 */
 
 /* ============================================================================
  * 【AFEI 移植开关】以下三项来自逆向 阿飞2.01（same/paradise 驱动），
@@ -59,8 +61,12 @@
  *    目的不是提速（现有 ioctl 路径已无 payload 中转拷贝），而是让 ioctl
  *    从数据路径上消失，减少 syscall 审计足迹。代价是一个常驻内核线程做轮询。
  *    ★依赖 CONFIG_USE_ANON_CHANNEL；不 mmap 就完全不生效，对现有行为零影响。
- *    ★状态：2026-10-24 新增，交叉编译通过，**未上真机验证**。 */
-#define CONFIG_ANON_RING
+ *    ★状态：2026-10-24 新增，交叉编译通过，**未上真机验证**。
+ *    ★2026-11-27 实测：该路径调用 kthread_use_mm/kthread_unuse_mm，这两个符号
+ *      虽在 GKI 源码里 EXPORT_SYMBOL_GPL，但不在设备 KMI 导出表里 —— 模块加载
+ *      直接 `Unknown symbol kthread_unuse_mm (err -2)`。部署侧 RING 一直是 0，
+ *      关掉对功能零影响；等环方案换掉 mm 切换实现再开。 */
+//#define CONFIG_ANON_RING
 
 /* 打印内核调试信息 */
 //#define CONFIG_DEBUG_PRINTK
