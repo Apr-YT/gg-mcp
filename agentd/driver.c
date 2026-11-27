@@ -786,15 +786,21 @@ int rwproc_hwbp_probe(gg_driver_t *d) {
 }
 
 int rwproc_hwbp_get_hits(gg_driver_t *d, uint64_t bp_id,
-                         rwproc_hwbp_hit_item_t *out, int cap, int *real) {
+                         rwproc_hwbp_hit_item_t *out, int cap, int *real,
+                         uint64_t *flags) {
     if (d->rwproc_bp_fd < 0) return -1;
     if (real) *real = 0;
-    /* 命中数（模块返回 {hit_total_count, hit_item_arr_count} 到数据区） */
-    uint64_t counts[2] = {0, 0};
+    if (flags) *flags = 0;
+    /* 命中数（模块返回 {hit_total_count, hit_item_arr_count, status_flags}）。
+     * 第三项是 2026-11-27 新增的降级标志；模块按 hdr->buf_size 截断回写，
+     * 所以这里必须把 buf_size 也开到 24 —— 只开 16 会拿不到 flags，
+     * 开 24 而模块是老版本时它只回写 16（现在这版模块才回 24）。 */
+    uint64_t counts[3] = {0, 0, 0};
     ssize_t r = rwproc_call_ex(d, d->rwproc_bp_fd, RWBP_CMD_GET_HWBP_HIT_COUNT,
-                               bp_id, 0, 0, NULL, 0, sizeof(uint64_t) * 2,
+                               bp_id, 0, 0, NULL, sizeof(counts), sizeof(counts),
                                counts, sizeof(counts));
     if (r < 0) return -1;
+    if (flags) *flags = counts[2];
     uint64_t avail = counts[1] ? counts[1] : counts[0];   /* 条目数 */
     if (avail == 0) return 0;
     int take = (int)(avail < (uint64_t)cap ? avail : (uint64_t)cap);

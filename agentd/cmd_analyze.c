@@ -164,6 +164,9 @@ void h_watch(int fd, uint32_t seq, cJSON *p) {
         int n = watch_poll(&g_watch, &g_eng.drv, hits, 64);
         cJSON_AddNumberToObject(r, "hits", n);
         cJSON_AddBoolToObject(r, "active", g_watch.active ? 1 : 0);
+        /* 驱动降级标志：为 true 时 hits 会少于真实访问次数（W/R 观察点有
+         * 命中没能 step-over 记录）。普通路径下恒为 false。 */
+        cJSON_AddBoolToObject(r, "degraded", g_watch.degraded ? 1 : 0);
         cJSON *arr = cJSON_AddArrayToObject(r, "list");
         for (int i = 0; i < n; i++) {
             cJSON_AddItemToArray(arr, watch_hit_json(&hits[i]));

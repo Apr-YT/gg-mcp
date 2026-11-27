@@ -106,6 +106,15 @@ typedef struct __attribute__((packed)) rwproc_hwbp_hit_item {
     rwproc_hwbp_regs_t regs_info;
 } rwproc_hwbp_hit_item_t;     /* sizeof 312 */
 
+/* GET_HWBP_HIT_COUNT 数据区的第三个 u64（模块 ko/…/hwBreakpointProc_module.h 的
+ * GG_HWBP_FLAG_*，改一边必须同步另一边）。
+ * 背景：W/R 观察点命中后必须由模块自己 step-over（摘使能 → 单步 → 内核
+ * reinstall 装回），否则同一条访存指令无限重入、目标进程冻死。模块遇到
+ * 「找不到槽位 / EL1 侧访问」时退化处理（跳过一次命中），用下面这一位告诉
+ * 上层「这次监视有命中丢失」，而不是静默少报。 */
+#define RWBP_HIT_FLAG_STEPOVER  (1ULL << 0)   /* 至少成功执行过一次 W/R step-over */
+#define RWBP_HIT_FLAG_DEGRADED  (1ULL << 1)   /* 出现过降级：有命中未记录 */
+
 /* INST_PROCESS_HWBP 的 param3 编码: 低字节 len, 次字节 type（HW_BP_TYPE_*） */
 #define RWBP_PARAM3(len, type)  ((uint64_t)((len) & 0xFF) | ((uint64_t)(type) << 8))
 
@@ -178,7 +187,8 @@ int rwproc_hwbp_start_all(gg_driver_t *d, pid_t pid, uint64_t addr, int type, in
 int rwproc_hwbp_probe(gg_driver_t *d);
 
 int rwproc_hwbp_get_hits(gg_driver_t *d, uint64_t bp_id,
-                         rwproc_hwbp_hit_item_t *out, int cap, int *real);
+                         rwproc_hwbp_hit_item_t *out, int cap, int *real,
+                         uint64_t *flags);
 int rwproc_hwbp_stop(gg_driver_t *d, uint64_t bp_id);
 
 /* 自检: 回环读自身静态变量。返回 1=通道 OK, -1=不可用。 */

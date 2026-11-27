@@ -78,6 +78,9 @@ typedef struct gg_watch {
     pid_t    rwproc_bp_tids[GG_RWPROC_MAX_BPS];
     uint64_t rwproc_bp_ids[GG_RWPROC_MAX_BPS];
     uint64_t rwproc_hit_consumed[GG_RWPROC_MAX_BPS];
+    /* 驱动上报过降级（RWBP_HIT_FLAG_DEGRADED）：有命中没被记录，命中数
+     * 不能当作「写入次数」。0=正常。watch_start 的 memset 会重置。 */
+    int      degraded;
     char last_error[256];
 } gg_watch_t;
 

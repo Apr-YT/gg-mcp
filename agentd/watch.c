@@ -356,8 +356,10 @@ int watch_poll(gg_watch_t *w, gg_driver_t *drv, gg_watch_hit_t *out, int cap) {
         int n = 0;
         for (int b = 0; b < w->rwproc_bp_count && n < cap; b++) {
             int real = 0;
+            uint64_t flags = 0;
             if (rwproc_hwbp_get_hits(w->drv, w->rwproc_bp_ids[b], items,
-                                     RWPROC_POLL_BATCH, &real) != 0) continue;
+                                     RWPROC_POLL_BATCH, &real, &flags) != 0) continue;
+            if (flags & RWBP_HIT_FLAG_DEGRADED) w->degraded = 1;
             uint64_t start = w->rwproc_hit_consumed[b];
             int this_bp = 0;
             for (int i = 0; i < real && n < cap; i++) {
