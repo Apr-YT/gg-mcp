@@ -717,22 +717,32 @@ static void do_unfreeze(uint64_t addr) {
 
 /* 批量冻结 / 批量写入的共享 job。
  *
- * 逐条 call_tool 的行为与异步化之前**完全一致**（顺序、参数、成功计数、
- * short write 归类都不变），只是从 UI 线程搬到 worker —— 之前这两条是界面上
- * 唯一无上界的 O(N) 阻塞循环：N 最多到 freeze_limit（滑条上限 5000），
- * 每条一次 wire 往返，界面全程不重绘。
+ * 两条执行路径：
+ *   1. bulk=true  —— 一次 call_tool 走设备端 offset+limit（gg_freeze_results /
+ *      gg_set_results all=true），N 条只一次 wire 往返。
+ *   2. bulk=false —— 逐条 call_tool（旧路径）。**必须保留**：offset 只有在
+ *      "本地这一页确实对应设备结果集同一段"时才可信，外部客户端改了结果集、
+ *      或页起点对不上时只能逐条（地址来自本地 hits，不依赖设备端下标）。
  *
  * 地址与值都在投递时快照：worker 绝不读 g_app（纪律同其它 post_*）。 */
 struct BatchJob {
     std::vector<uint64_t> addrs;
     char        value[128] = "";
     int         type_idx = 2;
-    bool        write = false;      // true = gg_write，false = gg_freeze
+    bool        write = false;      // true = gg_write / gg_set_results，false = gg_freeze / gg_freeze_results
     int         ok = 0;
     int         short_n = 0;        // 只读页 short write 计数（仅 write 用）
+    // ---- 设备端批量路径 ----
+    bool        bulk = false;
+    int64_t     offset = 0;         // 结果集起点（= 页面 offset）
+    int         limit = 0;          // 本次处理条数（从 offset 起算）
+    int         skipped = 0;        // 设备端回报的失败/跳过条数
+    int         truncated = 0;      // 冻结表容量不足，未处理的条数
+    std::string err;                // 批量调用整体失败原因（不发逐条回退）
+    std::vector<int> failed;        // 失败条目在本 job 内的下标（用于把地址列出来）
 };
 
-static void exec_batch(gg::Session* sess, BatchJob* j) {
+static void exec_batch_per_item(gg::Session* sess, BatchJob* j) {
     for (size_t i = 0; i < j->addrs.size(); i++) {
         char a[32];
         snprintf(a, sizeof(a), "0x%llx", (unsigned long long)j->addrs[i]);
@@ -740,18 +750,107 @@ static void exec_batch(gg::Session* sess, BatchJob* j) {
                                  json{{"addr", a}, {"type", kTypeNames[j->type_idx]},
                                       {"value", j->value}});
         if (r.ok) j->ok++;
-        else if (j->write && r.err.find("short write") != std::string::npos) j->short_n++;
+        else {
+            if (j->write && r.err.find("short write") != std::string::npos) j->short_n++;
+            j->failed.push_back((int)i);
+        }
     }
+}
+
+/* 批量成功但回报了 skipped：对同一批地址再逐条跑一遍，只为了把**哪几条**失败
+ * 指出来（计数看不出地址）。这一遍对写/冻结都是幂等的（同一个值再写一次），
+ * 不会改变最终结果；只在设备已确认地址窗口的前提下执行。 */
+static void probe_batch_failures(gg::Session* sess, BatchJob* j) {
+    for (size_t i = 0; i < j->addrs.size(); i++) {
+        char a[32];
+        snprintf(a, sizeof(a), "0x%llx", (unsigned long long)j->addrs[i]);
+        ToolResult r = call_tool(sess, j->write ? "gg_write" : "gg_freeze",
+                                 json{{"addr", a}, {"type", kTypeNames[j->type_idx]},
+                                      {"value", j->value}});
+        if (!r.ok) {
+            if (j->write && r.err.find("short write") != std::string::npos) j->short_n++;
+            j->failed.push_back((int)i);
+        }
+    }
+}
+
+static void exec_batch(gg::Session* sess, BatchJob* j) {
+    if (!j->bulk) { exec_batch_per_item(sess, j); return; }
+    ToolResult r = j->write
+        ? call_tool(sess, "gg_set_results",
+                    json{{"all", true}, {"value", j->value},
+                         {"offset", j->offset}, {"limit", j->limit},
+                         {"type", kTypeNames[j->type_idx]}})
+        : call_tool(sess, "gg_freeze_results",
+                    json{{"value", j->value}, {"offset", j->offset},
+                         {"limit", j->limit}, {"type", kTypeNames[j->type_idx]}});
+    if (!r.ok) { j->err = r.err; return; }
+    j->ok = j->write ? r.data.value("written", 0) : r.data.value("frozen_new", 0);
+    j->skipped = r.data.value("skipped", 0);
+    j->truncated = r.data.value("truncated", 0);
+    if (j->skipped > 0) probe_batch_failures(sess, j);
+}
+
+/* 把失败的条目地址列出来（最多 20 个，其余用 … 收尾）。
+ * "只报总数"没法排查：404 条里失败的到底是哪几条，决定了要不要换类型/重搜。 */
+static void log_batch_failures(const BatchJob* j) {
+    if (j->failed.empty()) return;
+    std::string s;
+    char buf[32];
+    const size_t kMaxList = 20;
+    for (size_t k = 0; k < j->failed.size() && k < kMaxList; k++) {
+        snprintf(buf, sizeof(buf), " 0x%llx",
+                 (unsigned long long)j->addrs[(size_t)j->failed[k]]);
+        s += buf;
+    }
+    if (j->failed.size() > kMaxList) s += " …";
+    logf("[批量%s] 失败 %zu 条：%s", j->write ? "写" : "冻结", j->failed.size(), s.c_str());
+}
+
+/* offset 路径只有在"页起点可信"时才能用：
+ *   - 结果总数没有被外部改动（total_seen 是最后一次本地刷新/跟随轮询的基准）；
+ *   - 本地这一页的条数正好等于设备端 [offset, offset+n) 应有的条数。
+ * 任一条不成立就退回逐条路径 —— 拿本地地址逐条操作，不依赖设备端下标。 */
+static bool batch_offset_trusted(int n) {
+    if (n <= 0 || g_app.hit_total <= 0 || g_app.page_offset < 0) return false;
+    if (g_app.total_seen != g_app.hit_total) return false;
+    const int64_t expect = g_app.hit_total - g_app.page_offset;
+    return expect == (int64_t)g_app.hits.size() && expect >= (int64_t)n;
 }
 
 static void apply_batch(BatchJob* j) {
     const int n = (int)j->addrs.size();
-    if (!j->write) {
-        logf("[批量冻结] %d/%d 成功（值=%s）", j->ok, n, j->value);
+    const char* what = j->write ? "写" : "冻结";
+    if (!j->err.empty()) {
+        /* 整体失败（如 offset 越界 = 结果集已缩短）：不回退逐条 —— 本地地址对应
+         * 的页可能已经变了，按旧地址写比报错危险得多。 */
+        logf("[批量%s] 失败：%s（结果集可能已被外部改动，先刷新结果页再试）",
+             what, j->err.c_str());
         return;
     }
-    logf("[批量写] %d/%d 成功（值=%s）%s", j->ok, n, j->value,
-         j->short_n ? "（有只读页 short write，属正常）" : "");
+    if (j->bulk) {
+        logf("[批量%s] 第 %lld-%lld 条：成功 %d/%d（值=%s）%s", what,
+             (long long)j->offset + 1, (long long)j->offset + n, j->ok, n, j->value,
+             j->write && j->short_n ? "（有只读页 short write，属正常）" : "");
+    } else {
+        logf("[批量%s] %d/%d 成功（值=%s）%s", what, j->ok, n, j->value,
+             j->write && j->short_n ? "（有只读页 short write，属正常）" : "");
+    }
+    if (j->truncated > 0) {
+        /* 冻结表上限 256：尾部这些条确实没冻上，必须点名（否则以为全冻住了） */
+        const size_t from = (size_t)n - (size_t)j->truncated;
+        std::string s;
+        char buf[32];
+        for (size_t k = from; k < (size_t)n && k < from + 10; k++) {
+            snprintf(buf, sizeof(buf), " 0x%llx", (unsigned long long)j->addrs[k]);
+            s += buf;
+        }
+        if ((size_t)j->truncated > 10) s += " …";
+        logf("[批量冻结] 冻结表已满（上限 256），%d 条未冻结：%s",
+             j->truncated, s.c_str());
+    }
+    log_batch_failures(j);
+    if (!j->write) return;
     refresh_results(g_app.page_limit);
     ui_publish("write_all");
 }
@@ -768,6 +867,9 @@ static std::shared_ptr<BatchJob> make_batch_job(bool write, int cap) {
     snprintf(j->value, sizeof(j->value), "%s", g_app.write_input);
     j->type_idx = g_app.type_idx;
     j->write = write;
+    j->bulk = batch_offset_trusted(n);
+    j->offset = g_app.page_offset;
+    j->limit = n;
     return j;
 }
 
