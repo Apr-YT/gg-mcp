@@ -72,6 +72,11 @@ static volatile uint32_t g_mod_marker = 0x5AFE0001u;
 #define STR_B_OFF  8256u
 #define STR_BYTES  64u
 
+/* 用例 16（批量 offset 语义）的靶区：8 个同值 dword。
+ * 与其它靶点错开（4096/8192/12288/16384/20480/24576/28672/32768）。 */
+#define BATCH_OFF  40960u
+#define BATCH_N    8
+
 /* 用例 15（区域差异）的区间收集：diff 回调在扫描热循环里被调用，
  * 这里只记录地址与跨度，避免在回调里做任何 IO。 */
 typedef struct {
@@ -137,6 +142,9 @@ int main(void) {
          * 直接落盘的，页未驻留时 get_proc_phy_addr 返回 0 → 驱动 break 返回 0
          * （不报错），父进程的整页种子写会静默变成 0 字节。 */
         *(volatile uint8_t *)((char *)p + 32768) = 0x5A;
+        /* 用例 16 的靶区只 fault-in：值由父进程经驱动写入（见上面的 STR_A_OFF
+         * 注释，rwproc 写要求页已驻留）。 */
+        memset((char *)p + BATCH_OFF, 0, BATCH_N * 4);
         /* 两级指针链：anchor(.data) → mid → target */
         *(volatile uint64_t *)((char *)p + 20480) = (uint64_t)(uintptr_t)((char *)p + 24576);
         *(volatile uint64_t *)((char *)p + 24576) = 0x7E57C0DEull;
@@ -656,6 +664,89 @@ int main(void) {
             free(page);
             remove(pa); remove(pb);
         }
+    }
+
+    /* 16) 批量冻结的 offset 语义（真机纪律，2026-11-27）：
+     *     子进程匿名页放 8 个同值 dword（0x0BADF00D）→ search_exact 得到 8 条 →
+     *     按「第 2 页起点」取窗口（offset = 首条下标 + 4，limit = 2）→ 冻结这两条为
+     *     0xFEEDF00D → 断言只有这两条变成锁定值，其余 6 条仍是原值。
+     *     若批量命令的 limit 仍从结果集头部算（这次改动前的语义），冻上的是前 2 条，
+     *     这条用例必红 —— 它验证的正是"从第 2 页起点批量冻 N 条冻的是正确地址"。 */
+    {
+        gg_results_t brs;
+        results_init(&brs, 100000);
+        const uint64_t bbase = addr - 4096;          /* 匿名 mmap 基址 */
+        const uint64_t btarget = bbase + BATCH_OFF;
+        uint32_t seed[BATCH_N];
+        for (int i = 0; i < BATCH_N; i++) seed[i] = 0x0BADF00Du;
+        ssize_t bw = driver_write(&drv, g_child, btarget, seed, sizeof(seed));
+        printf("  batch seed: 0x%llx wr=%lld (%s)\n",
+               (unsigned long long)btarget, (long long)bw, drv.last_error);
+        CHECK(bw == (ssize_t)sizeof(seed), "batch: seed 8 identical dwords");
+
+        int64_t bn = search_exact(&drv, g_child, &brs, VT_DWORD, 0x0BADF00Du,
+                                  REGION_ANONYMOUS, NULL);
+        printf("  batch search 0x0BADF00D -> %lld hits\n", (long long)bn);
+        CHECK(bn == BATCH_N, "batch: exactly 8 hits");
+        size_t first = (size_t)-1;
+        for (size_t i = 0; i < brs.count; i++)
+            if (brs.addrs[i] == btarget) { first = i; break; }
+        CHECK(first != (size_t)-1, "batch: result set contains the target array base");
+
+        if (bn == BATCH_N && first != (size_t)-1) {
+            size_t start = 0;
+            size_t win = results_batch_range(brs.count, (uint64_t)first + 4, 2, &start);
+            printf("  batch range: start=%zu n=%zu (total=%zu)\n",
+                   start, win, brs.count);
+            CHECK(start == first + 4 && win == 2,
+                  "batch: offset=first+4 / limit=2 selects exactly the page-2 pair");
+
+            const uint32_t lockv = 0xFEEDF00Du;
+            gg_freeze_t fz2;
+            freeze_init(&fz2, &drv);
+            freeze_start(&fz2, g_child);
+            uint8_t lb[8];
+            encode_value_local(VT_DWORD, lockv, lb);
+            int added = 0;
+            for (size_t k = 0; k < win; k++)
+                if (freeze_add(&fz2, brs.addrs[start + k], lb, 4) == 0) added++;
+            CHECK(added == 2, "batch: freeze_add accepted the window entries");
+
+            /* 停住目标进程：此后唯一还会写这些页的就是冻结循环 */
+            kill(g_child, SIGSTOP);
+            uint8_t rb[8];
+            int win_ok = 0;
+            for (int t = 0; t < 100 && win_ok < 2; t++) {
+                win_ok = 0;
+                for (size_t k = 0; k < win; k++) {
+                    if (driver_read(&drv, g_child, brs.addrs[start + k], rb, 4) == 4 &&
+                        read_bits(rb, VT_DWORD) == lockv)
+                        win_ok++;
+                }
+                if (win_ok < 2) usleep(50000);
+            }
+            CHECK(win_ok == 2, "batch: both page-2 addresses hold the locked value");
+
+            /* 关键判据：窗口之外的条目必须原值未动 —— 冻错地址会在这里露出来 */
+            int untouched = 0, wrong = 0;
+            for (size_t i = 0; i < brs.count; i++) {
+                if (i >= start && i < start + win) continue;
+                if (driver_read(&drv, g_child, brs.addrs[i], rb, 4) != 4) { wrong++; continue; }
+                if (read_bits(rb, VT_DWORD) == 0x0BADF00Du) {
+                    untouched++;
+                } else {
+                    wrong++;
+                    printf("  batch: unexpected value at index %zu (0x%llx)\n",
+                           i, (unsigned long long)brs.addrs[i]);
+                }
+            }
+            printf("  batch: untouched=%d wrong=%d\n", untouched, wrong);
+            CHECK(untouched == BATCH_N - 2 && wrong == 0,
+                  "batch: the other 6 addresses stay unfrozen (offset semantics)");
+            freeze_stop(&fz2);
+            kill(g_child, SIGCONT);
+        }
+        results_clear(&brs);
     }
 
     results_clear(&res);
