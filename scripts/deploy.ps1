@@ -1,12 +1,19 @@
 ﻿# ================= 部署编排（PC 侧 PowerShell，KO 驱动方案）=================
 # 用法:
 #   powershell -ExecutionPolicy Bypass -File scripts\deploy.ps1 [-Serial <设备>] [-SkipKo]
+#   powershell -ExecutionPolicy Bypass -File scripts\deploy.ps1 -RwprocMemKey <hex> -RwprocBpKey <hex>
+#     -RwprocMemKey/-RwprocBpKey: 驱动 proc 节点 auth key（首次部署必填；
+#     之后从设备的 agentd.conf 读回，会自动复用）
 #   powershell -ExecutionPolicy Bypass -File scripts\deploy.ps1 -GgApk "C:\Users\...\宇航员修改器.zip"
 #     -GgApk: 可选，自动安装 GG 本体（支持 .apk 或含 apk 的 .zip）
 param(
     [string]$Serial = "",
     [switch]$SkipKo,
-    [string]$GgApk = ""
+    [string]$GgApk = "",
+    # 驱动 proc 节点 auth key（与 .ko 编译时的 CONFIG_PROC_NODE_AUTH_KEY 一致）。
+    # 首次部署必须给；之后会从设备上的 $DevDir/agentd.conf 读回，不必每次传。
+    [string]$RwprocMemKey = "",
+    [string]$RwprocBpKey = ""
 )
 $ErrorActionPreference = "Stop"
 $Root = Split-Path $PSScriptRoot -Parent
@@ -105,6 +112,25 @@ Adb-Sh "su -c ""cp $TmpDir/install_ko.sh $DevDir/install_ko.sh""" | Out-Null
 Adb-Sh "su -c ""chmod 755 $DevDir/gdm""" | Out-Null
 Adb-Sh "su -c ""chmod 755 $DevDir/start_agentd.sh""" | Out-Null
 Adb-Sh "su -c ""chmod 755 $DevDir/install_ko.sh""" | Out-Null
+
+# 1.5) 驱动节点密钥（agentd.conf）
+# 密钥不再写死在 start_agentd.sh 里：那脚本会被 autostart 复制到 service.d /
+# KernelSU 模块目录，明文副本越摊越多。这里生成 $DevDir/agentd.conf（0600）。
+# 来源优先级：命令行 -RwprocMemKey/-RwprocBpKey > 设备上已有的 agentd.conf；
+# 两者都没有则直接报错退出，不静默使用弱默认值。
+$confTmp = Join-Path $env:TEMP "ggmcp_agentd.conf"
+$existingConf = ""
+try { $existingConf = (Adb-Sh "su -c ""cat $DevDir/agentd.conf 2>/dev/null""") -join "`n" } catch { }
+if (-not $RwprocMemKey -and $existingConf -match 'RWPROC_MEM_KEY=([0-9a-fA-F]+)') { $RwprocMemKey = $Matches[1] }
+if (-not $RwprocBpKey -and $existingConf -match 'RWPROC_BP_KEY=([0-9a-fA-F]+)') { $RwprocBpKey = $Matches[1] }
+if (-not $RwprocMemKey -or -not $RwprocBpKey) {
+    throw "缺少驱动节点 key：首次部署请传 -RwprocMemKey <hex> -RwprocBpKey <hex>（须与 .ko 编译时的 CONFIG_PROC_NODE_AUTH_KEY 一致）"
+}
+"RWPROC_MEM_KEY=$RwprocMemKey`nRWPROC_BP_KEY=$RwprocBpKey" | Set-Content -NoNewline -Encoding ascii $confTmp
+Adb-Cmd "push" $confTmp "$TmpDir/agentd.conf"
+Adb-Sh "su -c ""cp $TmpDir/agentd.conf $DevDir/agentd.conf""" | Out-Null
+Adb-Sh "su -c ""chmod 600 $DevDir/agentd.conf""" | Out-Null
+Remove-Item $confTmp -Force
 
 # 2) KO 内核驱动（可跳过）
 if (-not $SkipKo) {

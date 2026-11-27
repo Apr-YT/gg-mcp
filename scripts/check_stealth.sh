@@ -1,16 +1,23 @@
 #!/system/bin/sh
-# check_stealth.sh — 隐藏性自检（2026-10-23）
+# check_stealth.sh — 隐藏性自检（2026-10-23，2026-11-27 增补第 11/12 项）
 #
 # 把目前已知的所有"能否发现驱动"的检测面逐条跑一遍，输出 PASS/FAIL。
 # 改完驱动/agentd 后跑这个，比逐条手工敲快。
+# 11/12 是交付物静态特征（.ko 与 gdm 的 DWARF/符号/路径/key），
+# 未 strip 的产物直接 FAIL —— 这些不需要 root 也能看出来。
 #
 # 用法：adb push 到设备后
 #   su -c 'sh /data/adb/GG-Ghost/check_stealth.sh'
 #
 # 退出码：有 FAIL 时为 1，便于脚本串联。
 
-MEMKEY=${MEMKEY:-e84523d7b60d5d341a7c4d1861773ecd}
-BPKEY=${BPKEY:-dce3771681d4c7a143d5d06b7d32548e}
+# 节点 key 不再写死在本脚本里：与 start_agentd.sh 共用同一份部署配置
+# /data/adb/GG-Ghost/agentd.conf（0600，由 deploy.ps1 生成）。
+# 调试时仍可用环境变量 MEMKEY/BPKEY 显式覆盖。
+CONF=/data/adb/GG-Ghost/agentd.conf
+[ -r "$CONF" ] && . "$CONF"
+MEMKEY=${MEMKEY:-${RWPROC_MEM_KEY:-}}
+BPKEY=${BPKEY:-${RWPROC_BP_KEY:-}}
 NPASS=0
 NFAIL=0
 
@@ -18,6 +25,13 @@ ok()  { echo "[PASS] $1"; NPASS=$((NPASS + 1)); }
 bad() { echo "[FAIL] $1"; NFAIL=$((NFAIL + 1)); }
 
 echo "=== GG 隐藏性自检 ==="
+
+# 没有 key 就没法判断节点/隐目录是否真的藏着，直接报错退出，不要用空模式跑出一堆假 PASS
+if [ -z "$MEMKEY" ] || [ -z "$BPKEY" ]; then
+    bad "缺少节点 key（$CONF 不可读且未设置 MEMKEY/BPKEY）"
+    echo "=== 结果：PASS=$NPASS FAIL=$NFAIL ==="
+    exit 1
+fi
 
 # 1. dmesg：模块的任何明文字符串都是指纹
 n=$(dmesg 2>/dev/null | grep -icE 'rwproc|rwnova|rwproc33|dmabuf: init')
@@ -99,6 +113,59 @@ if [ -n "$pid" ]; then
     else
         bad "agentd 日志里没有 channel OK"
     fi
+fi
+
+# 11. .ko 静态特征（2026-11-27）：交付物里不许带构建机痕迹。
+#     .debug_* 只可能来自未 strip 的产物；.symtab 反过来必须保留（内核加载要解析重定位）。
+#     不依赖 readelf/llvm-objdump：段名与字符串都是 ASCII，tr 掉 NUL 后直接 grep。
+KO_DIR=/data/adb/GG-Ghost/ko
+if [ -d "$KO_DIR" ]; then
+    for ko in "$KO_DIR"/*.ko; do
+        [ -f "$ko" ] || continue
+        b=$(basename "$ko")
+        if tr -d '\000' < "$ko" 2>/dev/null | grep -qE '\.debug_(info|line|str|abbrev)'; then
+            bad "$b 残留 .debug_*（未 strip）"
+        else
+            ok "$b 无 .debug_*"
+        fi
+        if tr -d '\000' < "$ko" 2>/dev/null | grep -q '\.symtab'; then
+            ok "$b 保留 .symtab（加载必需）"
+        else
+            bad "$b 缺 .symtab（内核加载会失败）"
+        fi
+        n=$(tr -d '\000' < "$ko" 2>/dev/null | grep -cE '/mnt/[a-z]/|/home/[^/]+/|/Users/')
+        [ "$n" -eq 0 ] && ok "$b 无构建机绝对路径" || bad "$b 含构建机绝对路径"
+        n=$(tr -d '\000' < "$ko" 2>/dev/null | grep -c "$MEMKEY")
+        [ "$n" -eq 0 ] && ok "$b 无驱动 key 明文" \
+                       || bad "$b 含驱动 key 明文（运行期常量，需改代码：运行期传入或加载后擦除）"
+    done
+else
+    bad "找不到 $KO_DIR，无法检查 .ko 静态特征"
+fi
+
+# 12. agentd 二进制静态特征：可执行文件不需要 .symtab，带着就是白送符号名；
+#     部署路径/模块名则是 strings 一眼能捞到的指纹。
+AGENTD=/data/adb/GG-Ghost/gdm
+[ -f "$AGENTD" ] || AGENTD=/data/adb/GG-Ghost/gg-agentd
+if [ -f "$AGENTD" ]; then
+    if tr -d '\000' < "$AGENTD" 2>/dev/null | grep -qE '\.debug_(info|line|str|abbrev)'; then
+        bad "agentd 残留 .debug_*（未 strip）"
+    else
+        ok "agentd 无 .debug_*"
+    fi
+    if tr -d '\000' < "$AGENTD" 2>/dev/null | grep -q '\.symtab'; then
+        bad "agentd 残留 .symtab（strip 后可去掉，不影响运行）"
+    else
+        ok "agentd 已去 .symtab"
+    fi
+    n=$(tr -d '\000' < "$AGENTD" 2>/dev/null | grep -c '/data/adb/GG-Ghost')
+    [ "$n" -eq 0 ] && ok "agentd 无部署路径明文" || bad "agentd 含部署路径明文"
+    n=$(tr -d '\000' < "$AGENTD" 2>/dev/null | grep -cE 'rwproc33|rwNova')
+    [ "$n" -eq 0 ] && ok "agentd 无模块名指纹" || bad "agentd 含模块名指纹"
+    n=$(tr -d '\000' < "$AGENTD" 2>/dev/null | grep -c "$MEMKEY")
+    [ "$n" -eq 0 ] && ok "agentd 无驱动 key 明文" || bad "agentd 含驱动 key 明文"
+else
+    bad "找不到 agentd 二进制（$AGENTD）"
 fi
 
 echo "=== 结果：PASS=$NPASS FAIL=$NFAIL ==="

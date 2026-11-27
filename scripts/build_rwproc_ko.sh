@@ -78,7 +78,9 @@ build_mod() { # $1=模块目录 $2=模块名
 # 忽略，Makefile 进不了版本库（试过 git add -f，索引里就是加不进去）。如果只在
 # 本机改那一份，换机器重编就会得到 rwProcMem_module.ko，而 deploy.ps1 找的是
 # rwNova33_*.ko —— 表现为「部署成功但设备上没有内存模块」。
-printf 'obj-m += rwNova33.o\nrwNova33-y := rwProcMem_module.o\n' > "$RWMEM_DIR/Makefile"
+# ccflags-y += -g0：不生成 DWARF（否则 .debug_* 会把 /mnt/d/... 源码路径带进 .ko）。
+# 必须在脚本里再写一遍 —— 本脚本会整体覆盖模块目录的 Makefile。
+printf 'obj-m += rwNova33.o\nrwNova33-y := rwProcMem_module.o\nccflags-y += -g0\nccflags-y += -ffile-prefix-map=$(src)=/build\n' > "$RWMEM_DIR/Makefile"
 build_mod "$RWMEM_DIR" "rwNova33"
 # hwbp 在完整 GKI 树上会因 anti_ptrace_detection.h 的两个未使用 static 函数
 # 被 -Werror 判死（KCFLAGS 压不住内核自带的 -Werror）。它不参与本轮改名，

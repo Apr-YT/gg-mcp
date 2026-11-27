@@ -5,8 +5,9 @@
 # 2026-08-18 hide 改造:
 #   - 目录 /data/local/tmp/ggmcp → /data/adb/GG-Ghost（避开 ACE 重点扫描目录）
 #   - 端口 19100 → 34127（非常见高位）
-#   - 进程名伪装 lmkd（agentd 内部 prctl + 清 argv），pgrep/pkill 按名失效
-#     → 改用 PID 文件管理
+#   - 进程名不再伪装：agentd 只清 argv/environ，comm 就是二进制名 gdm
+#     （早先注释写的 "prctl 伪装 lmkd" 从未实现，2026-11-27 核实后改正）
+#     → pgrep/pkill 按名不可靠，统一用 PID 文件管理
 # 部署目录必须与 scripts/deploy.ps1 的 $DevDir 一致（/data/adb/GG-Ghost），
 # 二进制在设备上伪装成 gdm。此前这里写的是 vendor_security/dspbridge，
 # 与 deploy 脚本推的位置完全不同 —— 表现为 stop/start 全部返回 1、agentd 起不来。
@@ -23,10 +24,14 @@ KO_TYPE=rwproc
 # 硬件断点（gg_watch_*）不需要 --hwbp：agentd 首次调用时探测模块命令码基准，
 # 自编译模块（scripts/build_hwbp_ko.sh 产出、deploy.ps1 自动部署）返回 6 即放行。
 # 只有探测不到、又想强行启用时才加 --hwbp（自担风险，旧的 afei prebuilt 会崩机）。
-# rwProcMem33 两模块的 proc 节点 auth key（与编译模块时的 CONFIG_PROC_NODE_AUTH_KEY 一致;
-# 留空则 agentd 自动扫描 /proc, 但节点被隐藏时扫描不到, 建议显式填写）
-RWPROC_MEM_KEY=e84523d7b60d5d341a7c4d1861773ecd
-RWPROC_BP_KEY=dce3771681d4c7a143d5d06b7d32548e
+# rwProcMem33 两模块的 proc 节点 auth key（与编译模块时的 CONFIG_PROC_NODE_AUTH_KEY 一致）。
+# 不再写死在本脚本里：autostart 会把它 cp 到 service.d / KernelSU 模块目录，
+# 明文副本会越摊越多。密钥放 $DIR/agentd.conf（0600, root only），由 deploy.ps1 生成，
+# 格式两行 KEY=VALUE：
+#   RWPROC_MEM_KEY=<hex>
+#   RWPROC_BP_KEY=<hex>
+# 缺失时 start 直接报错退出，不再静默退化成"扫 /proc 找节点"（节点被隐藏时扫不到）。
+CONF=$DIR/agentd.conf
 
 # 共享内存控制环（--ring）：内存模块命令改走 mmap 换来的环，数据面上不再有
 # ioctl。需要驱动是编了 CONFIG_ANON_RING 的版本，否则 mmap 拿不到 magic，
@@ -58,6 +63,21 @@ case "$1" in
     [ "$(id -u)" = "0" ] || { echo "需要 root"; exit 1; }
     [ -x "$BIN" ] || { echo "[FAIL] $BIN 不存在或不可执行 (adb push 会重置权限, 先 chmod 755)"; exit 1; }
     if is_running; then echo "agentd 已在运行 (pid $(cat $PIDFILE))"; exit 0; fi
+    # 驱动密钥：必须显式提供，缺了直接失败（不静默降级）
+    if [ ! -r "$CONF" ]; then
+        echo "[FAIL] 缺少 $CONF（驱动节点密钥配置，权限须 600）"
+        echo "       由 scripts/deploy.ps1 生成；或手工写入两行："
+        echo "       RWPROC_MEM_KEY=<hex>"
+        echo "       RWPROC_BP_KEY=<hex>"
+        exit 1
+    fi
+    . "$CONF"
+    # 只接受十六进制，防止配置文件被写入奇怪内容（source 会执行其中的 shell）
+    for _k in "$RWPROC_MEM_KEY" "$RWPROC_BP_KEY"; do
+        case "$_k" in
+            ''|*[!0-9a-fA-F]*) echo "[FAIL] $CONF 里的 key 不是十六进制或为空"; exit 1 ;;
+        esac
+    done
     ARGS="--port $PORT --driver $KO_TYPE"
     # wire 握手密钥：文件不存在则生成 32 字节随机 hex（0600，root only）
     if [ ! -s "$WIRE_KEY_FILE" ]; then
@@ -103,7 +123,7 @@ case "$1" in
     ;;
   status)
     if is_running; then
-      echo "运行中: pid $(cat $PIDFILE)"; ps -A | grep -E "lmkd|$(cat $PIDFILE)" | head -3
+      echo "运行中: pid $(cat $PIDFILE)"; ps -A | grep -E "gdm|$(cat $PIDFILE)" | head -3
     else
       echo "未运行"
     fi
@@ -123,11 +143,11 @@ name=vsec-autostart
 version=1
 versionCode=1
 author=gg
-description=autostart dspbridge + apr_dlkm at boot
+description=boot service
 KEOF
     cat > /data/adb/modules/vsec/service.sh <<'KEOF'
 #!/system/bin/sh
-# KernelSU boot: 启动 agentd（dspbridge 伪装）+ 内核通道恢复
+# KernelSU boot: 启动 agentd
 sh /data/adb/GG-Ghost/start_agentd.sh start
 KEOF
     chmod 755 /data/adb/modules/vsec/service.sh
