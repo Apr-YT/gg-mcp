@@ -16,7 +16,20 @@ KO_DIR=$DIR/ko
 LOG=$DIR/install_ko.log
 CONF=$DIR/agentd.conf
 
+# 日志里会写环境与加载细节，但**不能出现 key 明文**：
+#   - 文件创建时就按 0600 建（umask 0077 后再 touch），不留"先 644 再 chmod"的可读窗口
+#   - 旧版本留下的 644 日志在这里一并收紧（内容里的历史 key 由部署侧一次性清洗）
+umask 077
+[ -f "$LOG" ] || : > "$LOG"
+chmod 600 "$LOG" 2>/dev/null || true
+
 log() { echo "[install_ko] $1" | tee -a "$LOG"; }
+
+# key 在日志/控制台里只以不可逆指纹出现：长度 + md5 前 8 位，够区分"换没换 key"，
+# 又反推不出 key 本身。
+key_tag() {
+    printf '%s' "$1" | md5sum | cut -c1-8
+}
 
 # 驱动 proc 节点 key 是运行期 insmod 参数（模块里已无编译期默认值）。
 # 与 agentd 共用同一份部署配置，缺了直接拒绝加载 —— 否则模块 init 会 -EINVAL。
@@ -76,11 +89,19 @@ for ko in $KOS; do
     fi
     # proc_key 必须按模块分配：内存模块用 MEM key，断点模块用 BP key
     case "$name" in
-        rwNova33*) KEYARG="proc_key=$RWPROC_MEM_KEY" ;;
-        rwNova*)   KEYARG="proc_key=$RWPROC_BP_KEY" ;;
-        *)         KEYARG="" ;;
+        rwNova33*) KEYVAL="$RWPROC_MEM_KEY" ;;
+        rwNova*)   KEYVAL="$RWPROC_BP_KEY" ;;
+        *)         KEYVAL="" ;;
     esac
-    log "insmod $ko $KEYARG"
+    if [ -n "$KEYVAL" ]; then
+        KEYARG="proc_key=$KEYVAL"
+        # 日志只记长度 + md5 前缀；key 明文只进 insmod 的参数
+        KEYDESC="proc_key=<${#KEYVAL} hex, md5:$(key_tag "$KEYVAL")>"
+    else
+        KEYARG=""
+        KEYDESC=""
+    fi
+    log "insmod $ko $KEYDESC"
     set +e
     err=$(insmod "$ko" $KEYARG 2>&1)
     rc=$?

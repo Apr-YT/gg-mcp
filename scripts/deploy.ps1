@@ -30,7 +30,9 @@ function Adb-Sh {
     $ErrorActionPreference = 'Continue'
     # 远端命令后追加 RC 回显，adb shell 成功(退出0)不代表远端命令成功，
     # 必须解析远端退出码才能检测 chmod/启动失败等。注意: $Cmd 不得含单引号(会与外层冲突)。
-    $remote = "sh -c '" + $Cmd + "; echo GG_ADB_RC=`$?'"
+    # RC 标记必须独占一行：命令输出可能没有结尾换行（例如 agentd.conf），
+    # 直接 echo 会粘在最后一行上，被下面的过滤连同那一行一起吞掉（2026-11-27 实测）。
+    $remote = "sh -c '" + $Cmd + "; printf ""\nGG_ADB_RC=%s\n"" `$?'"
     $out = & $Adb @DeviceArg shell $remote 2>&1
     if ($LASTEXITCODE -ne 0) { throw "adb shell 失败: $Cmd" }
     $rcLine = ($out | Select-String "GG_ADB_RC=(\d+)")
@@ -128,8 +130,13 @@ if (-not $RwprocMemKey -or -not $RwprocBpKey) {
 }
 "RWPROC_MEM_KEY=$RwprocMemKey`nRWPROC_BP_KEY=$RwprocBpKey" | Set-Content -NoNewline -Encoding ascii $confTmp
 Adb-Cmd "push" $confTmp "$TmpDir/agentd.conf"
+# 中转副本先收紧权限再复制：adb push 落盘是 0666，/data/local/tmp 又是 shell 可写，
+# 中间这几秒等于把驱动 key 明文放在任何 App 都能读的位置（2026-11-27 实测 0666）。
+Adb-Sh "su -c ""chmod 600 $TmpDir/agentd.conf""" | Out-Null
 Adb-Sh "su -c ""cp $TmpDir/agentd.conf $DevDir/agentd.conf""" | Out-Null
 Adb-Sh "su -c ""chmod 600 $DevDir/agentd.conf""" | Out-Null
+# 复制完立刻删掉中转副本 —— 它跨次部署会一直留在 /data/local/tmp 里
+Adb-Sh "su -c ""rm -f $TmpDir/agentd.conf""" | Out-Null
 Remove-Item $confTmp -Force
 
 # 2) KO 内核驱动（可跳过）
