@@ -266,6 +266,18 @@ rem forwarded it) and gg_hex_dump.save_to (handler supported it, schema did not)
 echo === tool parameter guardrail: schema keys vs handler keys ===
 "%PYEXE%" "%ROOT%\tests\unit\check_tool_params.py" "%ROOT%"
 if errorlevel 1 ( echo [FAIL] tool parameter guardrail & exit /b 1 )
+rem Driver key plaintext guard (2026-11-27 key rotation): the live key is read from
+rem %GG_PROC_MEM_KEY%/%GG_PROC_BP_KEY% or configs\agentd.local.conf and grepped out of
+rem every tracked file. Exit code 2 = no key available -> [SKIP], never a silent PASS.
+echo === driver key plaintext guard: no live key inside tracked files ===
+"%PYEXE%" "%ROOT%\tests\unit\check_key_plaintext.py" "%ROOT%"
+set "GG_KR=%ERRORLEVEL%"
+if "%GG_KR%"=="2" goto :gg_key_skip
+if not "%GG_KR%"=="0" ( echo [FAIL] driver key plaintext guard & exit /b 1 )
+goto :gg_key_done
+:gg_key_skip
+echo [SKIP] driver key plaintext guard - no key in env / configs\agentd.local.conf
+:gg_key_done
 rem KO source snapshot guard: ko/rwProcMem33 must stay identical to the sources in
 rem build/rwProcMem33 (the upstream clone). The module source is the foundation of the
 rem whole kernel channel and used to exist ONLY inside an ignored directory - one lost

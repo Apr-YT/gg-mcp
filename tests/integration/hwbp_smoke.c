@@ -37,7 +37,8 @@
 
 #define REQ_HDR_SZ      ((size_t)sizeof(rwproc_request_t))   /* 33 */
 #define MAX_IO          (1024u * 1024u)
-#define DEFAULT_BP_KEY  "dce3771681d4c7a143d5d06b7d32548e"
+/* 节点 key 不在这里硬编码（2026-11-27 轮换）：从 --key=<hex> 或 GG_BP_KEY 取，
+ * 两处都没有就退出码 2。换 key 后硬编码只会得到误导性的 open failed。 */
 #define NEW_KO_MAGIC    0x5049ULL    /* 高 16 位 = "PI" */
 
 /* 命令码统一引用 agentd/driver.h，不在这里另立一份数值（避免与驱动表漂移）。 */
@@ -61,6 +62,8 @@ static volatile uint64_t g_tb;
 static volatile uint64_t g_hook_pc_target;
 
 static char g_node[256];
+/* 节点 key（只在本次进程内存在，不打印、不落盘） */
+static const char *g_key;
 static uint32_t g_pass, g_fail, g_skip;
 static int g_last_errno;
 static int g_new_ko;                 /* 1=新版（cookie），0=旧版（裸指针） */
@@ -259,7 +262,7 @@ static void *rd_worker(void *arg)
         closedir(d);
 
         if (!a->entries_min || (int)n < a->entries_min) a->entries_min = (int)n;
-        if (name_in(names, n, getenv("GG_BP_KEY") ? getenv("GG_BP_KEY") : DEFAULT_BP_KEY))
+        if (name_in(names, n, g_key))
             a->bad_key++;
         /* 排序后比相邻：O(n log n)，n 可能上千（/proc 里有大量 pid 目录） */
         qsort(names, n, 64, cmp_name);
@@ -305,7 +308,15 @@ static void test_readdir(void)
 int main(int argc, char **argv)
 {
     const char *key = getenv("GG_BP_KEY");
-    if (!key || !*key) key = DEFAULT_BP_KEY;
+    int i;
+
+    for (i = 1; i < argc; i++)
+        if (strncmp(argv[i], "--key=", 6) == 0) key = argv[i] + 6;
+    if (!key || !*key) {
+        printf("FAIL  no node key: set GG_BP_KEY=<hex> or pass --key=<hex>\n");
+        return 2;
+    }
+    g_key = key;
     snprintf(g_node, sizeof(g_node), "/proc/%s/%s", key, key);
 
     setvbuf(stdout, NULL, _IOLBF, 0);
@@ -313,7 +324,7 @@ int main(int argc, char **argv)
     {
         int no_readdir = (argc > 1 && strcmp(argv[1], "--no-readdir") == 0);
         printf("== hwbp raw smoke ==\n");
-        printf("   node: %s\n", g_node);
+        printf("   node: /proc/<key>/<key> (key len %zu)\n", strlen(g_key));
         g_no_readdir = no_readdir;
     }
     if (start_child() != 0) {

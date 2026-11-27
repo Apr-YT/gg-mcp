@@ -16,7 +16,9 @@
 #include <fcntl.h>
 #include <unistd.h>
 
-#define NODE "/proc/dce3771681d4c7a143d5d06b7d32548e/dce3771681d4c7a143d5d06b7d32548e"
+/* 节点名 = /proc/<proc_key>/<proc_key>。key 从 argv[3] 或环境变量 GG_BP_KEY 取，
+ * 源码里不留默认值：换 key 后硬编码值只会给出一条误导性的 "open failed"。 */
+static char g_node[256];
 #define CMD_OPEN_PROCESS 1
 #define CMD_CLOSE_PROCESS 2
 #define CMD_INST_PROCESS_HWBP 5
@@ -32,11 +34,18 @@ int main(int argc, char **argv) {
     struct req *r = (struct req *)buf;
     int fd, n;
     uint64_t handle = 0, bp = 0;
+    const char *key = argc > 3 ? argv[3] : getenv("GG_BP_KEY");
+
+    if (!key || !*key) {
+        printf("usage: GG_BP_KEY=<hex> %s <mode> [addr] [key]\n", argv[0]);
+        return 2;
+    }
+    snprintf(g_node, sizeof(g_node), "/proc/%s/%s", key, key);
 
     printf("bptest mode=%d addr=0x%llx pid=%d\n", mode, (unsigned long long)addr, (int)getpid());
     fflush(stdout);
 
-    fd = open(NODE, O_RDWR);
+    fd = open(g_node, O_RDWR);
     if (fd < 0) { printf("open failed: %s\n", strerror(errno)); return 1; }
     printf("node opened fd=%d\n", fd); fflush(stdout);
 
