@@ -43,7 +43,7 @@ scripts\build_ndk.bat
 build\pc\gg-ghost-mcp.exe --config configs\gg-ghost.json
 
 # 测试
-tests\unit\run_tests.bat          # 单元 + 8 道结构护栏（先跑这个）
+tests\unit\run_tests.bat          # 单元 + 9 道结构护栏（先跑这个）
 scripts\test_all.bat              # 单元 + 集成 + 基准（缺前置会明确 SKIP）
 scripts\benchmark.bat             # ⚠️ 仓内无基准源码，会直接报错退出
 
@@ -55,11 +55,12 @@ python tests\unit\check_hwbp_detail.py               # HIT_DETAIL 的 buf_size �
 python tests\unit\check_scalar_cmd.py                # 标量返回命令不许走 call_ex
 python tests\unit\check_tool_params.py               # 工具参数：schema 声明的键与 handler 实读的键必须互相覆盖
 python tests\unit\check_kernel_cmd_sync.py           # 驱动命令码：ko/ 头文件 = ko/ 实现 = agentd/driver.h
+python tests\unit\check_key_plaintext.py             # 驱动 key 明文：真 key（env 或 configs\agentd.local.conf）不得出现在已跟踪文件；无 key 时明确 SKIP
 python scripts\check_ko_src_sync.py                  # ko/ 快照 vs build/ 工作副本
 ```
 
 > **本机工具链现状（2026-10-21 复测）**
-> - MinGW g++ **16.2.0**（`D:\Kiln\mingw64`，已入 PATH）；Python 3.13 可跑全部 7 道 python 护栏。
+> - MinGW g++ **16.2.0**（`D:\Kiln\mingw64`，已入 PATH）；Python 3.13 可跑全部 9 道护栏。
 > - NDK 为 **r30**（`D:\Kiln\android-ndk-r30`，`Pkg.Revision = 30.0.16248370`）；
 >   `toolchains/llvm/prebuilt/windows-x86_64/bin/aarch64-linux-android28-clang.cmd` 存在。
 > - **capstone 5.0.1 已就位**：`D:\Kiln\capstone\capstone-5.0.1\libcapstone.a`（17:44 装入）。
@@ -87,7 +88,7 @@ adb 在 `D:\Kiln\platform-tools\adb.exe`（已入 PATH，`where adb` 可验）�
 
 | 分册 | 主题 | 条目 |
 |---|---|---|
-| `AGENTS.driver.md` | 驱动 / 内核模块 / hwbp / 隐蔽性 | 4, 20, 21, 22, 23, 24, 27, 28, 29, 31, 32, 33, 34, 43, 56, 58, 59, 60 |
+| `AGENTS.driver.md` | 驱动 / 内核模块 / hwbp / 隐蔽性 | 4, 20, 21, 22, 23, 24, 27, 28, 29, 31, 32, 33, 34, 43, 56, 58, 59, 60, 61 |
 | `AGENTS.agentd.md` | 设备端 agentd / 搜索引擎 / 会话 | 1, 5, 6, 7, 8, 9, 12, 13, 14, 16, 17, 19, 26, 30, 37, 38, 40, 41, 42, 44, 45, 46, 47, 49, 50, 52, 54, 55 |
 | `AGENTS.server.md` | PC server / wire 协议 / UI | 2, 10, 11, 15, 18, 25, 35, 36, 39, 48, 51, 53, 57 |
 
@@ -135,6 +136,10 @@ apk/ 悬浮窗 APK 与 ggtool/ UI Demo 线已于 2026-08-27 下线（commit bcdc
 同日更晚：驱动册新增第 60 条（readdir 单全局 `old_filldir` 竞态在 64 位纯环境
 **0 vs 0、不可证伪**；含 tango32 翻译层前提与"要证伪需要什么机器"的条件；
 探针 mixed 模式见 `4ef5fa1`）。
+同日再晚：**驱动 key 运行期轮换**（两把 key 换新、旧值作废；`ko_rollback/` 那两份只认
+旧 key，回滚步骤见 driver 册第 61 条）；仓库 11 处 key 明文改为 `<proc-key>` 占位或
+运行期读取；新增第 9 道结构护栏 `tests/unit/check_key_plaintext.py`（真 key 从 env 或
+`configs/agentd.local.conf` 读，取不到则 `[SKIP]`），结构护栏 8 → 9 道。
 上一条校准：2026-11-12（真机 itest 补验全绿，10-23~11-10 十批设备端改动闭环；
 新增 54/55（agentd 册：AoB pattern 上限漂移、itest 靶点构造陷阱）、56（driver 册：
 rwproc 写不 fault-in 未驻留页且返回 0）、57（server 册：test_wire_io d3 的确定性条件））。

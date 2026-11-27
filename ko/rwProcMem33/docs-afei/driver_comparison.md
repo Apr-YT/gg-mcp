@@ -136,7 +136,7 @@ hwBreakpointProc_module 32768 0 - Live 0x... (O)
 $ ls -d /sys/module/rwProcMem_module /sys/module/hwBreakpointProc_module
 两个都可见
 
-$ ls -d /proc/e84523d7b60d5d341a7c4d1861773ecd
+$ ls -d /proc/<proc-key>
 可见（节点目录未隐藏）
 ```
 
@@ -278,5 +278,5 @@ su -c '/data/local/tmp/rwbench'
 su -c 'lsmod | grep -iE "rwProcMem|hwBreakpoint"'
 su -c 'cat /proc/modules | grep -iE "rwProcMem|hwBreakpoint"'
 su -c 'ls -d /sys/module/rwProcMem_module'
-su -c 'ls -d /proc/e84523d7b60d5d341a7c4d1861773ecd'
+su -c 'ls -d /proc/<proc-key>'
 ```

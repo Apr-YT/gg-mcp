@@ -583,7 +583,7 @@ adb shell su -c 'dmesg | grep -E "hwbp:|register_user_hw_breakpoint" | tail -20'
 **行为变化提醒**：
 - SUSPEND/RESUME 语义 = 暂停/恢复"记录"（不断点硬件），返回值 0/成功。
 - X 执行断点：**不是一次性** —— 见下方 10.4.1 的纠正。W/R/RW 监视点可重复命中。
-- proc 节点不再隐藏（`/proc/dce3771681d4c7a143d5d06b7d32548e/...` 可见）。
+- proc 节点不再隐藏（`/proc/<proc-key>/...` 可见）。
 
 ### 10.4.1 本机落地（2026-10-21）：补第四条缺陷，纠正「X 断点一次性」
 

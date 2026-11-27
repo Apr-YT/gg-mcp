@@ -42,8 +42,8 @@
    原来
    `build_hwbp_ko.sh` 里做了 `obj-m += rwNova.o` + `rwNova-y := hwBreakpointProc_module.o`
    （源文件名不变，只改加载名与产物名）。**proc 节点名不受影响** —— 它来自
-   `CONFIG_PROC_NODE_AUTH_KEY`（`dce3771681d4c7a143d5d06b7d32548e`），所以
-   agentd 的探测路径照旧。
+   insmod 参数 `proc_key=<proc-key>`（2026-11-27 起运行期传入，源码与文档都不留
+   真值），所以 agentd 的探测路径照旧。
 
    **改这里最容易出事的一点**：原来 `build/ko/` 里的 afei prebuilt 靠「与自编译版
    **同名覆盖**」被消灭。改名后不再同名 → prebuilt 会以 `hwBreakpointProc_*.ko`
@@ -466,3 +466,23 @@
      `proc_readdir_race64 8 2000`：旧版应出现非 0 errors，新版应为 0。
    - 判定纪律：基线跑不出错时只能说「本环境不可证伪」，不能反推「代码没问题」——
      单全局读写的竞态在源码层面是确定的（反汇编可见每次委托都 `ldr` 该全局）。
+
+61. **驱动 key 已轮换成运行期传参：`ko_rollback/` 只认旧 key，回滚不是随手能退（2026-11-27）**
+   key 不再是编译期常量 —— `insmod proc_key=<hex>` 传入，设备真值只在
+   `/data/adb/GG-Ghost/agentd.conf`（0600）；PC 侧副本 `configs/agentd.local.conf`
+   （gitignore，仅给第 9 道护栏读）。2026-11-27 两把 key 全部换新，旧值作废。
+
+   **回滚路径因此变窄，动手前先读这段**：
+   - `/data/adb/GG-Ghost/ko_rollback/` 那两份 `.ko` 是**旧 key** 编出来的
+     （`rwNova33` md5 `dced27b4…`、`rwNova` md5 `3fe1c198…`，编译期
+     `CONFIG_PROC_NODE_AUTH_KEY`）。用当前 `agentd.conf` 的 key 加载它们，节点名对不上，
+     agentd 探测必然失败——那不代表回滚版坏了。
+   - 真要回滚：临时把 `RWPROC_MEM_KEY`/`RWPROC_BP_KEY` 改回旧值（并重启 agentd），
+     或者直接 `insmod proc_key=<旧 key>`；**旧 key 不许写回仓库或任何入库文件**，
+     用完立刻换回新值。**别以为 `ko_rollback/` 是「随时可退」的安全网。**
+   - 旧 key 曾以明文散在 11 处已跟踪文件里（AGENTS.driver.md、`docs/archive/` 五处、
+     `ko/rwProcMem33/docs-afei/` 三处、`tests/bptest.c`、`tests/integration/hwbp_smoke.c`），
+     2026-11-27 全部改成 `<proc-key>` 占位或运行期读取（env / argv / 设备 conf），
+     并由 `tests/unit/check_key_plaintext.py` 守着。
+   - **git 历史不重写**：旧 key 已作废，历史里留着无实际风险；多会话共用仓库，
+     改写历史的风险大于收益。

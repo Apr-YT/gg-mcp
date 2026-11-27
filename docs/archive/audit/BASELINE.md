@@ -54,7 +54,7 @@
 
 ```
 == 设备端集成测试 ==
-FATAL: rwproc_attach failed: open /proc/e84523d7b60d5d341a7c4d1861773ecd/e84523d7b60d5d341a7c4d1861773ecd failed: No such file or directory
+FATAL: rwproc_attach failed: open /proc/<proc-key>/<proc-key> failed: No such file or directory
 == 失败: itest 退出码 1 ==
 ```
 

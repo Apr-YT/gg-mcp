@@ -20,7 +20,7 @@
 
 ```c
 // bptest mode 1（用户态，root）
-int fd = open("/proc/dce3771681d4c7a143d5d06b7d32548e/dce3771681d4c7a143d5d06b7d32548e", O_RDWR);
+int fd = open("/proc/<proc-key>/<proc-key>", O_RDWR);   // key 见设备 agentd.conf（insmod proc_key=）
 uint8_t buf[512] = {0};
 struct req { char cmd; uint64_t p1,p2,p3,bs; } __attribute__((packed)) *r = (void*)buf;
 r->cmd = 1;                 // CMD_OPEN_PROCESS

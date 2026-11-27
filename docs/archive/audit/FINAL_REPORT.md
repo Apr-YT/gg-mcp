@@ -66,7 +66,7 @@
 2. **第二次（23:21）**：`driver self-test: 1 (kernel-driver (rwproc33))`，全部断言通过。
 
 两次之间**本机没有做任何部署操作**（未执行 `deploy.ps1`，未 push agentd）。事后在设备上确认：
-`/proc/e84523d7b60d5d341a7c4d1861773ecd/e84523d7b60d5d341a7c4d1861773ecd` 现在存在，
+`/proc/<proc-key>/<proc-key>` 现在存在，
 `/proc/modules` 里查不到对应模块（模块已隐藏）。即设备侧 rwproc33 模块在两次运行之间变成了已加载状态，
 触发原因不在本仓库范围内，未能确定。
 

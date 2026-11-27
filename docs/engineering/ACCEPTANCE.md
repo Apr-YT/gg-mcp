@@ -12,7 +12,7 @@
 | 1 | PC 编译 | 退出码 0，无 warning | `scripts\build_pc.bat` |
 | 2 | agentd 编译 | 退出码 0，`-Wall` 零告警 | `scripts\build_ndk.bat` |
 | 3 | 单测 | 18 个可执行全绿 + 1 个 `-fsyntax-only` 通过 | `tests\unit\run_tests.bat` |
-| 4 | 结构护栏 8 道 | 全部退出码 0（清单见 `PROJECT_MAP.md` §8） | 同上自动执行 |
+| 4 | 结构护栏 9 道 | 全部退出码 0（清单见 `PROJECT_MAP.md` §8） | 同上自动执行 |
 | 5 | 工具面一致 | `schema N / session N` 且 N 相等 | `python tests\unit\check_dispatch_consistency.py` |
 | 6 | 工具参数 | `ERR 0`（WARN 需逐条解释） | `python tests\unit\check_tool_params.py` |
 | 7 | 驱动命令码三方同步 | `ko/` 头 = `ko/` 实现 = `agentd/driver.h`，已知分叉外无 ERR | `python tests\unit\check_kernel_cmd_sync.py` |

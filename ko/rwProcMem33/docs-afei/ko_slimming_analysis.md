@@ -151,7 +151,7 @@ insmod: failed to load /data/local/tmp/rw_tiny.ko: Exec format error
 
 ```
 WARNING: CPU: 1 PID: 20102 at fs/proc/generic.c:376 proc_register+0x12c/0x1b0
-proc_dir_entry '/proc/e84523d7b60d5d341a7c4d1861773ecd' already registered
+proc_dir_entry '/proc/<proc-key>' already registered
 Call trace:
   proc_register+0x12c/0x1b0
   proc_mkdir+0x60/0x8c

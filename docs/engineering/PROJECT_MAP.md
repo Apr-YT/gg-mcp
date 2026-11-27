@@ -147,7 +147,7 @@ MCP client ──JSON-RPC──▶ gg-ghost-mcp ──20B 帧头 + JSON 负载�
 | PC 端编译 | ✅ | MinGW g++ 16.2.0，`scripts\build_pc.bat` |
 | agentd 编译 | ✅ | NDK r30 + capstone 5.0.1，`build_ndk.bat`，`-Wall` 零告警 |
 | PC 端单测 | ✅ | 19 个源：18 个可执行 + `test_wire_posix_syntax` 仅 `-fsyntax-only` |
-| 结构护栏 | ✅ | 8 道，任一失败 `run_tests.bat` 直接退出（§8） |
+| 结构护栏 | ✅ | 9 道，任一失败 `run_tests.bat` 直接退出（§8） |
 | 真机集成测试 | ✅ | `run_itest.ps1`；2026-11-27 连跑 5 轮、每轮 67 条断言全绿 |
 | 性能基准 | ❌ | 仓内无基准源码，`benchmark.bat` 会明确报错退出 |
 | MCP 冒烟 | ✅ | stdio 起真进程 → `tools/list` 与 schema 同源，62 项 |
@@ -167,7 +167,7 @@ MCP client ──JSON-RPC──▶ gg-ghost-mcp ──20B 帧头 + JSON 负载�
   `test_protocol`（JSON-RPC batch）、`test_results_page`、`test_search`、`test_aob`、
   `test_parallel`、`test_process_maps`、`test_freeze`、`test_dump`、`test_watch`、
   `test_elfsym`、`test_version`、`test_shell_security`、`test_async_runner`（gg-ui 异步队列）。
-- **结构护栏 8 道**（`run_tests.bat` 自动跑）：
+- **结构护栏 9 道**（`run_tests.bat` 自动跑）：
   1. `check_dispatch_consistency.py` — schema ↔ session 工具表一一对应
   2. `check_kernel_only.py` — `driver.c` 无用户态回退
   3. `check_rwproc_locking.py` — `rwproc_buf` 拷贝在临界区内
@@ -175,7 +175,9 @@ MCP client ──JSON-RPC──▶ gg-ghost-mcp ──20B 帧头 + JSON 负载�
   5. `check_scalar_cmd.py` — 标量返回命令不许走 `call_ex`
   6. `check_tool_params.py` — schema 声明的键与 handler 实读的键互相覆盖
   7. `check_kernel_cmd_sync.py` — `ko/` 头文件 = `ko/` 实现 = `agentd/driver.h`
-  8. `scripts/check_ko_src_sync.py` — `ko/` 快照与 `build/rwProcMem33/` 不漂移
+  8. `check_key_plaintext.py` — 运行期读真 key（env 或 `configs/agentd.local.conf`）
+     扫已跟踪文件，key 明文出现即失败；取不到 key 打印 `[SKIP]`（不降级为 PASS）
+  9. `scripts/check_ko_src_sync.py` — `ko/` 快照与 `build/rwProcMem33/` 不漂移
 - **integration**：`run_itest.ps1` + `itest.c`（需真机 + root）。
 - **regression**：`test_api.bat`、`test_stdio_smoke.py`。
 
