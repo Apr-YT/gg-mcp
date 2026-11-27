@@ -60,6 +60,9 @@ rwNova-y := hwBreakpointProc_module.o
 # clang 18 比 afei 用的版本严格：cvector.h 里两个非 static 函数会触发
 # -Wmissing-prototypes（内核把警告当错误），只在编译单元关掉。
 ccflags-y += -Wno-missing-prototypes -Wno-unused-function
+# 与模块目录里的 Makefile 保持一致：不生成 .debug_* 段（默认构建会把完整
+# DWARF 打进 .ko，命令码与 ioctl 报文布局可被 readelf 零成本读出）。
+ccflags-y += -g0
 MK
 echo "  源文件: $(ls "$SRC" | tr '\n' ' ')"
 
