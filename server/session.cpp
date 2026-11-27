@@ -960,8 +960,24 @@ json tool_set_results(Session::CallCtx& c, const json& a) {
         if (!a.contains("value")) return c.fail(GGERR_BAD_REQUEST, "value required when all=true");
         c.params["all"] = true;
         c.params["value"] = a["value"];
+        /* 可选窗口：从结果集第 offset 条起、最多 limit 条。两个都不传时负载与旧版
+         * 逐字节相同（老客户端行为不变）。 */
+        if (a.contains("offset")) {
+            if (!a["offset"].is_number() || a["offset"].get<double>() < 0)
+                return c.fail(GGERR_BAD_REQUEST, "offset must be a non-negative integer");
+            c.params["offset"] = a["offset"];
+        }
+        if (a.contains("limit")) {
+            if (!a["limit"].is_number() || a["limit"].get<double>() < 1)
+                return c.fail(GGERR_BAD_REQUEST, "limit must be a positive integer");
+            c.params["limit"] = a["limit"];
+        }
     } else {
         if (!a.contains("values")) return c.fail(GGERR_BAD_REQUEST, "values required");
+        /* values 每条自带 index/addr，没有"从头算"的偏移语义；带 offset 是调用方
+         * 误用，明确拒绝好过静默忽略后写错地址。 */
+        if (a.contains("offset") || a.contains("limit"))
+            return c.fail(GGERR_BAD_REQUEST, "offset/limit only apply with all=true");
         c.params["values"] = a["values"];
     }
     if (a.contains("type") && !c.put_type(a["type"]))
@@ -991,6 +1007,12 @@ json tool_freeze_results(Session::CallCtx& c, const json& a) {
         if (!a["limit"].is_number() || a["limit"].get<double>() < 1)
             return c.fail(GGERR_BAD_REQUEST, "limit must be a positive integer");
         c.params["limit"] = a["limit"];
+    }
+    /* 可选 offset：limit 从结果集第 offset 条起算。不传则负载不变（老客户端一致）。 */
+    if (a.contains("offset")) {
+        if (!a["offset"].is_number() || a["offset"].get<double>() < 0)
+            return c.fail(GGERR_BAD_REQUEST, "offset must be a non-negative integer");
+        c.params["offset"] = a["offset"];
     }
     return c.send(GGCMD_FREEZE_RESULTS);
 }

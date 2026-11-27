@@ -307,11 +307,14 @@ static const std::vector<ToolDef>& build() {
         tool("gg_set_results",
              "批量修改搜索结果。两种模式：①values=[{index|addr, value}] 逐条改；"
              "②all=true + value 把整个结果集改成同一值（在设备端遍历，不占对话带宽）。"
-             "type 省略时用结果集自身类型",
+             "type 省略时用结果集自身类型。all 模式可带 offset/limit 只改结果集的"
+             "一段（从第 offset 条起算 limit 条），翻页后批量改就不会改到头部",
              json{
                  {"values", prop("array", "批量条目：[{\"index\":0,\"value\":\"99999\"}] 或 [{\"addr\":\"0x...\",\"value\":\"...\"}]")},
                  {"value", prop("string", "all=true 时的目标值（全部结果改成它）")},
                  {"all", prop("boolean", "true=整个结果集改成 value（与 values 二选一）")},
+                 {"offset", prop("integer", "仅 all=true：从结果集第 offset 条开始（默认 0）；与 values 互斥")},
+                 {"limit", prop("integer", "仅 all=true：最多改多少条（默认到末尾，从 offset 起算）")},
                  {"type", prop("string", "值类型", "\"enum\":[\"byte\",\"word\",\"dword\",\"qword\",\"float\",\"double\"]")},
              },
              json::array()),
@@ -333,11 +336,13 @@ static const std::vector<ToolDef>& build() {
              "批量冻结当前结果集（一次请求，设备端遍历）。不带 value 时按每条地址的"
              "**当前值**冻结（锁住现状），带 value 则全部冻结成该值。"
              "冻结表容量 256：超出部分不冻结并回报 truncated，需要先用更严的 refine 收窄候选。"
-             "读不到当前值的条目会被跳过并计入 skipped，不会被当成 0 冻上",
+             "读不到当前值的条目会被跳过并计入 skipped，不会被当成 0 冻上。"
+             "翻页后批量冻结必须带 offset（从第 offset 条起算 limit 条），否则冻的是头部 N 条",
              json{
                  {"value", prop("string", "可选：统一冻结成该值；省略则锁住每条当前值")},
                  {"type", prop("string", "值类型（省略用结果集自身类型）", "\"enum\":[\"byte\",\"word\",\"dword\",\"qword\",\"float\",\"double\"]")},
-                 {"limit", prop("integer", "最多处理多少条（默认全部，受 256 槽位限制）")},
+                 {"offset", prop("integer", "从结果集第 offset 条开始（默认 0；越界报错）")},
+                 {"limit", prop("integer", "最多处理多少条（默认全部，从 offset 起算，受 256 槽位限制）")},
              },
              json::array()),
         tool("gg_freeze_save",

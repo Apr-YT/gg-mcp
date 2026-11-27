@@ -81,6 +81,10 @@ int main() {
               "sr) min/max forwarded");
     }
 
+    /* 反面锚点：确认用例真的驱动了网络路径。放在第一个用例之后 —— 最后一组
+     * 用例会清空 fake 并断言"不发帧"，放末尾会被那次 clear 干扰成假红。 */
+    check(fake.count() > 0, "meta) fake agentd actually served requests");
+
     /* 2) aligned 缺省与 null 都必须"不传"，让 agentd 落默认 1（只扫对齐位置）。
      * 若把 null 当 0 转发，默认语义被悄悄翻成逐字节 —— 结果数虚高且看不出原因。 */
     {
@@ -201,9 +205,62 @@ int main() {
         check(!q.params.contains("addr"), "rs) absent addr not sent (0 means override)");
     }
 
-    /* 11) 反面锚点：确认用例真的驱动了网络路径 —— 若假端一帧都没收到，
-     * 上面所有 "cmd == ..." 断言都会因为 cmd=0 失败，但这条把根因说清楚。 */
-    check(fake.count() > 0 || g_fails > 0, "meta) fake agentd actually served requests");
+    /* 11) 批量命令的可选窗口参数（2026-11-27）：
+     *     offset 只在给出时下发；不给时负载必须与旧版**逐字节相同**
+     *     （老客户端不传 offset 的行为不变，这是这条改动的硬约束）。
+     *     set_results 的 offset/limit 只属于 all=true；values 形式自带 index/addr，
+     *     带 offset 必须明确拒绝，不能静默忽略后写错地址。 */
+    {
+        fake.clear();
+        s.call_tool("gg_freeze_results", json{{"value", "7"}, {"limit", 10}});
+        auto q = fake.last();
+        check(q.cmd == GGCMD_FREEZE_RESULTS, "fr) cmd == GGCMD_FREEZE_RESULTS");
+        json legacy = json{{"limit", 10}, {"value", "7"}};
+        check(q.params == legacy, "fr) 不带 offset 的 params 与旧版相等");
+        check(q.params.dump() == legacy.dump(),
+              "fr) 不带 offset 时请求负载逐字节一致（无 offset 键）");
+
+        fake.clear();
+        s.call_tool("gg_freeze_results",
+                    json{{"value", "7"}, {"limit", 10}, {"offset", 1000}});
+        q = fake.last();
+        check(q.params.value("offset", -1) == 1000, "fr) offset 原样下发");
+        check(q.params.value("limit", -1) == 10, "fr) offset 与 limit 并存");
+    }
+
+    {
+        fake.clear();
+        json r = s.call_tool("gg_freeze_results", json{{"offset", -1}});
+        check(is_error(r), "fr) 负 offset 本地拒绝");
+        check(fake.count() == 0, "fr) 负 offset 不发到设备");
+    }
+
+    {
+        fake.clear();
+        s.call_tool("gg_set_results", json{{"all", true}, {"value", "5"}});
+        auto q = fake.last();
+        check(q.cmd == GGCMD_SET_RESULTS, "sr2) cmd == GGCMD_SET_RESULTS");
+        json legacy = json{{"all", true}, {"value", "5"}};
+        check(q.params.dump() == legacy.dump(),
+              "sr2) all 不带 offset/limit 时负载逐字节一致");
+
+        fake.clear();
+        s.call_tool("gg_set_results",
+                    json{{"all", true}, {"value", "5"}, {"offset", 2000}, {"limit", 500}});
+        q = fake.last();
+        check(q.params.value("offset", -1) == 2000 && q.params.value("limit", -1) == 500,
+              "sr2) all+offset/limit 原样下发");
+    }
+
+    {
+        /* values 形式：带 offset 是误用 —— 必须在本地拒绝且不发帧 */
+        fake.clear();
+        json r = s.call_tool("gg_set_results",
+                             json{{"values", json::array({{{"index", 0}, {"value", "1"}}})},
+                                   {"offset", 10}});
+        check(is_error(r), "sr2) values + offset -> isError");
+        check(fake.count() == 0, "sr2) values + offset 不发到设备");
+    }
 
     fake.stop();
     if (g_fails) {
