@@ -21,6 +21,16 @@ g++ -std=c++17 -O2 -Wall -I"%ROOT%" -I"%ROOT%\third_party" -I"%ROOT%\shared" ^
   "%ROOT%\server\device\wire.cpp" -lws2_32
 if errorlevel 1 ( echo [FAIL] test_wire_io build & exit /b 1 )
 
+rem malformed-response guard (audit probes C1-C6): real sockets drive
+rem AgentClient::call() against a fake peer - oversize/truncated payload, bad
+rem version, seq-ok but cmd-mismatch, 200 stray-seq frames, event flood.
+rem The cmd-mismatch case pins "same seq + wrong cmd must be a protocol error";
+rem the old seq-only check silently returned another command's payload.
+g++ -std=c++17 -O2 -Wall -I"%ROOT%" -I"%ROOT%\third_party" -I"%ROOT%\shared" ^
+  -o "%ROOT%\build\pc\test_wire_malformed.exe" "%ROOT%\tests\unit\test_wire_malformed.cpp" ^
+  "%ROOT%\server\device\wire.cpp" -lws2_32
+if errorlevel 1 ( echo [FAIL] test_wire_malformed build & exit /b 1 )
+
 rem session enum guardrail: put_type / put_region / put_op reject explicit bad
 rem values (false, no default written) while missing fields still default.
 g++ -std=c++17 -O2 -Wall -I"%ROOT%" -I"%ROOT%\third_party" -I"%ROOT%\shared" ^
@@ -90,6 +100,9 @@ if errorlevel 1 ( echo [FAIL] test_wire & exit /b 1 )
 echo === test_wire_io ===
 "%ROOT%\build\pc\test_wire_io.exe"
 if errorlevel 1 ( echo [FAIL] test_wire_io & exit /b 1 )
+echo === test_wire_malformed ===
+"%ROOT%\build\pc\test_wire_malformed.exe"
+if errorlevel 1 ( echo [FAIL] test_wire_malformed & exit /b 1 )
 echo === test_session ===
 "%ROOT%\build\pc\test_session.exe"
 if errorlevel 1 ( echo [FAIL] test_session & exit /b 1 )
