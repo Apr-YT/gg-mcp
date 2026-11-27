@@ -250,6 +250,14 @@ rem Those commands must use rwproc_call(out=NULL).
 echo === scalar-return guardrail: scalar commands must not use rwproc_call_ex ===
 "%PYEXE%" "%ROOT%\tests\unit\check_scalar_cmd.py" "%ROOT%"
 if errorlevel 1 ( echo [FAIL] scalar-return guardrail & exit /b 1 )
+rem Driver command sync guard: the command numbers are written three times (ko/ header,
+rem ko/ .c switch, agentd/driver.h). A number that exists on only one side is silent
+rem at compile time and deadly at run time -- the hwbp module used to start at 0 while
+rem agentd sent 1-based codes, so cmd=1 landed on CLOSE_PROCESS and put_pid() crashed
+rem the kernel. ERR on missing/renamed numbers, WARN on constants nobody calls.
+echo === driver command sync guardrail: ko/ header vs ko/ .c vs agentd/driver.h ===
+"%PYEXE%" "%ROOT%\tests\unit\check_kernel_cmd_sync.py" "%ROOT%"
+if errorlevel 1 ( echo [FAIL] driver command sync guardrail & exit /b 1 )
 rem Tool parameter drift guard: for every tool, the keys the handler reads out of
 rem args must be declared in schema.cpp (otherwise the AI can never pass them --
 rem silent feature loss), and every declared key should actually be read.

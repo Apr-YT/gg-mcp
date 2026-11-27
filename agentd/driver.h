@@ -82,7 +82,11 @@ enum {
     RWBP_CMD_SET_HOOK_PC         = 11,
     RWBP_CMD_HIDE_KERNEL_MODULE  = 12,
     RWBP_CMD_INST_PROCESS_HWBP_ALL = 13, /* 驱动内 for_each_thread 全线程批量注册 */
-    RWBP_CMD_ANON_GET_FD         = 15   /* 在当前进程装一个匿名通道 fd（14 是驱动的 UNHIDE） */
+    RWBP_CMD_UNHIDE_KERNEL_MODULE  = 14, /* 驱动侧逃生舱（恢复模块可见性）；agentd 不发送 */
+    RWBP_CMD_ANON_GET_FD         = 15,   /* 在当前进程装一个匿名通道 fd */
+    /* 清命中缓冲（param1=0 清本 fd 全部，=bp 只清一条）。驱动已实现，
+     * agentd 目前仍靠 watch.c 的已消费游标去重，尚未调用。 */
+    RWBP_CMD_CLEAR_HIT_BUF       = 16
 };
 
 /* hwBreakpointProc_module 的命中条目（packed, 与源码 HWBP_HIT_ITEM 一致, sizeof 312） */

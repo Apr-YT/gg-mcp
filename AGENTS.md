@@ -36,7 +36,7 @@ scripts\build_ndk.bat
 build\pc\gg-ghost-mcp.exe --config configs\gg-ghost.json
 
 # 测试
-tests\unit\run_tests.bat          # 单元 + 7 道结构护栏（先跑这个）
+tests\unit\run_tests.bat          # 单元 + 8 道结构护栏（先跑这个）
 scripts\test_all.bat              # 单元 + 集成 + 基准（缺前置会明确 SKIP）
 scripts\benchmark.bat             # ⚠️ 仓内无基准源码，会直接报错退出
 
@@ -47,11 +47,12 @@ python tests\unit\check_rwproc_locking.py            # rwproc_buf 拷贝必须�
 python tests\unit\check_hwbp_detail.py               # HIT_DETAIL 的 buf_size 非 0
 python tests\unit\check_scalar_cmd.py                # 标量返回命令不许走 call_ex
 python tests\unit\check_tool_params.py               # 工具参数：schema 声明的键与 handler 实读的键必须互相覆盖
+python tests\unit\check_kernel_cmd_sync.py           # 驱动命令码：ko/ 头文件 = ko/ 实现 = agentd/driver.h
 python scripts\check_ko_src_sync.py                  # ko/ 快照 vs build/ 工作副本
 ```
 
 > **本机工具链现状（2026-10-21 复测）**
-> - MinGW g++ **16.2.0**（`D:\Kiln\mingw64`，已入 PATH）；Python 3.13 可跑全部 6 道 python 护栏。
+> - MinGW g++ **16.2.0**（`D:\Kiln\mingw64`，已入 PATH）；Python 3.13 可跑全部 7 道 python 护栏。
 > - NDK 为 **r30**（`D:\Kiln\android-ndk-r30`，`Pkg.Revision = 30.0.16248370`）；
 >   `toolchains/llvm/prebuilt/windows-x86_64/bin/aarch64-linux-android28-clang.cmd` 存在。
 > - **capstone 5.0.1 已就位**：`D:\Kiln\capstone\capstone-5.0.1\libcapstone.a`（17:44 装入）。

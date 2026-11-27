@@ -126,7 +126,7 @@ hook / dev / qx 三型后端已于 2026-10-21 删除，理由见 `DRIVER_MATRIX.
 | PC 端编译 | ✅ | MinGW g++ 16.2.0，`scripts/build_pc.bat`（2026-11-27 复跑通过） |
 | agentd 编译 | ✅ | NDK r30 + capstone 5.0.1，`build_ndk.bat`，**`-Wall` 零告警**（最近一次全绿 2026-10-21，本轮未复跑） |
 | PC 端单测 | ✅ | `run_tests.bat` 全绿：18 个可执行程序 + 1 个 `-fsyntax-only` 语法检查（2026-11-27 复跑） |
-| 结构护栏 | ✅ | 7 道自动执行（见 §7），任一失败 `run_tests.bat` 直接退出 |
+| 结构护栏 | ✅ | 8 道自动执行（见 §7），任一失败 `run_tests.bat` 直接退出 |
 | 真机集成测试 | ✅ | `run_itest.ps1`；2026-11-27 复跑 **5 轮、每轮 67 条断言全绿**（判据改为确定性后）；11-12 曾全绿（10-23~11-10 十批改动闭环） |
 | 性能基准 | ❌ | 仓内无基准源码，`benchmark.bat` 会明确报错退出 |
 | MCP 冒烟 | ✅ | stdio 起真进程 → `tools/list` 与 schema 同源，现为 62 项，`gg_self_test` 在列 |
@@ -147,12 +147,14 @@ hook / dev / qx 三型后端已于 2026-10-21 删除，理由见 `DRIVER_MATRIX.
   （命中游标去重）、`test_elfsym`（畸形 ELF）、`test_version`、`test_shell_security`、
   `test_async_runner`（gg-ui 异步队列）。另有 `test_wire_posix_syntax` 只做 `-fsyntax-only`
   （本地构建走 `_WIN32`，POSIX 超时分支编不到）。
-- **结构护栏**（7 道，`run_tests.bat` 自动跑）：`check_dispatch_consistency.py`（schema↔session）、
+- **结构护栏**（8 道，`run_tests.bat` 自动跑）：`check_dispatch_consistency.py`（schema↔session）、
   `check_kernel_only.py`（driver.c 无用户态回退）、`check_rwproc_locking.py`（`rwproc_buf`
   拷贝在临界区内）、`check_hwbp_detail.py`（`GET_HWBP_HIT_DETAIL` 的 `buf_size` 非 0）、
   `check_scalar_cmd.py`（标量返回命令不许走 `call_ex`）、`check_tool_params.py`（schema 声明的
-  参数键与 handler 实读的键必须互相覆盖）、`scripts/check_ko_src_sync.py`（`ko/` 快照与
-  `build/rwProcMem33/` 不漂移；工作副本不存在时按通过处理）。
+  参数键与 handler 实读的键必须互相覆盖）、`check_kernel_cmd_sync.py`（驱动命令码：
+  `ko/` 头文件 = `ko/` 实现 = `agentd/driver.h`，缺号/改名判 ERR、无调用点判 WARN）、
+  `scripts/check_ko_src_sync.py`（`ko/` 快照与 `build/rwProcMem33/` 不漂移；
+  工作副本不存在时按通过处理）。
 - **integration**：`run_itest.ps1` + `itest.c`（需真机 + root）。
 - **regression**：`test_api.bat`、`test_stdio_smoke.py`。
 
