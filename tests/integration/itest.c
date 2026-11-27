@@ -99,19 +99,6 @@ static void cleanup(void) {
     }
 }
 
-/* 采样 count_equals: 在 delay_ms 间隔内采样 samples 次, 统计值等于 target 的次数 */
-static int count_equals(gg_driver_t *d, pid_t pid, uint64_t addr, uint32_t target,
-                        int samples, int delay_ms) {
-    int hits = 0;
-    for (int i = 0; i < samples; i++) {
-        uint8_t b[4];
-        if (driver_read(d, pid, addr, b, 4) == 4 &&
-            read_bits(b, VT_DWORD) == (uint64_t)target) hits++;
-        usleep((useconds_t)delay_ms * 1000);
-    }
-    return hits;
-}
-
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);   /* 无缓冲, 崩溃时保留进度输出 */
     atexit(cleanup);
@@ -208,28 +195,57 @@ int main(void) {
     CHECK(driver_read(&drv, g_child, addr, buf, 4) == 4 &&
           read_bits(buf, VT_DWORD) == 0x99999999u, "write took effect");
 
-    /* 5) 冻结: 先让子进程开始自增（每 10ms 一次, 加快发散） */
+    /* 5) 冻结: 先让子进程开始自增（每 50ms 一次） */
     kill(g_child, SIGUSR1);
     usleep(50000);
     gg_freeze_t fz;
     freeze_init(&fz, &drv);
     freeze_start(&fz, g_child);
     freeze_add(&fz, addr, wbuf, 4);
-    /* 冻结循环每 100ms 写回一次，子进程每 50ms 自增一次 —— 冻结只能把值
-     * "按回"到 0x99999999，两次写回之间必然有一段时间是漂移值。取 30 个样本
-     * 才足够稳定（10 个样本真机实测有过 1/10，断言 ≥2 会偶发假红）。 */
-    int frozen_hits = count_equals(&drv, g_child, addr, 0x99999999u, 30, 20);
-    printf("  frozen samples hit 0x99999999: %d/30\n", frozen_hits);
-    CHECK(frozen_hits >= 2, "freeze holds value (self-increment suppressed)");
 
-    /* 6) 解冻: 等 >2 个自增周期(50ms)后, 值必然已离开冻结值 */
+    /* 判据必须确定性，不能再靠"30 次采样命中 ≥2 次"。
+     * 真机上出现过 0/30 的假红：采样间隔与子进程 50ms 自增、冻结循环 100ms
+     * 写回的相位一旦错开，精确命中锁定值的窗口可以窄到一次都采不到。
+     * 现在把目标进程 SIGSTOP：唯一还会写这个地址的就是冻结循环，写进去之后
+     * 值必须**保持不动** —— 不依赖命中率，也不依赖调度运气。
+     * SIGSTOP/SIGCONT 只作用于本用例自己 fork 的子进程，不改 agentd/driver。 */
+    kill(g_child, SIGSTOP);
+    uint8_t fb[8];
+    uint32_t fval = 0;
+    int frozen_ok = 0;
+    for (int i = 0; i < 100; i++) {   /* 最多等 5s（50 个 100ms 写回周期） */
+        fval = 0;
+        if (driver_read(&drv, g_child, addr, fb, 4) == 4)
+            fval = (uint32_t)read_bits(fb, VT_DWORD);
+        if (fval == 0x99999999u) { frozen_ok = 1; break; }
+        usleep(50000);
+    }
+    printf("  frozen value (target stopped): 0x%x, reached=%d\n", fval, frozen_ok);
+    CHECK(frozen_ok, "freeze writes the locked value");
+
+    /* 子进程仍停着：再等 3 个写回周期，值必须仍是锁定值 */
+    usleep(300000);
+    uint32_t fval2 = 0;
+    if (driver_read(&drv, g_child, addr, fb, 4) == 4)
+        fval2 = (uint32_t)read_bits(fb, VT_DWORD);
+    printf("  frozen value after 300ms: 0x%x\n", fval2);
+    CHECK(frozen_ok && fval2 == 0x99999999u,
+          "freeze holds value (self-increment suppressed)");
+
+    /* 6) 解冻: 恢复子进程自增, 值必须在有界时间内离开冻结值 */
     freeze_remove(&fz, addr);
-    usleep(120000);
+    kill(g_child, SIGCONT);
     uint8_t b8[8];
-    uint32_t after = 0;
-    if (driver_read(&drv, g_child, addr, b8, 4) == 4) after = (uint32_t)read_bits(b8, VT_DWORD);
-    printf("  value after unfreeze+120ms: 0x%x\n", after);
-    CHECK(after != 0x99999999u, "unfreeze -> value changes again");
+    uint32_t after = 0x99999999u;
+    int drift_ok = 0;
+    for (int i = 0; i < 100; i++) {   /* 最多等 5s */
+        if (driver_read(&drv, g_child, addr, b8, 4) == 4)
+            after = (uint32_t)read_bits(b8, VT_DWORD);
+        if (after != 0x99999999u) { drift_ok = 1; break; }
+        usleep(50000);
+    }
+    printf("  value after unfreeze: 0x%x\n", after);
+    CHECK(drift_ok, "unfreeze -> value changes again");
     freeze_stop(&fz);
 
     /* 7) 硬件断点：注册 / 查询 / 卸载
@@ -281,6 +297,22 @@ int main(void) {
         remove(dpath);
         char derr[192];
         uint8_t pre[8];
+        /* "restore 真的把 dump 的内容写回去"不能拿子进程正在自增的那个 dword
+         * 做判据：restore 与父进程回读之间只要跨过一次 50ms 自增，读到的就是
+         * 新值，成败取决于调度（真机出现过假红）。改在同一页里子进程**永不
+         * 写入**的偏移 addr+8 放哨兵：dump 前写 SENT → dump 后改 SENT2 →
+         * restore 后必须回到 SENT。这条路径上没有别的写者，判据是确定性的。 */
+        const uint32_t SENT = 0xA5A5C3C3u, SENT2 = 0x5A5A3C3Cu;
+        uint8_t sb[8];
+        encode_value_local(VT_DWORD, SENT, sb);
+        CHECK(driver_write(&drv, g_child, addr + 8, sb, 4) == 4,
+              "dump: seed sentinel before dump");
+        uint8_t rb[8];
+        uint32_t s0 = 0;
+        if (driver_read(&drv, g_child, addr + 8, rb, 4) == 4)
+            s0 = (uint32_t)read_bits(rb, VT_DWORD);
+        CHECK(s0 == SENT, "dump: sentinel readable");
+
         if (driver_read(&drv, g_child, addr, pre, 4) != 4) {
             CHECK(0, "dump: pre-read failed");
         } else {
@@ -295,19 +327,32 @@ int main(void) {
                 v2 = (uint32_t)read_bits(cur, VT_DWORD);
             CHECK(v2 != v1, "dump: value drifted while waiting (sanity)");
 
+            /* dump 之后改哨兵：restore 必须把它改回 dump 时的 SENT */
+            encode_value_local(VT_DWORD, SENT2, sb);
+            CHECK(driver_write(&drv, g_child, addr + 8, sb, 4) == 4,
+                  "restore: sentinel changed after dump");
+            uint32_t s1 = 0;
+            if (driver_read(&drv, g_child, addr + 8, rb, 4) == 4)
+                s1 = (uint32_t)read_bits(rb, VT_DWORD);
+            CHECK(s1 == SENT2, "restore: sentinel change visible");
+
             uint64_t ra = 0, rl = 0;
             CHECK(gg_region_restore_from_file(&drv, g_child, dpath, 0,
                                               &ra, &rl, derr, sizeof(derr)) == 0,
                   "restore ok");
             CHECK(ra == addr && rl == 4096, "restore returns orig addr/len");
-            uint8_t post[8];
-            uint32_t v3 = 0;
-            if (driver_read(&drv, g_child, addr, post, 4) == 4)
-                v3 = (uint32_t)read_bits(post, VT_DWORD);
-            CHECK(v3 == v1, "restore wrote back the dumped value");
 
+            /* 确定性判据：哨兵回到 dump 时的值。子进程不写 addr+8，
+             * 所以这里不存在"读得太晚"的竞态。 */
+            uint32_t s2 = 0;
+            if (driver_read(&drv, g_child, addr + 8, rb, 4) == 4)
+                s2 = (uint32_t)read_bits(rb, VT_DWORD);
+            CHECK(s2 == SENT, "restore wrote back the dumped value");
+
+            /* 计数器仍应继续漂移（restore 确实落到了这一页） */
             usleep(150000);   /* >2 个自增周期：值应再次离开 v1 */
-            uint32_t v4 = v3;
+            uint8_t post[8];
+            uint32_t v4 = v1;
             if (driver_read(&drv, g_child, addr, post, 4) == 4)
                 v4 = (uint32_t)read_bits(post, VT_DWORD);
             CHECK(v4 != v1, "post-restore value drifts again (restore was real)");
