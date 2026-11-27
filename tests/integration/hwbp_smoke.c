@@ -134,25 +134,39 @@ static int hit_counts(int fd, uint64_t bp, uint64_t *total, uint64_t *items)
  * 子进程 fork 后持有同一虚拟地址（COW 副本），父进程按 child pid 注册。 */
 static pid_t g_child = -1;
 static int g_go[2] = {-1, -1};
+static int g_done[2] = {-1, -1};
+
+/* 靶子里的两个函数：用执行断点（X）打它们，每次调用恰好 1 次命中。
+ * 为什么不用写断点统计命中：W 断点在本驱动上会出现"命中风暴"（一次 store
+ * 数千次异常，见驱动册第 59 条），计数不可判定，只能用来观察、不能用来断言。 */
+__attribute__((noinline)) static void child_hit_fn(void)  { g_ta = g_ta + 1; }
+__attribute__((noinline)) static void child_hit_fn2(void) { g_tb = g_tb + 1; }
 
 static void child_main(void)
 {
     char c;
     for (;;) {
         if (read(g_go[0], &c, 1) != 1) _exit(0);
-        if (c == 'a') {
+        if (c == 'x') {
+            for (int i = 0; i < 5; i++) child_hit_fn();
+        } else if (c == 'y') {
+            for (int i = 0; i < 5; i++) child_hit_fn2();
+        } else if (c == 'a') {
             for (int i = 0; i < 20; i++) g_ta = (uint64_t)(i + 1);
         } else if (c == 'b') {
             for (int i = 0; i < 20; i++) g_tb = (uint64_t)(i + 1);
         } else {
             _exit(0);
         }
+        /* 写完回一个字节：命中风暴会让同一 store 长时间重入，父进程必须等
+         * 这一轮真正结束再读计数，否则会把"还在写"误判成"没命中"。 */
+        (void)!write(g_done[1], "d", 1);
     }
 }
 
 static int start_child(void)
 {
-    if (pipe(g_go) != 0) return -1;
+    if (pipe(g_go) != 0 || pipe(g_done) != 0) return -1;
     g_child = fork();
     if (g_child == 0) { child_main(); _exit(0); }
     return g_child > 0 ? 0 : -1;
@@ -169,12 +183,23 @@ static void kill_child(void)
     }
 }
 
+static int wait_child_done(void);
+
+/* 让靶子写一轮并**阻塞到写完**；所有调用点都依赖这个同步语义 */
 static void poke_child(char what)
 {
     (void)!write(g_go[1], &what, 1);
+    (void)wait_child_done();
 }
 
-/* 等命中真正落地（靶子进程跑完一轮写入），最多 3s */
+/* 阻塞等靶子把这一轮 20 次写做完（写完才回字节） */
+static int wait_child_done(void)
+{
+    char d;
+    return read(g_done[0], &d, 1) == 1 ? 0 : -1;
+}
+
+/* 等命中真正落地（靶子进程已写完一轮），最多 3s */
 static void wait_hits(int fd, uint64_t bp, uint64_t *total, uint64_t *items)
 {
     for (int i = 0; i < 60; i++) {
@@ -339,15 +364,16 @@ int main(int argc, char **argv)
             goto chain_done;
 
         rv = bp_call(fd, CMD_INST_PROCESS_HWBP, cookie,
-                     (uint64_t)(uintptr_t)&g_ta, PARAM3(8, HW_BP_TYPE_W), 8, 0, &bp, 8);
+                     (uint64_t)(uintptr_t)&child_hit_fn, PARAM3(4, HW_BP_TYPE_X), 8, 0,
+                     &bp, 8);
         {
             char det[64];
             snprintf(det, sizeof(det), "bp=0x%llx", (unsigned long long)bp);
-            if (!chk(6, "chain: INST write bp", rv == 0 && bp != 0, (long)rv, det))
+            if (!chk(6, "chain: INST exec bp", rv == 0 && bp != 0, (long)rv, det))
                 goto chain_close;
         }
 
-        poke_child('a');
+        poke_child('x');
         wait_hits(fd, bp, &total, &items);
 
         /* 存在性探针：SUSPEND 找不到句柄时返回 -EFAULT。用来区分
@@ -466,10 +492,10 @@ chain_done:
 
             bp_call(f1, CMD_OPEN_PROCESS, (uint64_t)g_child, 0, 0, 8, 0, &c1, 8);
             bp_call(f2, CMD_OPEN_PROCESS, (uint64_t)g_child, 0, 0, 8, 0, &c2, 8);
-            bp_call(f1, CMD_INST_PROCESS_HWBP, c1, (uint64_t)(uintptr_t)&g_ta,
-                    PARAM3(8, HW_BP_TYPE_W), 8, 0, &bp1, 8);
-            bp_call(f2, CMD_INST_PROCESS_HWBP, c2, (uint64_t)(uintptr_t)&g_tb,
-                    PARAM3(8, HW_BP_TYPE_W), 8, 0, &bp2, 8);
+            bp_call(f1, CMD_INST_PROCESS_HWBP, c1, (uint64_t)(uintptr_t)&child_hit_fn,
+                    PARAM3(4, HW_BP_TYPE_X), 8, 0, &bp1, 8);
+            bp_call(f2, CMD_INST_PROCESS_HWBP, c2, (uint64_t)(uintptr_t)&child_hit_fn2,
+                    PARAM3(4, HW_BP_TYPE_X), 8, 0, &bp2, 8);
 
             /* 自己的断点可设；别人的断点被拒；param2==0 仍走全局 */
             ssize_t own   = bp_call(f1, CMD_SET_HOOK_PC, (uint64_t)(uintptr_t)&g_hook_pc_target,
@@ -477,44 +503,64 @@ chain_done:
             ssize_t cross = bp_call(f1, CMD_SET_HOOK_PC, (uint64_t)(uintptr_t)&g_hook_pc_target,
                                     bp2, 0, 0, 0, NULL, 0);
             ssize_t glob  = bp_call(f1, CMD_SET_HOOK_PC, 0, 0, 0, 0, 0, NULL, 0);
-            snprintf(det, sizeof(det), "own=%lld other_fd=%lld global=%lld",
-                     (long long)own, (long long)cross, (long long)glob);
+            /* 必须把 bp1 的 hook_pc 清回 0：否则 T17 让靶子写 g_ta 时，
+             * 内核会把靶子的 PC 改成 g_hook_pc_target，靶子当场被打死，
+             * 后面的 T18 就会因为"靶子已死"而假 FAIL。 */
+            ssize_t unset = bp_call(f1, CMD_SET_HOOK_PC, 0, bp1, 0, 0, 0, NULL, 0);
+            snprintf(det, sizeof(det), "own=%lld other_fd=%lld global=%lld unset=%lld bp1=0x%llx bp2=0x%llx",
+                     (long long)own, (long long)cross, (long long)glob, (long long)unset,
+                     (unsigned long long)bp1, (unsigned long long)bp2);
             chk(16, "SET_HOOK_PC per-handle scope",
-                own == 0 && cross == -EINVAL && glob == 0, 0, det);
+                own == 0 && cross == -EINVAL && glob == 0 && unset == 0 &&
+                bp1 != 0 && bp2 != 0, 0, det);
             /* 关键：hook_pc 已置位期间绝不能写 g_ta/g_tb，否则本进程会被改 PC */
 
-            /* CLEAR：param1=0 清本 fd 全部；hit_total_count 保持累计 */
-            poke_child('a');
+            /* CLEAR：param1=0 清本 fd 全部、param1!=0 只清指定断点；
+             * hit_total_count 保持累计 */
+            poke_child('x');
             wait_hits(f1, bp1, &total, &items);
             uint64_t t_before = total;
+            uint64_t i_before = items;
             ssize_t clr0 = bp_call(f1, CMD_CLEAR_HIT_BUF, 0, 0, 0, 0, 0, NULL, 0);
             uint64_t t2 = 0, i2 = 0;
             hit_counts(f1, bp1, &t2, &i2);
             ssize_t clr_bad = bp_call(f1, CMD_CLEAR_HIT_BUF, 0xdeadbeefULL, 0, 0,
                                       0, 0, NULL, 0);
+            /* 再打一轮，验证按 bp 清除同样有效 */
+            poke_child('x');
+            uint64_t t4 = 0, i4 = 0;
+            wait_hits(f1, bp1, &t4, &i4);
+            ssize_t clr_bp = bp_call(f1, CMD_CLEAR_HIT_BUF, bp1, 0, 0, 0, 0, NULL, 0);
+            uint64_t t5 = 0, i5 = 0;
+            hit_counts(f1, bp1, &t5, &i5);
             snprintf(det, sizeof(det),
-                     "before(t=%llu,i=%llu) clear0=%lld after(t=%llu,i=%llu) clear_bad=%lld",
-                     (unsigned long long)t_before, (unsigned long long)items,
+                     "before(t=%llu,i=%llu) clear0=%lld after(t=%llu,i=%llu) clear_bad=%lld "
+                     "again=%llu clear_bp=%lld final_i=%llu",
+                     (unsigned long long)t_before, (unsigned long long)i_before,
                      (long long)clr0, (unsigned long long)t2, (unsigned long long)i2,
-                     (long long)clr_bad);
-            chk(17, "CLEAR_HIT_BUF(0) clears items, keeps total",
-                items > 0 && clr0 == 0 && i2 == 0 && t2 == t_before && clr_bad == -EINVAL,
-                0, det);
+                     (long long)clr_bad, (unsigned long long)i4, (long long)clr_bp,
+                     (unsigned long long)i5);
+            chk(17, "CLEAR_HIT_BUF clears items, keeps total",
+                i_before > 0 && clr0 == 0 && i2 == 0 && t2 == t_before &&
+                clr_bad == -EINVAL && i4 > 0 && clr_bp == 0 && i5 == 0 &&
+                t5 >= t_before, 0, det);
 
-            /* 关 f1：bp2 必须还活着 */
+            /* 关 f1 之前先证明 bp2 是活的（否则"关掉后还在"无从判定） */
+            poke_child('y');
+            uint64_t tb = 0, ib = 0;
+            wait_hits(f2, bp2, &tb, &ib);
+            chk(18, "dual-fd: bp2 alive before close",
+                ib > 0, 0, "items>0 说明 bp2 正常命中");
+
+            /* 清掉 bp2 的命中，再关 f1，然后再让靶子调 child_hit_fn2 */
+            bp_call(f2, CMD_CLEAR_HIT_BUF, bp2, 0, 0, 0, 0, NULL, 0);
             close(f1);
-            poke_child('b');
+            poke_child('y');
             uint64_t t3 = 0, i3 = 0;
-            ssize_t rc3 = 0;
-            for (int i = 0; i < 60; i++) {
-                rc3 = hit_counts(f2, bp2, &t3, &i3);
-                if (i3 > 0) break;
-                usleep(50000);
-            }
-            snprintf(det, sizeof(det), "after_close_f1: rv=%lld total=%llu items=%llu",
-                     (long long)rc3, (unsigned long long)t3, (unsigned long long)i3);
-            chk(18, "dual-fd ownership (other fd survives)",
-                rc3 == 0 && i3 > 0, (long)rc3, det);
+            wait_hits(f2, bp2, &t3, &i3);
+            snprintf(det, sizeof(det), "after_close_f1: total=%llu items=%llu",
+                     (unsigned long long)t3, (unsigned long long)i3);
+            chk(19, "dual-fd ownership (other fd survives)", i3 > 0, 0, det);
 
             bp_call(f2, CMD_UNINST_PROCESS_HWBP, bp2, 0, 0, 0, 0, NULL, 0);
             bp_call(f2, CMD_CLOSE_PROCESS, c2, 0, 0, 0, 0, NULL, 0);
