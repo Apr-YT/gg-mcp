@@ -1,5 +1,10 @@
 # GG-UI — PC 侧内存搜索界面
 
+> 基线：`3de08a2`（2026-11-27）｜数字口径见 [PROJECT_MAP.md](PROJECT_MAP.md)｜本文性质：**参考（PC 界面）**
+>
+> 慢操作已于 2026-11-08 全部异步化（`tools/gg-ui/async_runner.h`），本文相关描述已同步；
+> 工具总数以 `PROJECT_MAP.md` §5 为准（62）。
+
 一个用 **imgui + Win32 + D3D11** 写的轻量搜索前端。目标是"打开就能搜"，
 不依赖浏览器、不装运行时、不点一串 MCP 工具。
 
@@ -139,7 +144,7 @@ UI 也会丢弃。
 
 - `server/shared_ctx.h` — 新增（原子写：tmp + rename，中途崩不留半个 JSON）
 - `server/session.cpp` — `gg_context` / `gg_ui_command` 两个工具
-- `server/mcp/schema.cpp` — 对应 schema（总数 44 → 46）
+- `server/mcp/schema.cpp` — 对应 schema（工具总数以 `PROJECT_MAP.md` §5 为准）
 - `tools/gg-ui/main.cpp` — `ui_publish` / `ui_run_cmd` / `ui_tick`
 
 ### 结果分页
@@ -222,8 +227,12 @@ CLI：`--modules` / `--pointer` / `--ptr-addr 0x...` / `--analyze`
    会失败，复制一份到项目内就正常。
 4. **窗口标题带调试信息**（`GG-UI - font=... nfonts=N`）。字体出问题时
    截图就能看出是"没加载"还是"加载了但 glyph 没烘进去"，省得猜。
-5. 搜索是**同步**调用（全量约 0.2s、模糊首帧约 0.3s），会卡一下界面。
-   真要异步就把操作丢进线程 + 结果队列，别在 UI 线程里加 sleep 等。
+5. **慢操作已异步化（2026-11-08）**：搜索家族（精确/区间/模糊首扫/refine）、attach、
+   connect、进程/模块列表、指针三件套全部走 `post_*` → worker 串行执行 → UI 线程
+   `drain_completed` 执行 apply；busy 时相关按钮禁用。单地址读写/冻结/undo/翻页仍同步
+   （wire 往返 ms 级）。
+   **关键不变式**：worker 绝不碰 `g_app` / 日志 / `ui_publish`（输入在 post 时快照进 job），
+   `g_app` 的一切变更保持 UI 单线程语义。并发语义钉在 `tests/unit/test_async_runner.cpp`。
 
 ## 已知限制
 

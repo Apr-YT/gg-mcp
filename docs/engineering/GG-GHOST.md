@@ -1,6 +1,13 @@
-# GG-Ghost — 内核虚拟触摸注入套件（完整项目文档）
+# GG-Ghost — 内核虚拟触摸注入套件
 
-> 版本：v1.0.0 ｜ 日期：2026-08-18 ｜ 目标设备：REDMI myron（KernelSU），内核 6.12.69-android16-6-4k
+> 基线：`3de08a2`（2026-11-27）｜数字口径见 [PROJECT_MAP.md](PROJECT_MAP.md)｜本文性质：**参考（组件设计）+ 历史部署记录**
+>
+> 现行契约：wire 命令 `GGCMD_GHOST_TAP=40` / `GGCMD_GHOST_SWIPE=41`，驱动命令
+> `RWPROC_CMD_GGTOUCH_TAP=15` / `SWIPE=16`，端口 `34127`，设备端进程名 `gg-agentd`。
+> §1–§5、§7–§8 是现行设计；§9、§12–§16 是 2026-08 的部署与实战记录（含伪装措施），
+> 其中的工具数、端口、二进制名是当时的，**不要照抄**。
+>
+> 版本：v1.0.0 ｜ 原日期：2026-08-18 ｜ 目标设备：REDMI myron（KernelSU），内核 6.12.69-android16-6-4k
 
 ---
 
@@ -28,10 +35,10 @@ input core → evdev → InputReader → InputDispatcher → 应用
 │                     gg_ghost_tap / gg_ghost_swipe           │
 │                          │  wire 协议 (20B 帧头 + JSON)     │
 └──────────────────────────┼──────────────────────────────────┘
-                           │ adb forward tcp:19100
+                           │ adb forward tcp:34127
 ┌──────────────────────────┼──────────────────────────────────┐
 │ 设备侧                                                   ▼  │
-│  gg-ghost-agentd (root, :19100) ──read(33B 头协议)──▶ rwProcMem_module.ko
+│  gg-agentd (root, :34127) ──read(33B 头协议)──▶ rwProcMem_module.ko
 │                                                   │ cmd=15 tap / 16 swipe
 │                                                   ▼
 │                                            gg-ghost 虚拟 input 设备
@@ -108,7 +115,7 @@ raw_y = dx * 100
 
 | 文件 | 改动 |
 |---|---|
-| `server/mcp/schema.cpp` | +`gg_ghost_tap` / `gg_ghost_swipe` 工具注册（含参数 schema 与描述）；全量 44 工具 |
+| `server/mcp/schema.cpp` | +`gg_ghost_tap` / `gg_ghost_swipe` 工具注册（含参数 schema 与描述） |
 | `server/session.cpp` | +`tool_ghost_tap/swipe` 函数、`kTools[]` 表 2 条目（`write_op=true`） |
 | `server/main.cpp` | 命名统一 GG-GHOST-MCP（serverInfo.name=gg-ghost-mcp） |
 | `configs/gg-ghost.json` | 配置（原名 ggmcp.json，`safe_mode` 字段控制只读） |
@@ -120,8 +127,9 @@ raw_y = dx * 100
 ### 4.1 wire 协议（agentd ↔ server，GGCMD）
 
 ```c
-GGCMD_GHOST_TAP   = 82,   /* {"p":{"x":..,"y":..,"hold_ms":..}} */
-GGCMD_GHOST_SWIPE = 83,   /* {"p":{"x1":..,"y1":..,"x2":..,"y2":..,"ms":..}} */
+GGCMD_GHOST_TAP   = 40,   /* {"p":{"x":..,"y":..,"hold_ms":..}} */
+GGCMD_GHOST_SWIPE = 41,   /* {"p":{"x1":..,"y1":..,"x2":..,"y2":..,"ms":..}} */
+/* 42 = AUTH，43 起为后续追加命令（FREEZE_RESULTS / FILTER_RESULTS / …） */
 ```
 
 ### 4.2 驱动协议（agentd ↔ rwProcMem_module，33B 头）
@@ -191,6 +199,10 @@ g++ -std=c++17 -O2 -Wall -Wextra ^
 
 ## 6. 部署（设备 /data/adb/GG-Ghost/）
 
+> **现行部署不看本节**：2026-11 起统一用 `scripts/deploy.ps1`（push → 生成
+> `install_ko.sh` / `start_agentd.sh` → adb forward → 启动 agentd → 回写 wire key）。
+> 下面保留的是 2026-08 那版"so 防落盘"成品包的形态，供追溯。
+
 ```
 /data/adb/GG-Ghost/
 ├── GG-Ghost.sh            # 包装启动脚本（start/stop/status）
@@ -216,7 +228,7 @@ su -c 'sh /data/adb/GG-Ghost/GG-Ghost.sh status'    # 状态
 su -c 'sh /data/adb/GG-Ghost/GG-Ghost.sh stop'      # 停止
 ```
 
-启动后需 `adb forward tcp:19100 tcp:19100` 打通 PC ↔ 设备。
+启动后需 `adb forward tcp:34127 tcp:19100` 打通 PC ↔ 设备。
 
 ---
 

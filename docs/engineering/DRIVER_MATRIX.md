@@ -1,7 +1,11 @@
 # 驱动通道能力矩阵
 
-> 最后核实：2026-10-21，真机 Redmi myron / 内核 6.12.69 / rwproc33 + hwBreakpointProc。
-> 2026-10-21 已删除 hook / dev / qx 三型（见 §6），本文只描述 **rwproc33 单型**的现状。
+> 基线：`3de08a2`（2026-11-27）｜数字口径见 [PROJECT_MAP.md](PROJECT_MAP.md)｜本文性质：**参考（驱动能力与版本谱系）**
+>
+> 真机实测环境：Redmi myron / 内核 6.12.69 / rwproc33 + hwBreakpointProc。
+> 2026-10-21 已删除 hook / dev / qx 三型（见 §4），本文只描述 **rwproc33 单型**的现状。
+> 协议字段与命令码见 [PROTOCOL.md](PROTOCOL.md) §2；移植过程见
+> [../archive/RWPROC33_PORTING.md](../archive/RWPROC33_PORTING.md)。
 
 ## 1. 唯一驱动型：rwproc33
 
@@ -34,29 +38,32 @@
 
 ## 3. 工具 × 依赖
 
-### 3.1 需要驱动通道（读写类）
+### 3.1 需要设备通道（读写/扫描类）
 
-`gg_read` / `gg_read_bytes` / `gg_hex_dump` / `gg_view_memory` /
-`gg_write` / `gg_set_results` /
-`gg_search` / `gg_search_unknown_init` / `gg_search_refine` / `gg_search_range` /
-`gg_freeze` / `gg_unfreeze` / `gg_pointer_scan` / `gg_pointer_chain`
+`gg_read` / `gg_read_bytes` / `gg_hex_dump` / `gg_view_memory` / `gg_write` /
+`gg_set_results` / `gg_search` / `gg_search_unknown_init` / `gg_search_refine` /
+`gg_search_range` / `gg_freeze` / `gg_unfreeze` / `gg_freeze_results` /
+`gg_freeze_save` / `gg_freeze_load` / `gg_pointer_scan` / `gg_pointer_chain` /
+`gg_pointer_path` / `gg_aob_resolve` / `gg_filter_results` / `gg_results_refresh` /
+`gg_results_save` / `gg_results_load` / `gg_region_dump` / `gg_region_restore` /
+`gg_dump_list` / `gg_region_diff` / `gg_screen_diff` / `gg_screen_watch_refine`
 
 ### 3.2 需要会话（先 `gg_attach`）
 
 `gg_target_info` / `gg_module_list` / `gg_module_base` / `gg_calc_offset` /
 `gg_resolve_symbol` / `gg_disassemble` / `gg_pause` / `gg_resume` /
 `gg_watch_set` / `gg_watch_poll` / `gg_watch_inject` / `gg_watch_clear` /
-`gg_result_count` / `gg_get_results` / `gg_clear_results`
+`gg_result_count` / `gg_get_results` / `gg_clear_results` / `gg_search_undo`
 
 ### 3.3 不依赖会话
 
-`gg_kernel_status` / `gg_device_info` / `gg_status` /
+`gg_kernel_status` / `gg_self_test` / `gg_device_info` / `gg_status` /
 `gg_list_processes` / `gg_attach` / `gg_detach` / `gg_shell`
 
 ### 3.4 纯用户态（PC 本地）
 
 `gg_annotate_add` / `gg_annotate_list` / `gg_annotate_get` /
-`gg_annotate_remove` / `gg_annotate_context`
+`gg_annotate_remove` / `gg_annotate_context` / `gg_context` / `gg_ui_command`
 
 ### 3.5 触控（走 KO 的 `CMD_GGTOUCH_*`）
 
@@ -206,7 +213,11 @@ cmd=3 (GET_NUM_BRPS) → 自编译模块返回 6（执行断点槽数）
 | `run_tests.bat` | 534 条断言全绿（Windows 518 + WSL 16） |
 | **`gg_search` 全 anonymous** | ⚠️ **崩内核**（见 §5.1） |
 
-### 5.1 已知故障：全量搜索会让设备重启
+### 5.1 已知故障：全量搜索会让设备重启（**已修复，见 §8.1**）
+
+> 2026-10-23 定案：根因是 pfn 守卫算错（`cur - PAGE_OFFSET` 不是 paddr）+ 旧模块并存抢
+> proc 节点，不是"读哪个进程"。修复后 systemui 341MB 全量搜索 3.3s / 20698 条 / 设备不崩。
+> 下面保留现象记录，供排查同类问题时对照。
 
 对某些目标进程执行 `gg_search(region=anonymous)` → agentd 失联 → **设备重启**。
 无 tombstone / logcat / pstore（该机未配 ramoops）。
@@ -215,7 +226,7 @@ cmd=3 (GET_NUM_BRPS) → 自编译模块返回 6（执行断点槽数）
 区域数量（pid 1 全扫正常）。**定位：与"读哪个进程"有关，与"读多少"无关。**
 
 根因在 KO 的 ioctl 实现（第三方二进制），不在 agentd。
-详见 `RWPROC33_ADAPTER.md §十二`。
+详见 [../archive/RWPROC33_PORTING.md](../archive/RWPROC33_PORTING.md) §十二（已定案，见 §8.1）。
 
 **使用建议**：搜索用 `gg_search_range` 限定到确定已映射的块；
 不要对真实游戏进程直接全内存搜。
@@ -232,13 +243,13 @@ cmd=3 (GET_NUM_BRPS) → 自编译模块返回 6（执行断点槽数）
 
 `driver.c` 从 1136 行 → 541 行。需要回退时从提交 `96850ec` 的前一个恢复。
 
-## 7. 待办
+## 7. 待办（已并入 BACKLOG）
 
-1. §4：`libKernelGg.so` 增加 rwproc 协议支持（否则 GG 核心一直走原生 syscall）。
-2. ~~§5.1：rwproc 崩溃需 KO 侧定位~~ —— 2026-10-23 定位完成，不在页表遍历
-   （dbg 版日志显示 paddr 算得都对），而是 KO 版本选错 + 旧模块并存抢 proc 节点，
-   见 §8。
-3. `gg_disassemble` 对由 ELF 头起始的地址返回 `count=0`，待确认是 capstone 行为还是缺陷。
+本节原有的三条：① `libKernelGg.so` 支持 rwproc 协议（**GG 核心链路已整条删除，作废**）；
+② rwproc 崩内核定位（**已由 §8 定案**）；③ `gg_disassemble` 对 ELF 头起始地址返回
+`count=0`（仍待确认是 capstone 行为还是缺陷）。
+
+现存的驱动相关待办见 [BACKLOG.md](BACKLOG.md)（读路径合并连续页、断点模块产物重建）。
 
 ## 8. KO 版本谱系（2026-10-23 实测定案）
 
@@ -246,10 +257,14 @@ cmd=3 (GET_NUM_BRPS) → 自编译模块返回 6（执行断点槽数）
 
 | 文件 | 大小 | 模块名 | 职责 |
 |---|---|---|---|
-| `rwNova33_6.12.69.ko` | 305824 | rwNova33 | 内存读写（原 rwProcMem33） |
+| `rwNova33_6.12.69.ko` | 312784 | rwNova33 | 内存读写（原 rwProcMem33） |
 | `rwNova_6.12.69.ko` | 359504 | rwNova | 硬件断点（原 hwBreakpointProc） |
 
 两者均 `ITEST ALL PASS`；systemui 341MB 全量搜索 3.3s / 20698 条 / 设备不崩。
+
+> ⚠️ 2026-11-27 检查：`build/ko/` 里**只有 `rwNova33_6.12.69.ko`**，断点模块那份不在。
+> 要用 `gg_watch_*` 必须先按 [TOOLCHAIN.md](TOOLCHAIN.md) §7 重编并部署，
+> 否则 `watch_set` 会停在命令码探测（拿不到 `GET_NUM_BRPS=6`）。
 
 历史产物（`build/ko/_dev/`，别按时间戳选）：
 
