@@ -1,66 +1,66 @@
-# ACCEPTANCE.md — 验收清单（KO 驱动方案，对照开发计划 §1 成功标准）
+# ACCEPTANCE.md — 验收清单（当前）
 
-> 清单里可能仍有已删除能力的条目（GG 核心注入、降级通道等）—— 以 `PROJECT_MAP.md` §8
-> 的"当前债务"为现状，历史条目保留以便追溯当初验收过什么。
+> 基线：`3de08a2`（2026-11-27）｜数字口径见 [PROJECT_MAP.md](PROJECT_MAP.md)｜本文性质：**验收（现状判据）**
+>
+> 用途：做完一批改动后，按这张表确认"能不能算完成"。✅ = 本机可验证；📱 = 必须真机。
+> 历史验收记录（含已删除能力的验收项）留在 `archive/`，不要拿那些勾当现状。
 
-> 状态: 每项在对应环境中验证后勾选。✅=已通过（本机可验证项），⬜=需真机环境。
+## 1. 本机可验证（每次改代码都要过）
 
-## 1. 构建与产物（本机已验证 ✅）
+| # | 项 | 判据 | 命令 |
+|---|---|---|---|
+| 1 | PC 编译 | 退出码 0，无 warning | `scripts\build_pc.bat` |
+| 2 | agentd 编译 | 退出码 0，`-Wall` 零告警 | `scripts\build_ndk.bat` |
+| 3 | 单测 | 18 个可执行全绿 + 1 个 `-fsyntax-only` 通过 | `tests\unit\run_tests.bat` |
+| 4 | 结构护栏 8 道 | 全部退出码 0（清单见 `PROJECT_MAP.md` §8） | 同上自动执行 |
+| 5 | 工具面一致 | `schema N / session N` 且 N 相等 | `python tests\unit\check_dispatch_consistency.py` |
+| 6 | 工具参数 | `ERR 0`（WARN 需逐条解释） | `python tests\unit\check_tool_params.py` |
+| 7 | 驱动命令码三方同步 | `ko/` 头 = `ko/` 实现 = `agentd/driver.h`，已知分叉外无 ERR | `python tests\unit\check_kernel_cmd_sync.py` |
+| 8 | KO 快照同步 | `185 source files identical` | `python scripts\check_ko_src_sync.py` |
+| 9 | MCP 冒烟 | stdio 起真进程，`tools/list` 项数与 schema 一致 | `tests\regression\test_stdio_smoke.py` |
 
-| 产物 | 状态 | 验证方式 |
+## 2. 必须真机（设备端改动才算闭环）
+
+| # | 项 | 判据 |
 |---|---|---|
-| `build/pc/gg-ghost-mcp.exe` (~1.4MB) | ✅ | MinGW g++ 16.2 编译通过；stdio/HTTP 双传输冒烟测试通过 |
-| `build/agentd/gg-agentd` (arm64, 83KB) | ✅ | NDK clang 编译通过；ELF Type=DYN (PIE) |
+| 1 | 驱动自检 | `gg_kernel_status` → `state=1 kernel-driver (rwproc33)`，`error` 空 |
+| 2 | 全链路 itest | `deploy.ps1` → `run_itest.ps1` **ALL PASS** |
+| 3 | 搜索 | 精确 / 区间 / AoB / 模糊 init+refine 各一条命中，数量与预期一致 |
+| 4 | 读写 | `read_bytes` 读 ELF 头 `7f454c46`；`write` 后 `read` 回读一致 |
+| 5 | 冻结 | 冻结后目标自增值被压住；解冻后恢复 |
+| 6 | 区域快照 | dump → 值漂移 → restore → 读回相等 → 再漂移（证明真写回）→ 篡改文件被 FNV 拒 |
+| 7 | 硬件断点 | `watch_set` → 触发 → `watch_poll` 有命中（含 pc/模块归属）→ `watch_clear` |
+| 8 | 触摸 | `ghost_tap` 坐标落在目标按钮上，UI 有响应 |
+| 9 | 会话守卫 | 目标被 kill 后 `read` 返回 `NO_SESSION`，不落到新进程上 |
+| 10 | 未认证拒绝 | 不带 key 的 wire 连接调非 PING 命令 → `PERM` |
 
-## 2. MCP 服务器（本机已验证 ✅）
+⚠️ **itest 用的是自带二进制（链 `driver.c`），它绿了不等于设备上的 agentd 是新版。**
+判设备端行为前必须先 `deploy.ps1`。
 
-- [x] `initialize` 握手：protocolVersion 2024-11-05、capabilities.tools、serverInfo
-- [x] `tools/list`：45 个工具全部注册（进程5/搜索7/读写8/分析7/内核3/系统3/监视反汇编5/标注5）
-- [x] stdio 传输：换行分隔 JSON 请求/响应
-- [x] HTTP 传输：`POST /mcp` + `/healthz`
-- [x] 错误路径：无设备时 `gg_device_info` 返回 `isError:true, code=2 (NO_DEVICE)` 与清晰提示
-- [x] 配置加载：configs/gg-ghost.json + 命令行参数覆盖（参数优先）
+## 3. 验收步骤（真机）
 
-## 3. 单测（本机已验证 ✅）
+```powershell
+# 1) 构建
+scripts\build_pc.bat
+scripts\build_ndk.bat
 
-- [x] 版本族匹配（21 例）：6.12.1/6.12.9/6.12.123 同族可加载；6.13.0/7.0.1 拒绝；精确模式；解析容错；**KO 文件名提取**（`driverX_6.12.9.ko` → 6.12.9，跳过 QX114 数字段）
-- [x] wire 协议（11 例）：头 20 字节、magic/版本、命令码唯一、JSON 负载约定、u64 字符串精度
+# 2) 部署（push / insmod / adb forward / 启动 agentd，自动拉 wire key 回写配置）
+scripts\deploy.ps1
 
-## 4. 需真机环境验证（⬜ → 已勾选部分 ✅ 2026-08-16 真机）
+# 3) 驱动自检（任选其一）
+build\pc\gg-ghost-mcp.exe --config configs\gg-ghost.json   # 再用 MCP 客户端调 gg_kernel_status
+#   期望 state=1 kernel-driver (rwproc33)
 
-- [x] **KO 加载**（2026-10-21）：`install_ko.sh` 按 `uname -r` 只 insmod 版本匹配的 `.ko`；
-      `gg_kernel_status` 返回 `ko_module=rwproc33`（agentd 不参与 insmod）
-- [x] **rwproc33 通道**：`state=kernel-driver (rwproc33)`，proc 节点 33 字节头协议读写正常
-- [x] **同名模块多版本并存**：6.12.23 / 6.12.69 两套产物同目录，脚本只加载匹配的那套
-      （6.12.69 已真机验证；6.12.23 待 6.12.23 设备确认）
-- [x] ~~hook 型 / dev 型 / qx 型 KO~~：**三型已于 2026-10-21 删除**，只保留 rwproc33
-- [x] **引擎集成**：`tests/integration/itest`（搜索→读→写→冻结→解冻 全链路）**ALL PASS** ✅
-- [x] **64 位进程 attach + 搜索**：登山赛车 `com.fingersoft.hillclimb.noncmcc`（arm64）attach → module_base(libgame.so)
-      → hex_dump 读 ELF 头 `7f454c46` → 模糊搜索 init/refine → 精确搜索 `0x464c457f` 命中 5256 处 ✅（修复 process_is_64bit 误判后）
-- [x] ~~GG 核心对接~~：**已放弃并整条删除**（2026-10-21）。GG 101.1 注入式
-      （lib5_stub + libKernelGg.so）实测失败（守护链自检 `android-daemon err`），
-      且是唯一会改写用户 `lib5.so` 的动作。主链路无需 GG 本体（agentd 自带引擎）。
-- [ ] **降级链**：卸载 KO 后 `state=degraded`，搜索仍可用（process_vm_readv / /proc/pid/mem）
-- [ ] **adb 重连**：断线后工具调用报 NO_DEVICE，重连后恢复
-- [ ] **真实 AI 客户端**：Claude Code / Cline 完成握手与一次 `gg_search` 调用
-- [ ] **自启**：`start_agentd.sh autostart` 后重启设备 agentd 自动拉起
-
-## 真机验证步骤速查
-
-```bat
-rem 1) 构建
-scripts\build_pc.bat && scripts\build_ndk.bat
-
-rem 2) 把你的 KO 驱动放入 build\ko\（如 driverQX114_6.12.9.ko）
-
-rem 3) 部署（自动 push/insmod/forward/启动 agentd）
-powershell -ExecutionPolicy Bypass -File scripts\deploy.ps1
-
-rem 4) 设备端引擎集成测试
+# 4) 设备端引擎集成测试
 powershell -ExecutionPolicy Bypass -File tests\integration\run_itest.ps1
 
-rem 5) 启动 PC MCP 服务器（HTTP）
-build\pc\gg-ghost-mcp.exe --config configs\gg-ghost.json --transport http --port 8788
-rem   然后 curl POST /mcp 调 gg_kernel_status 验证:
-rem     期望 state=kernel-driver (rwproc33)
+# 5) 稳态复跑（冻结/回滚这类时序相关用例，连跑 5 轮）
+1..5 | ForEach-Object { powershell -ExecutionPolicy Bypass -File tests\integration\run_itest.ps1 }
 ```
+
+## 4. 不算完成的情况
+
+- 只过了编译、没跑护栏 —— 结构错误（工具数不齐、schema 与 handler 不对应）在编译期查不出。
+- 只过 itest、没重新部署 —— 验的是旧二进制。
+- 只跑单轮 itest —— 冻结与回滚用例依赖时序，单轮绿不能代表稳定（判据已改确定性，仍建议 5 轮）。
+- `benchmark.bat` 跑出"通过" —— 仓内无基准源码，它只会报错退出，别把报错当跳过。
