@@ -1,4 +1,177 @@
-# 《FPS矩阵绘制算法原理》全合集详解
+# ESP 技术路线与矩阵绘制
+
+> 基线：`3de08a2`（2026-11-27）｜本文性质：**研究笔记（仅限本仓内部，不外发）**
+>
+> 2026-11-27 由 3 篇合并而成，**正文逐字保留**，仅把原标题降为二级标题。原文件已删除。
+>
+> | 原文件 | 现章节 |
+> |---|---|
+> | `FPS-ESP完整技术路线.md` | ## FPS ESP 完整技术路线（数据 → 结构 → 代码） |
+> | `FPS矩阵绘制算法原理-全合集详解.md` | ## 《FPS矩阵绘制算法原理》全合集详解 |
+> | `Unity Camera ICall 逆向.md` | ## Unity Camera ICall 逆向方法论（libunity.so） |
+>
+> 三篇构成一条链：**数据面路线**（怎么找到实体/坐标）→ **矩阵与绘制**（ViewProjection、
+> W2S、11 集教程）→ **Unity 特例**（从 ICall 注册表定位相机矩阵）。
+
+---
+
+## FPS ESP 完整技术路线（数据 → 结构 → 代码）
+
+> 调研整理（2026-08-18，来源：UnknownCheats / CSDN / GitHub 教程 / 外挂圈技术贴）
+> 适用于授权安全研究/游戏安全对抗分析。渲染层方案与 GG-Ghost 项目能力对照见文末。
+
+---
+
+## 一、数据面：ESP 需要哪 4 组数据
+
+| # | 数据 | 用途 | 典型形态 |
+|---|---|---|---|
+| 1 | **玩家实体列表**（EntityList / GObjects） | 遍历所有玩家，逐个取属性 | 指针数组/链表（Source 引擎步进 0x10/0x40；UE 为 GObjects 全局对象表） |
+| 2 | **玩家坐标**（Origin / 位置） | 3D 世界坐标 | `Vector3 {float x,y,z}`（连续 3 float），骨骼则为 boneMatrix `0x30*idx + 0x0C/0x1C/0x2C` |
+| 3 | **视角矩阵**（View Matrix） | 世界坐标 → 屏幕坐标投影 | `4x4 float[16]`（每帧更新；UE4 周围有 0F 填充） |
+| 4 | **本地玩家/相机指针** | 确定"观察者"与矩阵归属 | 基址偏移链：`GameBase+0x2F4A30 → +0x1C → +0x90` |
+
+附加（进阶）：玩家血量、阵营、名字、是否死亡（过滤用）、FOV、瞄准方向。
+
+---
+
+## 二、定位方法（CE 实操，怎么找）
+
+### 2.1 找实体列表（数组基址）——"What accesses" 法
+1. 先定位任一样本数据（如 HP 地址）
+2. `Find out what accesses this address` → 观察汇编 `mov eax, [reg + index*4]`
+3. 断点执行观察寄存器：**index 每次 +0x10/+0x40 递增** = 数组访问特征
+4. 由 `base + index*step + 属性偏移` 反推 → **数组基址 + 结构步长**
+5. CE `Dissect data structures` 粘贴地址自动还原结构体字段
+
+### 2.2 找坐标
+- 玩家位置 = 3 个连续 float（xyz）——移动角色观察值变化确认
+- 精确做法：骨骼（boneMatrix）——跳跃/下蹲时脚底坐标飘移，骨骼点始终贴模型
+
+### 2.3 找视角矩阵（View Matrix）——未知值 + Changed 反复过滤
+1. 附加进程 → **Unknown initial value** + Float 类型扫描
+2. 游戏中**旋转视角** → CE 选 **Changed value** 再扫
+3. 重复多次（转视角→扫 Changed→静止→扫 Unchanged）直到 <1000
+4. 在剩余候选里找 **16 个连续 float** 的内存块
+
+**真矩阵验证特征**：
+- 视角转动才变（静止不动矩阵不变；开镜/关镜矩阵头变化）
+- 16 个连续 float（完整 4x4）
+- 旋转部分近正交：`dot(row0,row1)≈0`，行向量模≈1
+- UE4 矩阵周围**必有 0F 填充**
+
+**假矩阵识别**（反作弊干扰项"影子矩阵"）：
+- 转视角所有值都在变（无规律随机波动 vs 真矩阵抛物线趋势）
+- 数值超范围（>10000 / <0.0001）
+- 结构不完整（不足 16 个 float / 无 0F 分隔）
+
+### 2.4 找本地玩家/相机
+由矩阵偏移链反查：找到矩阵 → 谁的字段引用它 → 逐级上溯到模块基址 → 得到静态偏移链
+
+---
+
+## 三、结构面：还原目标结构
+
+```c
+struct Vector3 { float x, y, z; };
+
+struct Matrix4x4 { float m[16]; };   // 行主序: m[0..3]=第0行...
+
+// 实体（玩家）结构（示例，偏移因游戏而异）
+struct Entity {
+    Vector3  origin;        // +0x14C  脚底坐标（Apex 例）
+    int      health;        // +0x..   血量
+    int      team;          // +0x..   阵营
+    char     name[32];      // +0x..   名字
+    uintptr  boneMatrix;    // +0x..   骨骼矩阵指针
+};
+```
+
+偏移链形式：`GameBase + 0x18DA338 (entitylist) → 0x14C (origin)`、`GameBase + 0x1B3BD0 (matrix)`（Apex 实例）。
+
+---
+
+## 四、代码面：从 W2S 到绘制
+
+### 4.1 WorldToScreen（核心算法，各引擎大同小异）
+
+```cpp
+// pos: 世界坐标; matrix: 视图投影矩阵（16 float）
+Vector3 WorldToScreen(const Vector3& pos, const Matrix4x4& matrix) {
+    float _x = matrix.m[0]*pos.x + matrix.m[1]*pos.y + matrix.m[2]*pos.z + matrix.m[3];
+    float _y = matrix.m[4]*pos.x + matrix.m[5]*pos.y + matrix.m[6]*pos.z + matrix.m[7];
+    float w  = matrix.m[12]*pos.x + matrix.m[13]*pos.y + matrix.m[14]*pos.z + matrix.m[15];
+    if (w < 0.001f) return {-9999,-9999,0};      // 在镜头后方, 剔除
+    _x *= 1.f / w;  _y *= 1.f / w;                // 透视除法
+    Vector3 out;
+    out.x = (float)width  * .5f + 0.5f * _x * width  + 0.5f;
+    out.y = (float)height * .5f - 0.5f * _y * height + 0.5f;   // 注意 Y 翻转
+    out.z = w;                                    // 距离, 用于可见性/距离绘制
+    return out;
+}
+```
+
+### 4.2 主循环（每帧/每 tick）
+
+```
+1. 读 ViewMatrix（4x4）
+2. for i in 实体列表:
+     读 origin（脚底）+ boneMatrix（头部/骨骼点）
+     读 health/team → 过滤（死亡/己方跳过）
+     WorldToScreen(foot) / WorldToScreen(head)
+     画 box（宽=高/1.2）/ 骨骼线 / 血条 / 距离文字
+```
+
+### 4.3 渲染方案（两条主流路线）
+
+| 方案 | 原理 | 隐蔽性 | 反检测面 |
+|---|---|---|---|
+| **外部 Overlay** | 透明置顶窗口 + GDI/DirectX/ImGui 绘制，不注入游戏 | 高（进程隔离，无注入痕迹） | Overlay 窗口本身可被枚举 |
+| **内部 Hook** | 注入 DLL，Hook 游戏绘制函数（Present/绘制链） | 低-中（有注入痕迹） | 模块列表/线程注入检测 |
+
+### 4.4 进阶绘制
+- **骨骼 ESP**：读 boneMatrix → 多骨骼点连线（0x30 步长 12 个标准骨）
+- **距离/血量**：w（clip z）换算距离；血量值画血条
+- **平滑/预判**（自瞄向）：瞄准点平滑插值、弹道预判
+
+---
+
+## 五、对抗面（游戏反作弊手段 vs 对策）
+
+| 反作弊手段 | 对策 |
+|---|---|
+| **加密矩阵**（XOR） | 找解密函数 hook 点 / 内存写入断点 / XMM 寄存器监控浮点操作；CE Lua 写解密器 |
+| **动态矩阵地址**（每局变） | AOB 特征码扫描（定位矩阵特征字节）+ 指针链动态解析 |
+| **影子矩阵干扰** | 正交验证 + 抛物线变化趋势验证 + 0F 填充特征 |
+| **进程调试检测**（TracerPid） | 内存读写走驱动（不 ptrace）——GG-Ghost 内核通道天然规避 |
+| **模块/驱动枚举** | 模块隐藏（rwproc33 CMD_HIDE_KERNEL_MODULE） |
+| **Overlay 窗口枚举** | 透明窗口伪装/硬件 cursor 绘制 |
+
+> **坐标加密专项**（7 种加密形式 + 识别特征 + 解密破解链 + 蜜罐识别 + 防守检测面）→ 见
+> [坐标加密与识别.md](坐标加密与识别.md)
+
+---
+
+## 六、适配 GG-Ghost 项目（我们已有能力的落点）
+
+| ESP 环节 | 用我们什么 |
+|---|---|
+| 读实体列表/坐标/矩阵 | `gg_read`（**内核通道，零 TracerPid**） |
+| 找矩阵/数组（AOB 特征码） | `gg_search type="bytes"`（AoB，刚实现） |
+| 找偏移链/结构 | `gg_pointer_scan` / `gg_pointer_chain` / `gg_disassemble` |
+| 矩阵/坐标变化确认 | `value_track.py`（值追踪）+ `memdiff.py`（内存 diff） |
+| 断点追"谁更新矩阵" | `gg_watch_set`（全线程）+ 命中反汇编 |
+| 渲染 | PC 侧 Overlay（ImGui/DirectX），数据经 MCP 8788 读取 |
+
+**落地形态**：设备端 GG-Ghost 只负责读内存（内核驱动）→ MCP 工具暴露 → PC 端 Python/C++ 脚本做 W2S + Overlay 绘制。ESP 数据面（找矩阵/实体/偏移）全流程可用我们现有工具链完成。
+
+---
+
+*本路线仅用于授权安全研究与防御分析。*
+
+---
+
+## 《FPS矩阵绘制算法原理》全合集详解
 
 > 博主：探探讲逆向
 > 合集：2026 FPS矩阵绘制算法原理 手把手带你写矩阵画方框
@@ -776,3 +949,126 @@ void DrawEntityESP(EntityData& ent, GameData& data) {
 ```
 
 **核心公式一句话**：`屏幕坐标 = 视口变换(透视除法(投影矩阵 × 观察矩阵 × 世界坐标))`
+
+---
+
+## Unity Camera ICall 逆向方法论（libunity.so）
+
+> 2026-08-20 · CF 项目 · 纯静态分析（PC 侧，不碰设备/游戏）
+> 目的：拿到 Camera 的 ViewMatrix（worldToCameraMatrix）native 读取偏移，为 CF ESP 提供数据源。
+
+## 一、背景
+
+CF（il2cpp + ACE）的 ESP 需要 ViewMatrix。但：
+
+- C# 层 `UnityEngine.Camera` **只有事件字段**（onPreCull 等），矩阵在 native 对象
+- `libil2cpp.so` 的 Camera 方法指针**全是懒绑定 thunk**（腾讯 API 加固：`adrp → ldr [x,#0x478~0x4a8] → 懒初始化 → br`，真实实现藏在 .bss 懒绑定槽，槽页无 PTE 驱动读不到）
+- **`libunity.so`（Unity 引擎本体）没有加固**——名字字符串明文、ICall 注册表完整
+
+结论：**矩阵从 libunity.so 静态侧挖，完全可行**。
+
+## 二、样本与工具
+
+| 项 | 值 |
+|---|---|
+| 样本 | `ai_workspace/temp/scratch/libunity.so`（19,501,520B ELF64 ARM64） |
+| 设备来源 | `/data/app/~~…/com.tencent.tmgp.cf-…/lib/arm64/libunity.so` |
+| 工具 | llvm-readelf（NDK r27d）、strings、Python struct + capstone（`envs/default` venv） |
+
+## 三、ICall 注册表结构（核心）
+
+### 1. 名字字符串明文
+
+```
+"UnityEngine.Camera::INTERNAL_get_worldToCameraMatrix"  @ .rodata vaddr 0xf7ef3b
+```
+
+libunity.so 的 .rodata **不加密**（腾讯只加固了 libil2cpp.so，引擎本体没动）。
+
+### 2. 名字数组 ↔ 函数数组（1:1）
+
+```
+名字数组  @ .data.rel.ro 0x12814f8   ← 152 项，每项 8B 指针 → .rodata 方法名字符串
+函数数组  @ 0x12819b8                ← 152 项，每项 8B 指针 → .text 函数（跳板）
+```
+
+**定位方法**（可复用）：
+1. 从已知名字字符串 vaddr（0xf7ef3b）扫 .data.rel.ro，找**存该 vaddr 的 qword** → 找到注册结构/数组区
+2. 往前扫连续 `.rodata` 指针找**名字数组起点**（0x12814f8）
+3. 名字数组结束处（连续 .rodata 指针断点）= **函数数组起点**（0x12819b8，此处变 .text 指针）
+
+### 3. 函数链（名字 → 跳板 → 真实实现）
+
+| Camera 方法 | 函数数组值（跳板） | 真实实现 | 说明 |
+|---|---|---|---|
+| INTERNAL_get_worldToCameraMatrix | 0xa3bb14 | → 0x37ed3c → 0x382c38 | 矩阵缓存管理 → 核心计算 |
+| INTERNAL_get_projectionMatrix | 0xa3bbc8 | → 0x383ce8 | FOV 类 getter 邻域 |
+| INTERNAL_get_cullingMatrix | 0xa3d444 | ? | |
+
+跳板模式（ARM64）：
+
+```asm
+adrp x?, #page            ; .bss/.data 懒绑定槽页
+ldr  x?, [x?, #imm]       ; 读槽（真实函数指针）
+cbnz x?, 已初始化         ; 非 0 → 直接跳
+…懒初始化（解析+填槽）…
+br   x?                   ; 跳真实实现
+```
+
+### 4. 矩阵偏移线索（0x37edc4 拷贝函数）
+
+```
+源矩阵 64B：  [x1+0x0  .. x1+0x30]   （4×16B，ldp q0-q3 搬运）
+目标矩阵：    [x0+0x48 .. x0+0x78]
+→ native Camera 矩阵 ≈ +0x48 或缓存区 +0x358（待运行时定稿）
+```
+
+## 四、可复用方法论（任何 Unity 游戏通用）
+
+1. **名字字符串 → vaddr**：搜 `类名::INTERNAL_get_xxx` 明文（libunity 不加密）
+2. **名字数组**：扫 .data.rel.ro 找存该 vaddr 的 qword → 往前找连续 .rodata 指针边界 = 起点
+3. **函数数组**：名字数组结束 = 函数数组起点（.text 指针）
+4. **真实实现**：函数数组值 = 跳板 → capstone 反汇编找 `br xN` 目标
+5. **矩阵偏移**：真实实现里找 64B 矩阵搬运（`ldp q0-q3` / 连续 `ldr q`）→ 源/目标偏移
+6. 注意：**函数数组索引可能有 1 项偏移**（名字[0]↔函数[1]），以跳板反汇编校准
+
+## 五、与 CF 的关系（数据链路）
+
+```
+PlayerCamera.m_WorldCamera@0x10 → C# Camera 实例
+  → m_CachedPtr@0x10 → native Camera 对象（libunity）
+  → +0x48 或缓存区 +0x358 → worldToCameraMatrix / projectionMatrix（各 64B）
+```
+
+C# Camera 实例定位 = 对象锚定问题（UID 引用链延伸），native 对象 = 运行时特征搜索（见下）。
+
+## 六、运行时验证（2026-08-20 对局实测，事实链实锤）
+
+| 结论 | 证据（运行时反汇编） |
+|---|---|
+| **native Camera = C# Camera + 0x10** | `0x789b8300e4: ldr x0,[x0,#0x10]`（C#→native 转换 = m_CachedPtr） |
+| **native Camera + 0x48 = 64B 矩阵** | `0x789b398dc4`：源 `[x1+0x0..0x30]` → 目标 `[x0+0x48..0x78]` |
+| **native Camera + 0x358 = 矩阵缓存区** | w2cm 核心 `0x789b39cc38`：memcpy(x24, x19+0x358, ...)；+0x350 版本 / +0x398 索引 / +0x3a0 指针 / +0x3a8 数组 |
+| **libunity GOT 可读** | `0x789c24xxxx` 槽值 = 真实函数地址（0x7c35 区）——与 libil2cpp/libunity .bss 懒绑定槽（PTE 防读，如 0x786b9563e8 / 0x789c454xxx）形成对比 |
+| **CameraManager 结构** | +0x00 相机数组（元素步长 0x78）+0x10 数量 +0x18 标志；相机对象 +0x1e1 启用标志 +0x1f8 有效指针（0x789b2c3920 列表销毁 / 0x789b2c39b4 GetCameraByIndex） |
+
+**卡点**：C# Camera 对象 / CameraManager 单例地址未锚定（libunity 数据区 PTE 防读 + 对象布局魔改）。投影矩阵特征（idx14=-1.0）搜索被堆对象结构（语音事件 Play_VO_* 等）干扰。
+
+**替代**：CF 是 FPS，**角度法 W2S 不需要矩阵**（yaw/pitch + FOV=55 实测 + 坐标即可），见 `CF-ESP代码框架.md` 1.4。
+
+## 七、待办（运行时，需对局）
+
+- [ ] **native Camera 定位**：搜投影矩阵特征（m[3][2]=-1.0，列主序 idx14）
+  - 字节模式（idx12-15）：`00 00 00 00 00 00 00 00 bf 80 00 00 00 00 00 00`
+  - 命中 → 验证 64B 结构（fx>0/fy>0/其余 0）→ 找对象头 → 读 view matrix
+- [ ] 与 `CF-ESP代码框架.md` 的 ViewMatrix TODO 对接
+- [ ] 三角洲（同源 Unity）直接复用本方法论
+
+## 七、关键资产索引
+
+| 资产 | 位置 |
+|---|---|
+| libunity.so | `ai_workspace/temp/scratch/libunity.so` |
+| 分析脚本 | `ai_workspace/scripts/extract_icall.py` / `disasm_icall.py` / `extract_cam.py` / `disasm_cam.py` / `extract_native_w2cm.py` / `disasm_native_w2cm.py` / `extract_native_real.py` |
+| 函数字节 | `ai_workspace/temp/scratch/fns/`（icall_reg / w2cm_real / w2cm_final / w2cm_core / matrix_getter） |
+| 相关文档 | `CF-ESP代码框架.md`（结构+W2S+遍历）、`FPS-ESP完整技术路线.md` |
