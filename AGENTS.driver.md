@@ -376,3 +376,53 @@
    - 读路径同理：`force=0` 读未驻留页会短读，所以 dump 遇短读即失败
      （"残缺即失败"），补零备份比不备份更危险。
 
+58. **自监视自触发会挂死：同一 task 同时是断点目标和写入者（2026-11-27 真机实证）**
+
+   复现（两版 KO 都可复现，与 11-12 改动无关）：
+
+   ```
+   pid   = getpid()
+   cookie = /proc/<key>/<key>  CMD_OPEN_PROCESS(pid)
+   bp     = CMD_INST_PROCESS_HWBP(cookie, &g_var, param3=8|W<<8)   // 0 返回，句柄正常
+   g_var  = 1;                                                    // 首次写即卡住
+   ```
+
+   现象：进程永久停在第一个 store 上，`/proc/<pid>/stat` 状态 `R`，
+   `utime+stime ≈ 0.05s`（20 分钟累计），`nonvoluntary_ctxt_switches ≈ 72k`；
+   内核无 oops、无 hung task、`dmesg` 干净，`/proc` 节点对其它进程仍秒回，
+   agentd 与系统其余部分正常。**不是内核 panic，是单进程卡死**。
+   已确认在旧 KO（2026-10-23，367,112 B，md5 `3fe1c198…`）与新 KO
+   （2026-11-27，153,928 B，`-g0`，md5 `c43556…`）上表现一致。
+
+   - **规避形态**：断点必须装在另一个 task 上。fork 一个靶子进程，父进程
+     OPEN(子 pid) → INST → 通过管道命令子进程写目标地址 → 父进程查命中。
+     这正是 agentd 与 itest 的真实形态（`install`/`watch` 都是对目标 pid 操作），
+     所以业务链路不受此条影响，只有自测/自监视写法会踩到。
+   - **未定位到具体内核路径**：`printk_debug` 编译期关闭、`/sys/fs/pstore` 为空，
+     拿不到异常现场；可能是 ARM64 调试异常在 store 提交前反复重入，也可能是
+     perf 覆盖回调与 raw_spinlock 的自锁。**在查清前不要把"自监视"当成可用用法**，
+     也不要因为它"在旧版也这样"就判定无害。
+
+59. **写入断点命中风暴：一次 store 约 3,600 次异常（2026-11-27 真机实测）**
+
+   测量条件：靶子子进程对一个 8 字节对齐全局执行 **20 次** 8 字节 store；
+   断点 `param3 = len 8 | type W(2) << 8 = 0x208`；随后 `CMD_GET_HWBP_HIT_COUNT`。
+
+   | 读数 | 值 |
+   |---|---|
+   | `hit_total_count` | **71,826** |
+   | `hit_item_arr_count` | **1024**（`HWBP_HIT_CAP` 封顶） |
+   | 折算 | 约 **3,590 次异常 / 次 store** |
+
+   - `hit_total_count` 不封顶、持续累加；`hit_item_arr_count` 封顶在 1024。
+     因此 `hit_total_count` **不能当"目标写入次数"使用**，只能当"异常次数"。
+   - 连带影响：`CLEAR_HIT_BUF` 清空后很快又被灌满；`GET_HIT_DETAIL` 只有最早的
+     1024 条，时间戳集中在极短窗口内，按命中序列还原行为会失真。
+   - 推测成因：ARM64 数据观察点异常在 store 提交前被取下，handler 记录后直接返回，
+     W 分支没有类似 X 分支的 PC 推进/抑制逻辑，于是同一条 store 反复重入。
+     **未做代码级确认**（本轮按纪律不改驱动源码）。
+   - 待办：新 KO 复测确认是否同样存在；若存在，修法是命中后抑制该 bp 直到
+     store 提交（或按 X 分支方式推进/临时摘除），修完必须回归本条两个读数。
+     复测资产：`tests/integration/hwbp_smoke.c`（T08 打印 total/items）。
+
+
