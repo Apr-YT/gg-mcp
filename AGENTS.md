@@ -125,17 +125,28 @@ adb 在 `D:\Kiln\platform-tools\adb.exe`（已入 PATH，`where adb` 可验）�
 apk/ 悬浮窗 APK 与 ggtool/ UI Demo 线已于 2026-08-27 下线（commit bcdcf1f，可从 git 历史恢复）。
 旧版工作区指令（apk/ggtool 时代）归档在 `docs/archive/AGENTD_HISTORY.md`。
 
-本文件最后校准：2026-11-27（**P0：W/R 观察点冻死目标进程已修复**：自定义 perf 回调拿不到
+本文件最后校准：2026-11-27（**P0 收口：多线程串台 + 命令 13 下线**：① `CMD_INST_PROCESS_HWBP_ALL(13)`
+改 `-EOPNOTSUPP`、实现整段删除——它走 `group_leader`/`next_thread` inline，错布局下把 `mm` 当
+`task_struct` 遍历，调用即崩，agentd 本来也不用它（用户态枚举 `/proc/<pid>/task` 逐线程注册）。
+② step 归属由 tid 数字改 `task_struct *` 指针身份，tid 一律 `__task_pid_nr_ns()`。真机 A/B（其余
+代码相同，仅归属换常量 120 模拟旧口径）：2 线程×500 次写 501/1000 → **1000/1000**；6 线程×3000
+次 3082/18000 → **18009/18000**（+9 为高事件量偶发重复计数，单线程 18000 次同样 18002）；
+2 线程×1 次（原硬重启组）2/2、靶子跑完、无重启。W len8/4/1+非对齐、R len8/4 各 20/20，X 20/20，
+itest ALL PASS）。
+**重要纠正**：所谓「AOSP GKI 头 vs 设备布局不一致」只对**用非设备 config 编出的 .ko** 成立
+（旧 .ko 的 `pid` 立即数 0x648=1608，设备是 0x708=1800）。改用设备 config（`build_hwbp_ko.sh` 的
+DEVCONF）构建后，`sizeof`+11 个关键字段偏移与设备 BTF **逐个相等**；元凶是 `CONFIG_SCHED_CLASS_EXT`
+（+200/+192 非均匀），不是 `EXT_GROUP_SCHED`/`ANDROID_WRAPFD`。偏移表与校验判据见
+`HWBP_INVARIANTS.md` §9 与 `AGENTS.driver.md` 第 63/64 条）。
+上一条校准：2026-11-27（**P0：W/R 观察点冻死目标进程已修复**：自定义 perf 回调拿不到
 内核 `step=1` 分支（`is_default_overflow_handler()` 只认 perf 默认回调），命中后既不摘 WCR
 使能也不推进 ELR，同一条 store/load 无限重入、目标冻死（3.7–5.0M 次异常/秒）。改为模块自己
 step-over（按地址整组摘使能 → 单步一条 → 用户单步钩子装回），并**不再依赖
-`current->thread.debug`**——设备内核 Xiaomi 6.12.69-4k 的 `struct task_struct` 布局与
-AOSP GKI 头不一致（82 处配置差异，含 `SCHED_CLASS_EXT`/`EXT_GROUP_SCHED`/`ANDROID_WRAPFD`），
-按头文件偏移写 `wps_disabled` 会让单步落成 SIGTRAP 打死目标。真机回归：W len8/4/1 与非对齐
+`current->thread.debug`**——按头文件偏移写 `wps_disabled` 会让单步落成 SIGTRAP 打死目标
+（当时的二进制是非设备 config 构建，已作废）。真机回归：W len8/4/1 与非对齐
 （len4@+4、len1@+3）20/20、R len8/4 20/20、X 5/5 不回归、同地址连装 6 个 W 时第 5/6 个返回
 -28(ENOSPC) 且靶子跑完；itest ALL PASS。第 59 条口径改正（3,590/84,828/200,575 是不同时刻
-采样、分母从未写完），新增第 63 条记机制 + 三条被证伪捷径（SUSPEND/UNINST/SET_HOOK_PC）。
-多线程场景仍未验证（设备 3 次硬重启触发点未隔离））。
+采样、分母从未写完），新增第 63 条记机制 + 三条被证伪捷径（SUSPEND/UNINST/SET_HOOK_PC））。
 上一条校准：2026-11-27（**文档体系重建**：基线 `3de08a2`；`engineering/` 12 篇重写/校对，
 `research/` 10 篇按主题合并为 4 篇合集（正文逐字保留），`SOURCE_REVIEW_20261023` /
 `DOC_AUDIT_20261023` / `RING_REVIEW_20261103` / `RWPROC33_ADAPTER`（改名 `RWPROC33_PORTING`）

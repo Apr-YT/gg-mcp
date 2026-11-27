@@ -127,7 +127,7 @@ read(fd, buf, 33 + data_size);   // 头在 buf[0..32]，数据区在 buf[33..]
 | 10 | GET_HWBP_HIT_DETAIL | param3=起始索引, buf_size=`N * 312`；返回**字节数**（不是条数） |
 | 11 | SET_HOOK_PC | 未接入 |
 | 12 | HIDE_KERNEL_MODULE | |
-| 13 | INST_PROCESS_HWBP_ALL | 设计上由驱动 `for_each_thread` 批量注册；**`ko/` 快照无实现、agentd 不调用**（agentd 自己在用户态逐线程 `OPEN→INST→CLOSE`） |
+| 13 | INST_PROCESS_HWBP_ALL | **已下线（2026-11-27）：驱动恒返回 `-EOPNOTSUPP`**。原实现依赖 `group_leader`/`next_thread` inline，构建设置漂移时会把 `mm` 当 `task_struct` 遍历、调用即崩；agentd 本来也不调用它（自己在用户态逐线程 `OPEN→INST→CLOSE`） |
 | 14 | UNHIDE_KERNEL_MODULE | 驱动侧逃生舱；agentd 不发送 |
 | 15 | ANON_GET_FD | 断点模块自己的匿名通道 |
 | 16 | CLEAR_HIT_BUF | 清命中缓冲 |

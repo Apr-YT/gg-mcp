@@ -530,15 +530,19 @@
    - 「装回」由模块自己注册的**用户单步钩子**完成（`register_user_step_hook`，
      kallsyms 解析，非 EXPORT_SYMBOL）：把该地址的 WCR 使能位装回、清 `TIF_SINGLESTEP`、
      清 `SPSR.SS`，返回 `DBG_HOOK_HANDLED` 让内核不发 SIGTRAP。
-   - **为什么不照抄内核的 `wps_disabled`：结构体布局对不上（本轮踩到的坑）**。
-     本模块按 AOSP GKI 头编译，设备内核是 Xiaomi `6.12.69-…-4k`，`/proc/config.gz`
-     与 build 用的 `.config` 有 82 处差异，其中 `CONFIG_SCHED_CLASS_EXT=y`、
-     `CONFIG_EXT_GROUP_SCHED=y`、`CONFIG_ANDROID_WRAPFD=y` 都会改
-     `struct task_struct` 布局 —— `current->thread.debug` 的偏移在设备上**不成立**。
-     实测症状：写 `wps_disabled` 后内核 `reinstall_suspended_bps()` 仍判 0 → 单步异常
-     直接落成 SIGTRAP（用户态 SIGTRAP handler 都没跑到）→ 目标被打死，命中数停在 1。
-     **不受布局影响的只有**：`current`（per-cpu）、`thread_info`（offset 0）、
-     调试寄存器本身、`task_pid_nr()` 这类内核函数；新代码只用这些。
+   - **为什么不照抄内核的 `wps_disabled`：模块不该依赖 task_struct 的编译期偏移**。
+     2026-11-27 的失败二进制作废后复盘：那份 .ko 是用**非设备 config** 的构建树编的
+     （`pid` 读 0x648=1608、`group_leader` 读 1672，是 AOSP 默认布局），而设备是
+     `pid` 1800 / `group_leader` 1864 / `thread` 3488。`sched_class` 848→1048（+200）、
+     其后字段整体 +192，**位移非均匀**；元凶是 `CONFIG_SCHED_CLASS_EXT`（`dl_server`+`scx`），
+     不是 `EXT_GROUP_SCHED`/`ANDROID_WRAPFD`（实测不改布局）。用**设备 config** 重建后，
+     12 个关键偏移与设备 BTF 逐个相等（表见 `HWBP_INVARIANTS.md` §9）。
+     实测症状（错布局构建）：写 `wps_disabled` 后内核 `reinstall_suspended_bps()` 仍判 0
+     → 单步异常直接落成 SIGTRAP（用户态 handler 都没跑到）→ 目标被打死，命中数停在 1。
+     **现在的纪律**：step-over 只用 `current`（per-cpu）、`thread_info`（offset 0）、
+     调试寄存器、导出函数；需要 tid 用 `__task_pid_nr_ns(t, PIDTYPE_PID, NULL)`。
+     `task_pid_nr()` 是 `static inline return tsk->pid`，config 一漂移就静默读错字段
+     （错布局构建实测读到 `pushable_tasks.prio`，普通线程恒 120）。
    - 为什么不是「找到自己的槽、只改那一个」：同一地址允许注册成多个断点（按线程各一份
      就会），硬件里会有多个 WVR 相同的槽；只改第一个匹配槽 → 其余槽继续命中 → 又是
      一次卡死（实测同地址连装 4 个 W：3.18M 次命中、靶子挂住）。所以按**地址**整组摘/装，
@@ -574,4 +578,44 @@
    - 单步期间的漏检窗口：arm 到单步之间是**零窗口**（指令还没执行）；只有上面三条降级
      分支会丢命中，且都置 `DEGRADED`。没有采用 `irq_work` 方案：它要等中断上下文才装回，
      紧凑循环里的后续 store 会成片漏检，且任务迁移后可能改到别的 task 的调试寄存器。
-   - 多线程场景**本轮未验证**（设备出现过 3 次硬重启、触发点未隔离），需要单独一轮。
+
+64. **多线程收口：CMD 13 下线（EOPNOTSUPP）+ step 归属改指针身份，附 A/B 读数（2026-11-27）**
+
+   本节回答「那 3 次硬重启是什么」以及「`task_pid_nr()` 到底错没错」。
+
+   **R1：`CMD_INST_PROCESS_HWBP_ALL(13)` 永久下线**
+   - 实现走 `task->group_leader` + `next_thread()`（`thread_group` 链表）枚举线程组。
+     这两个都是编译期偏移的 inline：错布局构建下 `group_leader`(1672) 在设备上读到
+     `mm`(1672)、`thread_node`(1784) 读进 `restart_block+40` —— 把 `mm_struct` 当
+     `task_struct` 遍历并 `get_task_struct`，必崩。**因此命令 13 只要被调用就会
+     造成 oops/整机重启**；旧探针 `wstorm -k mt`（`-a` 组）走的正是它。
+   - 处理：**不保留任何替代实现**，`DispatchCommand` 里直接 `return -EOPNOTSUPP`，
+     函数体整段删除。理由：agentd 从不发送 13（`rwproc_hwbp_start_all` 在用户态枚举
+     `/proc/<pid>/task` 后逐线程 `OPEN→INST→CLOSE`），perf_event 本身是 per-task，
+     效果等价；而任何驱动内替代都仍要 inline 线程遍历或跨进程 fd 传递，收益为零。
+   - 真机读数：`CMD13 rv=-95 (EOPNOTSUPP)`，调用前后 `uptime` 连续、无 oops。
+
+   **R2：step 归属改 `task_struct *` 身份 + `__task_pid_nr_ns()`**
+   - `step_tid` → `step_task`（`h->step_task == current` 比较指针）；`task_id` 一律
+     `__task_pid_nr_ns(t, PIDTYPE_PID, NULL)`。原因见第 63 条：`task_pid_nr()` 在
+     错布局构建下恒读 `pushable_tasks.prio`（120），全部线程共用一个「tid」。
+   - **A/B**（同一份修复代码，仅把归属换成常量 120 模拟旧口径；用设备 config 构建，
+     `mtprobe` 逐线程注册、含对照组）：
+     | 场景 | 模拟旧口径 | 当前实现 |
+     |---|---|---|
+     | 1 线程 × 1 次（对照） | 1/1 | 1/1 |
+     | 2 线程 × 1 次（原硬重启组） | 2/2 | 2/2 |
+     | 2 线程 × 500 次 | **501/1000** | 1000/1000 |
+     | 6 线程 × 3000 次 | **3082/18000** | 18009/18000 |
+     丢失机制：命中线程看到「别人挂起的单步」就 `return`（不再 arm 自己的单步），
+     而它的 WCR 已在 `wr_slots_toggle` 里被摘掉 → 后续访问不再命中，直到任务切走
+     被 perf 重装。多线程下这是**成片漏检**，不是丢一两条。
+   - 6×3000 的 18009 是 +9（0.05%）重复计数：单线程 18000 次写同样得到 18002，
+     与多线程无关，不作串台判据；小规模回归按 20/20 判。
+   - 重启归因：R1 的 CMD13 是 3 次硬重启的直接原因（调用即崩）；R2 的表现是漏检
+     而非重启。两者都在本轮真机闭环，`run_wregress` 8 项全 PASS、itest ALL PASS。
+   - **前提纠正**：以上「错布局」只对**用非设备 config 编出的 .ko** 成立。用设备
+     config 构建时，12 个关键偏移与设备 BTF 逐个相等（`HWBP_INVARIANTS.md` §9）。
+     旧 .ko（66496B）里 `pid` 立即数是 0x648=1608，就是错布局构建的物证。
+     改模块前先按 §9 校验构建配置，别把「构建树配置漂移」当成设备限制。
+
