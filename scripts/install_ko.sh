@@ -73,6 +73,39 @@ fi
 KVER_SHORT=$(uname -r | sed -n 's/^\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p')
 log "当前内核: ${KVER_SHORT:-unknown}（多版本 KO 只加载匹配的）"
 
+# 探测模块是否已经在跑：只看它自己创建的 proc 节点（key 来自 agentd.conf）。
+#   输出 alive  —— /proc/<key>/<key> 存在且可 open（模块在跑）
+#        absent —— 节点不存在（未加载）
+#        stale  —— 目录/节点残留但打不开（存量节点，无法确认，必须报错而不是猜）
+#        error  —— 连 /proc 都进不去（无法确认）
+# 为什么必须主动探测、不能依赖 insmod 的 EEXIST：
+#   hide_by_default 会把模块从全局 module 链表里摘掉（list_del_init），
+#   内核 find_module() 因此看不见它 —— 对已加载的隐藏模块再 insmod **不会**返回
+#   EEXIST，而是真的加载第二份实例（两份各自注册 proc 节点与 kprobe，
+#   只能靠重启清掉）。2026-11-27 实测：两次 deploy 之间没重启，两次都报
+#   "加载成功"，即设备上同时跑着两份。
+# 仅用于验证失败路径（正常部署不要设置）：GG_KO_PROBE_FAIL=1 强制进入 error 分支。
+probe_module_state() {
+    _p="/proc/$1/$1"
+    if [ ! -d /proc ]; then echo error; return 0; fi
+    if [ -n "$GG_KO_PROBE_FAIL" ]; then echo error; return 0; fi
+    if [ -e "$_p" ]; then
+        if ( : < "$_p" ) 2>/dev/null; then echo alive; else echo stale; fi
+        return 0
+    fi
+    [ -d "/proc/$1" ] && { echo stale; return 0; }
+    echo absent
+}
+
+# 探测失败时提前退出也必须把 SELinux 恢复回去：长期 permissive 是反作弊最高
+# 优先级检测点，不能因为一条 early exit 留在 permissive。
+restore_selinux_early() {
+    if [ "$SE_BEFORE" = "1" ]; then
+        setenforce 1 2>/dev/null || log "setenforce 1 失败"
+        log "SELinux 已恢复: $(getenforce 2>/dev/null)"
+    fi
+}
+
 for ko in $KOS; do
     name=$(basename "$ko" .ko)
 
@@ -83,16 +116,36 @@ for ko in $KOS; do
         continue
     fi
 
-    if grep -q "^${name} " /proc/modules 2>/dev/null; then
-        log "已加载: $name（跳过）"
-        continue
-    fi
     # proc_key 必须按模块分配：内存模块用 MEM key，断点模块用 BP key
     case "$name" in
         rwNova33*) KEYVAL="$RWPROC_MEM_KEY" ;;
         rwNova*)   KEYVAL="$RWPROC_BP_KEY" ;;
         *)         KEYVAL="" ;;
     esac
+
+    # 3.1) 已知 key 的模块：加载前主动探测，已加载则跳过（见 probe_module_state 注释）
+    if [ -n "$KEYVAL" ]; then
+        case "$(probe_module_state "$KEYVAL")" in
+            alive)
+                log "已加载: $name（检测到 /proc/<key> 节点，跳过）"
+                continue ;;
+            stale)
+                log "[FAIL] $name: /proc/<key> 节点存在但打不开（残留）—— 状态无法确认，拒绝加载；请重启后再部署"
+                restore_selinux_early
+                exit 4 ;;
+            error)
+                log "[FAIL] $name: 探测失败（无法确认模块是否已加载）—— 拒绝加载，不猜"
+                restore_selinux_early
+                exit 4 ;;
+        esac
+    fi
+
+    # 3.2) 没有 key 的模块（旧/第三方 KO）只能按 /proc/modules 判断
+    if grep -q "^${name} " /proc/modules 2>/dev/null; then
+        log "已加载: $name（跳过）"
+        continue
+    fi
+
     if [ -n "$KEYVAL" ]; then
         KEYARG="proc_key=$KEYVAL"
         # 日志只记长度 + md5 前缀；key 明文只进 insmod 的参数
@@ -109,9 +162,10 @@ for ko in $KOS; do
     if [ $rc -eq 0 ]; then
         log "加载成功: $name"
     elif echo "$err" | grep -qi "exists"; then
-        # 模块开了 hide_by_default 时 /proc/modules 里看不到，重复 insmod 会返回 EEXIST。
-        # 这不是失败，不能报成"加载失败"让人误以为驱动装不上。
-        log "已加载: $name（模块已隐藏，跳过）"
+        # 兜底分支：理论上走不到 —— 隐藏模块已从 module 链表摘掉，重复 insmod
+        # 不会给 EEXIST（那正是本文件改成主动探测的原因）。真落到这里说明
+        # 探测判据和模块行为对不上，按"已加载"记一笔但仍要能看出异常。
+        log "已加载: $name（insmod 返回 EEXIST；探测未命中，请复核 key）"
     else
         log "加载失败: $name -> $err"
     fi
