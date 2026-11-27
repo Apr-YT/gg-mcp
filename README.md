@@ -8,7 +8,7 @@
   cd scripts && build_all.bat                  :: 仅 PC: build_all.bat -Target pc
 
 部署:
-  cd scripts && deploy.bat
+  cd scripts && powershell -ExecutionPolicy Bypass -File deploy.ps1
 
 使用:
   build\pc\gg-ghost-mcp.exe --config configs\gg-ghost.json

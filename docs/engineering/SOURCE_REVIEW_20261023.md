@@ -301,7 +301,7 @@ payload 解析 → ① AUTH 门（未认证只放行 PING/AUTH）
 
 | ID | 问题 | 依据 | 建议 |
 |---|---|---|---|
-| R1 | **设备端结论未经真机闭环**。本次所有 agentd 侧判断都来自源码，itest 未跑 | 未执行 `run_itest.ps1` | 设备已在位（`134d2f8`），改动后必须 `deploy.bat` → `run_itest.ps1` 才算完成 |
+| R1 | **设备端结论未经真机闭环**。本次所有 agentd 侧判断都来自源码，itest 未跑 | 未执行 `run_itest.ps1` | 设备已在位（`134d2f8`），改动后必须 `deploy.ps1` → `run_itest.ps1` 才算完成 |
 | R2 | `force=1` 全链路禁用，`gg_read/read_bytes/view_memory` 的 `force` 参数实际是"传了就报错" | `driver_read_ex` 直接 `set_err` 返回 -1 | 要么从 schema 移除该参数（现在靠文档劝退），要么修驱动 `is_force_read` |
 | R3 | **内核模块源码不在版本控制**。`git ls-files build` 只有 1 个文件（`build/ko/rwNova33_6.12.69.ko` 产物），`build/rwProcMem33/` 整个目录未跟踪 —— 而内存通道、hwbp 修复、gg-touch 全在那里 | `git ls-files build \| wc -l` = 1 | 把 `rwProcMem33Module` / `hwBreakpointProcModule` 源码纳入仓库（或独立 repo 子模块），否则 KO 侧修改无法追溯 |
 
@@ -388,4 +388,4 @@ payload 解析 → ① AUTH 门（未认证只放行 PING/AUTH）
 
 ### 9.4 仍未闭环
 
-**设备端 itest 未执行**（`deploy.bat` / `run_itest.ps1`）。本次改了 `search.c` / `process.c` / `main.c` / `watch.c` / `wire_auth.c` 五个设备端文件，编译通过只证明"能编"，不证明"真机行为正确" —— 尤其是：未认证 10s 超时会不会误杀正常客户端、4 槽 maps 缓存的淘汰逻辑、`search_range` 负下界钳制后的实际命中集。设备 `134d2f8` 在位，跑一次即可闭环。
+**设备端 itest 未执行**（`deploy.ps1` / `run_itest.ps1`）。本次改了 `search.c` / `process.c` / `main.c` / `watch.c` / `wire_auth.c` 五个设备端文件，编译通过只证明"能编"，不证明"真机行为正确" —— 尤其是：未认证 10s 超时会不会误杀正常客户端、4 槽 maps 缓存的淘汰逻辑、`search_range` 负下界钳制后的实际命中集。设备 `134d2f8` 在位，跑一次即可闭环。

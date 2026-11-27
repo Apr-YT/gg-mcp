@@ -64,7 +64,7 @@
 
 **真机验收清单**（设备接上后，按序）：
 
-1. `scripts/deploy.bat` 部署新 KO（注意：需重编 `CONFIG_ANON_RING` 版本的
+1. `scripts/deploy.ps1` 部署新 KO（注意：需重编 `CONFIG_ANON_RING` 版本的
    `rwNova33`，现有设备上的 .ko 没有 .mmap，agentd 会走 fallback —— 这本身
    也是一条回归验证：无环驱动 + `--ring` 必须无损回落 ioctl）
 2. `run_itest.ps1` ALL PASS（不带 --ring，验证默认路径零回归）

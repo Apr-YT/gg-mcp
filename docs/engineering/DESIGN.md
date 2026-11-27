@@ -470,7 +470,7 @@ buf[33..]    数据区（请求负载 → 内核；回写结果 → 用户态）
 | 三端构建 | `scripts\build_pc.bat` / `build_ndk.bat` | 编译期 |
 | 单元测试 16 个可执行 | `tests\unit\run_tests.bat` | PC 可跑的逻辑（含真 socket 假 agentd） |
 | 结构护栏 3 道 | 同上自动执行 | dispatch 一致 / kernel-only / rwproc 临界区 |
-| 真机集成 | `deploy.bat` → `run_itest.ps1` | 设备端实际行为 |
+| 真机集成 | `deploy.ps1` → `run_itest.ps1` | 设备端实际行为 |
 | 性能基准 | `scripts\benchmark.bat` | ❌ 仓内无基准源码，会直接报错 |
 
 **判设备端行为前必须先部署新二进制。** `run_itest.ps1` 用的是自带 itest（链 `driver.c`），它绿了不代表设备上跑的 `agentd` 是新版 —— 本轮就因此误判过一次（数字 `value` 报 `bad value`，实为设备上还是旧 `gdm`）。

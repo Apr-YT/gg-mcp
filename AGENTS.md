@@ -57,7 +57,7 @@ python scripts\check_ko_src_sync.py                  # ko/ 快照 vs build/ 工�
 > - **capstone 5.0.1 已就位**：`D:\Kiln\capstone\capstone-5.0.1\libcapstone.a`（17:44 装入）。
 > - **agentd 现已可本地完整编译**。实测 `scripts\build_ndk.bat` 全绿，产出
 >   `build\agentd\gg-agentd`（2.4MB，ELF64 **AArch64 PIE**，仅 NEEDED `libc.so`/`libdl.so`，`-Wall` 零警告）。
-> - ⚠️ **编译通过 ≠ 功能可用**：设备端改动仍必须过真机 itest（`deploy.bat` → `run_itest.ps1`）才算完成。
+> - ⚠️ **编译通过 ≠ 功能可用**：设备端改动仍必须过真机 itest（`deploy.ps1` → `run_itest.ps1`）才算完成。
 > - `run_tests.bat` 的护栏探测已修（此前是死代码）：找不到 python 会**直接 `exit /b 1`**，
 >   不再静默跳过报假绿。确需跳过时显式设 `GG_SKIP_GUARDRAILS=1`；
 >   或用 `GG_PYTHON=<python.exe 全路径>` 指定解释器。
@@ -107,7 +107,7 @@ adb 在 `D:\Kiln\platform-tools\adb.exe`（已入 PATH，`where adb` 可验）�
   入库的只有模板 `configs/gg-ghost.example.json`（`wire_key` 为空），首次部署由
   `deploy.ps1` 从模板复制后再写入真值。曾经因为跟踪了它，21 个提交把真实 key 带进过历史。
 - 敏感研究笔记（ACE/反作弊对抗）只放 `docs/research/`，不外发；驱动密钥、QX_KEY 等不入库不入对话
-- 设备端改动必须在真机过 itest（scripts/deploy.bat 部署后跑 tests/integration/run_itest.ps1）
+- 设备端改动必须在真机过 itest（scripts/deploy.ps1 部署后跑 tests/integration/run_itest.ps1）
 - 特征字符串纪律：agentd 二进制 strings 不得出现 GG-Ghost / gg-touch / GG_KO 等特征（历史提交 88d83cc、21b246d 有验证方法）
 - `.bat` 一律 ASCII-only 注释：cmd 按 ANSI（GBK）解析批处理，UTF-8 中文会吞掉 `^` 续行并破坏脚本
 
@@ -116,7 +116,9 @@ adb 在 `D:\Kiln\platform-tools\adb.exe`（已入 PATH，`where adb` 可验）�
 apk/ 悬浮窗 APK 与 ggtool/ UI Demo 线已于 2026-08-27 下线（commit bcdcf1f，可从 git 历史恢复）。
 旧版工作区指令（apk/ggtool 时代）归档在 `docs/archive/AGENTD_HISTORY.md`。
 
-本文件最后校准：2026-11-12（真机 itest 补验全绿，10-23~11-10 十批设备端改动闭环；
+本文件最后校准：2026-11-27（部署入口统一：删除旧 `scripts\deploy.bat`，真机纪律与约定里的
+调用入口改为 `scripts\deploy.ps1`）。
+上一条校准：2026-11-12（真机 itest 补验全绿，10-23~11-10 十批设备端改动闭环；
 新增 54/55（agentd 册：AoB pattern 上限漂移、itest 靶点构造陷阱）、56（driver 册：
 rwproc 写不 fault-in 未驻留页且返回 0）、57（server 册：test_wire_io d3 的确定性条件））。
 上一条校准：2026-11-10（server 册新增第 53 条：工具参数静态护栏 + 假 agentd payload 端到端用例，结构护栏 6→7 道）。

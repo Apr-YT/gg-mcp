@@ -133,7 +133,7 @@ hook / dev / qx 三型后端已于 2026-10-21 删除，理由见 `DRIVER_MATRIX.
 
 产出：`gg-agentd` 2.4MB（ELF64 AArch64 PIE，仅 NEEDED `libc.so`/`libdl.so`）。
 
-⚠️ 判设备端行为前先 `deploy.bat`：`run_itest.ps1` 用的是**自带 itest 二进制**（链 `driver.c`），
+⚠️ 判设备端行为前先 `deploy.ps1`：`run_itest.ps1` 用的是**自带 itest 二进制**（链 `driver.c`），
 它绿了不代表设备上跑的 agentd 是新版。本轮之前就因此误判过一次。
 
 ## 7. 测试覆盖
