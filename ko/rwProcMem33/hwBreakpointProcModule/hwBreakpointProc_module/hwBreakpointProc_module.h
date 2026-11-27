@@ -65,6 +65,7 @@ enum {
 	CMD_INST_PROCESS_HWBP_ALL,		// 13: 进程内全部线程批量注册（agentd 用）
 	CMD_UNHIDE_KERNEL_MODULE,		// 14: 【AFEI·逃生舱】恢复模块可见性
 	CMD_ANON_GET_FD,				// 15: 在当前进程装一个匿名通道 fd（返回 fd 号）
+	CMD_CLEAR_HIT_BUF,				// 16: 清命中缓冲（param1=0 清本 fd 全部，=bp 只清一条）
 };
 
 struct hwBreakpointProcDev {
@@ -120,6 +121,15 @@ struct HWBP_HANDLE_INFO {
 	/* 暂停标志：SUSPEND 置 1 后回调只跳过记录，不碰硬件属性
 	 * （原来靠 modify_user_hw_breakpoint，要进 perf_event 的 mutex）。 */
 	int suspended;
+	/* 归属 fd：句柄由哪个 open 装进来的。release 只回收自己的槽位，
+	 * 否则客户端 A 退出会把 B 的断点一起带走。
+	 * 存裸 file* 是安全的：每一条记录都在其 release 里被清掉，指针不会
+	 * 活得比文件对象久，后续 open 复用同一地址只会绑定新记录。
+	 * 匿名通道没有 file 上下文，owner_file == NULL（只由显式 UNINST 回收）。 */
+	struct file *owner_file;
+	/* 本断点专属的跳转 PC。0 表示不劫持（回落到全局默认 g_hook_pc_default）。
+	 * 原来是全局单值，多断点必然互相踩。 */
+	uint64_t hook_pc;
 };
 
 #endif /* _HWBP_PROC_H_ */

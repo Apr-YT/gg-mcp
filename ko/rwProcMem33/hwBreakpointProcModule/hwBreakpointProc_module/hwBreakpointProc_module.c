@@ -4,6 +4,9 @@
 #include "anon_channel.h"
 #include "anti_ptrace_detection.h"
 #include <linux/sched/signal.h>   /* next_thread / PIDTYPE_* */
+#include <linux/random.h>         /* get_random_u32 / get_random_long */
+#include <linux/timekeeping.h>    /* ktime_get_mono_fast_ns：调试异常上下文里安全 */
+#include <linux/math64.h>         /* div_u64 */
 
 
 #pragma pack(push,1)
@@ -17,7 +20,108 @@ struct ioctl_request {
 #pragma pack(pop)
 //////////////////////////////////////////////////////////////////
 
-static atomic64_t g_hook_pc;
+/* 全局默认跳转 PC：只给「老调用方式」兜底（SET_HOOK_PC 只传 param1，
+ * param2=0）。一旦按 bp 指定，走 handle->hook_pc，互不干扰。0 = 不劫持。 */
+static atomic64_t g_hook_pc_default;
+
+/* ── 进程句柄表：用户态只拿 cookie，不再拿 struct pid* ───────────────────────
+ * 病灶：OPEN_PROCESS 原先把 struct pid* 原样返回给用户态，CLOSE_PROCESS /
+ * INST_* 再把 hdr->param1 强转成 struct pid* 直接 put_pid / pid_nr。param1
+ * 完全由用户态给出，等于「任意内核地址 put_pid」——引用计数被减一次就可能
+ * 让别的对象提前释放，是可利用的内核内存破坏原语，不只是健壮性问题。
+ * 修法：cookie = magic | tag | (slot+1)，所有入口先查表换回真指针；查不到
+ * 一律 -EINVAL。表项持有 find_get_pid 的那一份引用，CLOSE 时 put 掉。
+ * tag 用随机数而非纯槽位号：防止客户端猜槽位关掉别人的句柄。
+ * ───────────────────────────────────────────────────────────────────────────*/
+#define PID_HANDLE_MAX   16
+#define PID_HANDLE_MAGIC 0x5049ULL      /* bit63..48 = "PI" */
+static DEFINE_RAW_SPINLOCK(g_pid_handle_lock);
+static struct pid *g_pid_handles[PID_HANDLE_MAX];
+static u32 g_pid_handle_tag[PID_HANDLE_MAX];
+
+static u64 pid_handle_alloc(struct pid *p)
+{
+	unsigned long flags;
+	int i;
+	u64 cookie = 0;
+	u32 tag;
+
+	if (!p)
+		return 0;
+	tag = get_random_u32();   /* 锁外取熵，raw_spinlock 内不做可能阻塞的事 */
+
+	raw_spin_lock_irqsave(&g_pid_handle_lock, flags);
+	for (i = 0; i < PID_HANDLE_MAX; i++) {
+		if (!g_pid_handles[i]) {
+			g_pid_handles[i] = p;          /* 这份引用由表项持有 */
+			g_pid_handle_tag[i] = tag;
+			cookie = (PID_HANDLE_MAGIC << 48) | ((u64)tag << 16) | (u64)(i + 1);
+			break;
+		}
+	}
+	raw_spin_unlock_irqrestore(&g_pid_handle_lock, flags);
+	return cookie;
+}
+
+/* 查表并额外取一个引用，调用方用完必须 pid_handle_put_extra()。
+ * 不能只返回裸指针：CLOSE 可能在另一个 CPU 上同时把表项那份 put 掉。 */
+static struct pid *pid_handle_lookup(u64 cookie)
+{
+	unsigned long flags;
+	struct pid *p = NULL;
+	u32 tag;
+	int slot;
+
+	if ((cookie >> 48) != PID_HANDLE_MAGIC)
+		return NULL;
+	slot = (int)(cookie & 0xFFFF) - 1;
+	tag = (u32)((cookie >> 16) & 0xFFFFFFFF);
+	if (slot < 0 || slot >= PID_HANDLE_MAX)
+		return NULL;
+
+	raw_spin_lock_irqsave(&g_pid_handle_lock, flags);
+	if (g_pid_handles[slot] && g_pid_handle_tag[slot] == tag) {
+		p = g_pid_handles[slot];
+		get_pid(p);
+	}
+	raw_spin_unlock_irqrestore(&g_pid_handle_lock, flags);
+	return p;
+}
+
+static void pid_handle_put_extra(struct pid *p)
+{
+	if (p)
+		put_pid(p);
+}
+
+/* CLOSE：释放表项那份引用并清槽。重复 CLOSE / 伪造 cookie 一律 -EINVAL。 */
+static int pid_handle_free(u64 cookie)
+{
+	unsigned long flags;
+	struct pid *p = NULL;
+	u32 tag;
+	int slot;
+
+	if ((cookie >> 48) != PID_HANDLE_MAGIC)
+		return -EINVAL;
+	slot = (int)(cookie & 0xFFFF) - 1;
+	tag = (u32)((cookie >> 16) & 0xFFFFFFFF);
+	if (slot < 0 || slot >= PID_HANDLE_MAX)
+		return -EINVAL;
+
+	raw_spin_lock_irqsave(&g_pid_handle_lock, flags);
+	if (g_pid_handles[slot] && g_pid_handle_tag[slot] == tag) {
+		p = g_pid_handles[slot];
+		g_pid_handles[slot] = NULL;
+		g_pid_handle_tag[slot] = 0;
+	}
+	raw_spin_unlock_irqrestore(&g_pid_handle_lock, flags);
+
+	if (!p)
+		return -EINVAL;
+	put_pid(p);                  /* 锁外 put：put_pid 可能触发 release 路径 */
+	return 0;
+}
 
 
 /* 句柄表改固定数组 + raw_spinlock：
@@ -28,6 +132,9 @@ static atomic64_t g_hook_pc;
  * 命中缓冲在 INST（进程上下文）一次性 vmalloc，回调只做 memcpy。 */
 #define HWBP_MAX_HANDLES 16
 #define HWBP_HIT_CAP     1024   /* 每个断点最多缓存多少条命中（= 上游 MIN_LEN） */
+/* 单条命令数据区上限。buf_size 由用户态给，若不设上限，GET_HWBP_HIT_DETAIL
+ * 会直接拿它去 vmalloc —— 一条命令就能吃掉几个 GB。 */
+#define HWBP_MAX_IO      (1024u * 1024u)
 
 static DEFINE_RAW_SPINLOCK(g_hwbp_lock);
 static struct HWBP_HANDLE_INFO g_hwbp_handles[HWBP_MAX_HANDLES];
@@ -40,7 +147,13 @@ static void record_hit_details(struct HWBP_HANDLE_INFO *info, struct pt_regs *re
     }
 	hit_item.task_id = info->task_id;
     hit_item.hit_addr = regs->pc;
-	hit_item.hit_time = ktime_get_real_seconds();
+	/* 时间基准：单调时钟（自开机起的秒数），不再是墙上时钟。
+	 * 原因：本函数在 hit_arr 写入路径上运行于 raw_spinlock + ARM64 调试异常
+	 * 上下文，kinte_get_real_seconds() 走 tk_core 的 seqcount，在 NMI/调试异常
+	 * 里既可能重试死循环也不保证安全；ktime_get_mono_fast_ns 才是 NMI-safe 的。
+	 * 代价：hit_time 绝对值不再等于 epoch，跨重启不可比。客户端
+	 * agentd 目前不读这个字段（driver.c 里无 hit_time 引用），改成单调不影响对端。 */
+	hit_item.hit_time = div_u64(ktime_get_mono_fast_ns(), NSEC_PER_SEC);
     memcpy(&hit_item.regs_info.regs, regs->regs, sizeof(hit_item.regs_info.regs));
     hit_item.regs_info.sp = regs->sp;
     hit_item.regs_info.pc = regs->pc;
@@ -140,13 +253,8 @@ static void hwbp_handler(struct perf_event *bp,
 	int i;
 	unsigned long flags;
 	uint64_t hook_pc;
+	hook_pc = 0;
 	printk_debug(KERN_INFO "hw_breakpoint HIT!!!!! bp:%px, pc:%px, id:%d\n", bp, regs->pc, bp->id);
-
-	hook_pc = atomic64_read(&g_hook_pc);
-	if(hook_pc) {
-		regs->pc = hook_pc;
-		return;
-	}
 
 	raw_spin_lock_irqsave(&g_hwbp_lock, flags);
 	for (i = 0; i < g_hwbp_nhandle; i++) {
@@ -155,6 +263,17 @@ static void hwbp_handler(struct perf_event *bp,
 			continue;
 		if (hwbp_handle_info->suspended)   /* 已暂停：只跳过记录 */
 			break;
+		/* 劫持按 handle 判定。原来的实现先读全局 g_hook_pc 就 return，
+		 * 两个后果：所有断点都跳同一个地址；且这条命中根本不进记录。
+		 * 现在 per-bp 优先，没有则回落全局默认（见 g_hook_pc_default）。 */
+		hook_pc = hwbp_handle_info->hook_pc;
+		if (!hook_pc)
+			hook_pc = (uint64_t)atomic64_read(&g_hook_pc_default);
+		if (hook_pc) {
+			hwbp_hit_user_info_callback(bp, data, regs, hwbp_handle_info);
+			regs->pc = hook_pc;        /* 改 PC 即跳走，断点不会再重触发 */
+			break;
+		}
 		if (hwbp_handle_info->original_attr.bp_type == HW_BREAKPOINT_X) {
 			/* 执行断点：命中时 PC 仍停在断点指令上，原指令还没执行。
 			 * perf 认为 event 仍然有效，会把断点写回硬件，于是同一条指令
@@ -198,28 +317,30 @@ static ssize_t OnCmdOpenProcess(struct ioctl_request *hdr, char __user* buf) {
 	struct pid * proc_pid_struct = NULL;
 	printk_debug(KERN_INFO "CMD_OPEN_PROCESS\n");
 
-	printk_debug(KERN_INFO "pid:%llu,size:%ld\n", pid, sizeof(pid));
-
-	proc_pid_struct = get_proc_pid_struct(pid);
-	printk_debug(KERN_INFO "proc_pid_struct *:0x%p\n", (void*)proc_pid_struct);
+	proc_pid_struct = get_proc_pid_struct(pid);      /* find_get_pid，持一份引用 */
 	if (!proc_pid_struct) {
 		return -EINVAL;
 	}
-	handle = (uint64_t)proc_pid_struct;
 
-	printk_debug(KERN_INFO "handle:%llu,size:%ld\n", handle, sizeof(handle));
+	handle = pid_handle_alloc(proc_pid_struct);
+	if (!handle) {
+		/* 表满：这份引用没人接管，当场还回去，否则每失败一次漏一个 pid 引用 */
+		put_pid(proc_pid_struct);
+		return -ENOSPC;
+	}
+
 	if (!!x_copy_to_user((void*)buf, (void*)&handle, sizeof(handle))) {
+		/* 用户态没拿到 cookie ⇒ 这张表项永远无人能关，立即回收 */
+		pid_handle_free(handle);
 		return -EINVAL;
 	}
 	return 0;
 }
 
 static ssize_t OnCmdCloseProcess(struct ioctl_request *hdr, char __user* buf) {
-	struct pid * proc_pid_struct = (struct pid *)hdr->param1;
 	printk_debug(KERN_INFO "CMD_CLOSE_PROCESS\n");
-	printk_debug(KERN_INFO "proc_pid_struct*:0x%p,size:%ld\n", (void*)proc_pid_struct, sizeof(proc_pid_struct));
-	release_proc_pid_struct(proc_pid_struct);
-	return 0;
+	/* param1 是 cookie 不是指针：查表失败就拒绝，不再有 put_pid(任意地址) */
+	return pid_handle_free(hdr->param1);
 }
 
 static ssize_t OnCmdGetCpuNumBrps(struct ioctl_request *hdr, char __user* buf) {
@@ -232,8 +353,8 @@ static ssize_t OnCmdGetCpuNumWrps(struct ioctl_request *hdr, char __user* buf) {
 	return getCpuNumWrps();
 }
 
-static ssize_t OnCmdInstProcessHwbp(struct ioctl_request *hdr, char __user* buf) {
-	struct pid * proc_pid_struct = (struct pid *)hdr->param1;
+static ssize_t OnCmdInstProcessHwbp(struct ioctl_request *hdr, char __user* buf, struct file *owner) {
+	struct pid * proc_pid_struct;
 	uint64_t proc_virt_addr = hdr->param2;
 	char hwbp_len  =  hdr->param3 & 0xFF;
 	char hwbp_type = (hdr->param3 >> 8) & 0xFF;
@@ -242,26 +363,33 @@ static ssize_t OnCmdInstProcessHwbp(struct ioctl_request *hdr, char __user* buf)
 	struct task_struct *task;
 	struct HWBP_HANDLE_INFO hwbp_handle_info = { 0 };
 	unsigned long flags;
+	ssize_t ret = 0;
 	printk_debug(KERN_INFO "CMD_INST_PROCESS_HWBP\n");
-	printk_debug(KERN_INFO "proc_pid_struct *:%px\n", proc_pid_struct);
-	printk_debug(KERN_INFO "proc_virt_addr :%px\n", proc_virt_addr);
-	printk_debug(KERN_INFO "hwbp_len:%zu\n", hwbp_len);
-	printk_debug(KERN_INFO "hwbp_type:%d\n", hwbp_type);
+
+	/* param1 是 cookie：先查表换真指针，伪造/过期句柄直接 -EINVAL */
+	proc_pid_struct = pid_handle_lookup(hdr->param1);
+	if (!proc_pid_struct) {
+		return -EINVAL;
+	}
 
 	pid_val = pid_nr(proc_pid_struct);
-	printk_debug(KERN_INFO "pid_val:%d\n", pid_val);
 
-	if (!pid_val) {
-		printk_debug(KERN_INFO "pid_nr failed.\n");
-		return -EINVAL;
-	}
-
+	/* pid_task 必须在 RCU 读锁内取，取到立刻 get_task_struct 保活：
+	 * 否则目标线程在注册完成前退出 → task_struct 被回收（UAF）。 */
+	rcu_read_lock();
 	task = pid_task(proc_pid_struct, PIDTYPE_PID);
-	if (!task) {
-		printk_debug(KERN_INFO "get_pid_task failed.\n");
+	if (task)
+		get_task_struct(task);
+	rcu_read_unlock();
+	/* task 已单独持引用，pid 的临时引用到此可以还 */
+	pid_handle_put_extra(proc_pid_struct);
+
+	if (!pid_val || !task) {
+		if (task)
+			put_task_struct(task);
 		return -EINVAL;
 	}
-	
+
 	hwbp_handle_info.task_id = pid_val;
 	hwbp_handle_info.is_32bit_task = is_compat_thread(task_thread_info(task));
 	ptrace_breakpoint_init(&hwbp_handle_info.original_attr);
@@ -271,34 +399,50 @@ static ssize_t OnCmdInstProcessHwbp(struct ioctl_request *hdr, char __user* buf)
 	hwbp_handle_info.original_attr.disabled = 0;
 
 	hwbp_handle_info.sample_hbp = x_register_user_hw_breakpoint(&hwbp_handle_info.original_attr, hwbp_handler, NULL, task);
-	printk_debug(KERN_INFO "register_user_hw_breakpoint return: %px\n", hwbp_handle_info.sample_hbp);
 	if (IS_ERR((void __force *)hwbp_handle_info.sample_hbp)) {
-		int ret = PTR_ERR((void __force *)hwbp_handle_info.sample_hbp);
-		printk_debug(KERN_INFO "register_user_hw_breakpoint failed: %d\n", ret);
-		return ret;
+		ret = PTR_ERR((void __force *)hwbp_handle_info.sample_hbp);
+		goto out_task;
 	}
 	/* 命中缓冲在进程上下文预分配（可睡眠），回调里只用不申请 */
 	hwbp_handle_info.hit_arr = vmalloc(HWBP_HIT_CAP * sizeof(struct HWBP_HIT_ITEM));
 	if (!hwbp_handle_info.hit_arr) {
 		x_unregister_hw_breakpoint(hwbp_handle_info.sample_hbp);
-		return -ENOMEM;
+		ret = -ENOMEM;
+		goto out_task;
 	}
 	hwbp_handle_info.hit_count = 0;
+
+	/* 先把句柄交给用户态，再入表：拷贝失败时用户态拿不到 id、永远无法
+	 * UNINST，必须当场回收 —— 旧实现在这里只 return -EINVAL，perf_event
+	 * 和 1/16 槽位一起泄漏到 release 才清。 */
+	if (x_copy_to_user((void*)buf, &hwbp_handle_info.sample_hbp, sizeof(uint64_t))) {
+		x_unregister_hw_breakpoint(hwbp_handle_info.sample_hbp);
+		vfree(hwbp_handle_info.hit_arr);
+		ret = -EINVAL;
+		goto out_task;
+	}
 
 	raw_spin_lock_irqsave(&g_hwbp_lock, flags);
 	if (g_hwbp_nhandle >= HWBP_MAX_HANDLES) {
 		raw_spin_unlock_irqrestore(&g_hwbp_lock, flags);
 		vfree(hwbp_handle_info.hit_arr);
 		x_unregister_hw_breakpoint(hwbp_handle_info.sample_hbp);
-		return -ENOSPC;
+		ret = -ENOSPC;
+		goto out_task;
 	}
+	hwbp_handle_info.owner_file = owner;   /* release 按 owner 回收 */
 	g_hwbp_handles[g_hwbp_nhandle++] = hwbp_handle_info;
 	raw_spin_unlock_irqrestore(&g_hwbp_lock, flags);
 
-	if (x_copy_to_user((void*)buf, &hwbp_handle_info.sample_hbp, sizeof(uint64_t))) {
-		return -EINVAL;
-	}
-	return 0;
+out_task:
+	/* 注册成功后 perf_event 自己持有 task 引用（kernel/events/core.c 的
+	 * perf_event_alloc：`event->hw.target = get_task_struct(task)`），
+	 * 所以这里的 put 只回收「注册期间保活」那一份。
+	 * ★未实机核验：本次改动无内核树可编，这条依赖需在目标内核上确认
+	 *   该行仍存在（6.12 GKI）；若上游改成调用方负责持有，则这里会提前
+	 *   drop 掉最后一个引用 → 断点目标悬空。 */
+	put_task_struct(task);
+	return ret;
 }
 
 /* 对进程全部线程批量安装硬件断点（CMD_INST_PROCESS_HWBP_ALL = 13）。
@@ -307,13 +451,14 @@ static ssize_t OnCmdInstProcessHwbp(struct ioctl_request *hdr, char __user* buf)
  *   register_user_hw_breakpoint / vmalloc 都会睡眠，放进 RCU 临界区必然
  *   scheduling while atomic → PANIC_ON_OOPS，整机重启。
  *
- * 入参：param1 = 内核 pid 句柄、param2 = addr、param3 = (len | type << 8)
+ * 入参：param1 = 进程 cookie（OPEN_PROCESS 返回的不透明 8 字节）、
+ *       param2 = addr、param3 = (len | type << 8)
  * 出参：buf[0..4) = 注册数 N，buf[4..4+8N) = perf_event* 数组。成功返回 0。
  *
  * 槽位管理沿用本文件的 g_hwbp_nhandle 模型（与单线程 INST 同一契约），
  * 单个线程失败只跳过、不影响其余线程。 */
-static ssize_t OnCmdInstAllProcessHwbp(struct ioctl_request *hdr, char __user* buf) {
-	struct pid * proc_pid_struct = (struct pid *)hdr->param1;
+static ssize_t OnCmdInstAllProcessHwbp(struct ioctl_request *hdr, char __user* buf, struct file *owner) {
+	struct pid * proc_pid_struct;
 	uint64_t proc_virt_addr = hdr->param2;
 	char hwbp_len  = hdr->param3 & 0xFF;
 	char hwbp_type = (hdr->param3 >> 8) & 0xFF;
@@ -323,31 +468,40 @@ static ssize_t OnCmdInstAllProcessHwbp(struct ioctl_request *hdr, char __user* b
 	uint64_t *bp_ids = NULL;
 	unsigned long flags;
 	int n = 0, ntasks = 0, i;
+	ssize_t ret = 0;
 
+	/* param1 是 cookie：伪造/过期句柄直接 -EINVAL，不再解引用用户给的地址 */
+	proc_pid_struct = pid_handle_lookup(hdr->param1);
 	if (!proc_pid_struct)
 		return -EINVAL;
 	pid_val = pid_nr(proc_pid_struct);
-	if (!pid_val)
-		return -EINVAL;
 	/* OPEN_PROCESS 的 pid 是 find_get_pid() 按 PIDTYPE_PID 关联的，
-	 * 用 PIDTYPE_TGID 在这条链上查不到；先取 task 再走 group_leader。*/
+	 * 用 PIDTYPE_TGID 在这条链上查不到；先取 task 再走 group_leader。
+	 * group_leader 的解引用同样必须在 RCU 内，取到后 get_task_struct 保活。*/
+	rcu_read_lock();
 	task = pid_task(proc_pid_struct, PIDTYPE_PID);
-	if (!task) {
-		printk_debug(KERN_INFO "CMD_INST_ALL pid %d task not found\n", pid_val);
-		return -EINVAL;
+	if (task && task->group_leader) {
+		leader = task->group_leader;
+		get_task_struct(leader);
+	} else {
+		leader = NULL;
 	}
-	leader = task->group_leader;
-	if (!leader) {
+	rcu_read_unlock();
+	pid_handle_put_extra(proc_pid_struct);   /* leader 已单独持引用 */
+	if (!pid_val || !leader) {
 		printk_debug(KERN_INFO "CMD_INST_ALL pid %d leader not found\n", pid_val);
 		return -EINVAL;
 	}
 
 	tasks = (struct task_struct **)vmalloc(sizeof(*tasks) * HWBP_MAX_HANDLES);
-	if (!tasks)
+	if (!tasks) {
+		put_task_struct(leader);
 		return -ENOMEM;
+	}
 	bp_ids = (uint64_t *)vmalloc(sizeof(uint64_t) * HWBP_MAX_HANDLES);
 	if (!bp_ids) {
 		vfree(tasks);
+		put_task_struct(leader);
 		return -ENOMEM;
 	}
 
@@ -401,6 +555,7 @@ static ssize_t OnCmdInstAllProcessHwbp(struct ioctl_request *hdr, char __user* b
 		}
 		info.hit_count = 0;
 
+		info.owner_file = owner;        /* 同单线程 INST：按 fd 归属 */
 		raw_spin_lock_irqsave(&g_hwbp_lock, flags);
 		if (g_hwbp_nhandle >= HWBP_MAX_HANDLES) {
 			raw_spin_unlock_irqrestore(&g_hwbp_lock, flags);
@@ -414,24 +569,30 @@ static ssize_t OnCmdInstAllProcessHwbp(struct ioctl_request *hdr, char __user* b
 		bp_ids[n++] = (uint64_t)bp;
 	}
 
+	/* 这里回收的是「收集阶段保活」的引用；注册成功的 perf_event 各自持有
+	 * 自己的 task 引用（同单线程 INST 的说明）。★同样未实机核验。 */
 	for (i = 0; i < ntasks; i++)
 		put_task_struct(tasks[i]);
 	vfree(tasks);
+	put_task_struct(leader);          /* leader 的保活引用在收尾处还 */
 
 	if (x_copy_to_user((void*)buf, &n, sizeof(n))) {
 		vfree(bp_ids);
-		return -EINVAL;
+		ret = -EINVAL;
+		goto out;
 	}
 	if (n > 0 && x_copy_to_user((void*)(buf + sizeof(int)), bp_ids,
 	                            n * sizeof(uint64_t))) {
 		vfree(bp_ids);
-		return -EINVAL;
+		ret = -EINVAL;
+		goto out;
 	}
 	vfree(bp_ids);
 
 	printk_debug(KERN_INFO "CMD_INST_ALL pid %d addr %px len %d type %d -> %d/%d threads\n",
 		pid_val, (void*)proc_virt_addr, hwbp_len, hwbp_type, n, ntasks);
-	return 0;
+out:
+	return ret;
 }
 
 static ssize_t OnCmdUninstProcessHwbp(struct ioctl_request *hdr, char __user* buf) {
@@ -586,12 +747,68 @@ static ssize_t OnCmdGetHwbpHitDetail(struct ioctl_request *hdr, char __user* buf
 	return (ssize_t)(taken * sizeof(struct HWBP_HIT_ITEM));
 }
 
-static ssize_t OnCmdSetHookPc(struct ioctl_request *hdr, char __user* buf) {
+/* SET_HOOK_PC：param1 = 跳转 PC，param2 = 目标断点（perf_event 句柄）。
+ *
+ * param2 == 0 时维持旧语义：写全局默认，所有未单独指定 hook_pc 的断点用它
+ * （老客户端只传 param1，行为与改动前一致）。
+ * param2 != 0 时只改那一个断点。没有 bp 标识就无法划分作用域 —— 这是原来
+ * 「一个断点设 PC、全部断点跟着跳」的根因。
+ * 带 owner 的调用（/proc 通道）只允许改自己装的断点；匿名通道 owner 为 NULL，
+ * 视作已有特权通道，不做归属校验。 */
+static ssize_t OnCmdSetHookPc(struct ioctl_request *hdr, char __user* buf, struct file *owner) {
 	uint64_t pc = hdr->param1;
-	printk_debug(KERN_INFO "CMD_SET_HOOK_PC\n");
-	printk_debug(KERN_INFO "pc:%px\n", pc);
-	atomic64_set(&g_hook_pc, pc);
-	return 0;
+	struct perf_event *target = (struct perf_event *)hdr->param2;
+	int i, found = 0;
+	unsigned long flags;
+
+	printk_debug(KERN_INFO "CMD_SET_HOOK_PC pc:%px bp:%px\n", pc, target);
+
+	if (!target) {
+		atomic64_set(&g_hook_pc_default, (s64)pc);
+		return 0;
+	}
+
+	raw_spin_lock_irqsave(&g_hwbp_lock, flags);
+	for (i = 0; i < g_hwbp_nhandle; i++) {
+		struct HWBP_HANDLE_INFO * info = &g_hwbp_handles[i];
+		if (info->sample_hbp != target)
+			continue;
+		if (owner && info->owner_file != owner)
+			break;          /* 别人的断点：不报错，只拒绝越权 */
+		info->hook_pc = pc;
+		found = 1;
+		break;
+	}
+	raw_spin_unlock_irqrestore(&g_hwbp_lock, flags);
+	return found ? 0 : -EINVAL;
+}
+
+/* 命中缓冲满了 HWBP_HIT_CAP 条之后，回调里 `hit_count < HWBP_HIT_CAP` 不再成立，
+ * 从此不再记录任何命中 —— 而原来没有任何命令能清零，等于跟踪一会儿就永久哑掉。
+ *
+ * param1 = 0            → 清本 fd 装的全部断点
+ * param1 = perf_event   → 只清那一条
+ * 带 owner 时只清自己的（匿名通道 owner 为 NULL，不做归属校验）。
+ * hit_total_count 不清：那是累计语义，清掉会让计数看起来「倒退」。 */
+static ssize_t OnCmdClearHitBuf(struct ioctl_request *hdr, char __user *buf, struct file *owner) {
+	struct perf_event *target = (struct perf_event *)hdr->param1;
+	int i, n = 0;
+	unsigned long flags;
+
+	raw_spin_lock_irqsave(&g_hwbp_lock, flags);
+	for (i = 0; i < g_hwbp_nhandle; i++) {
+		struct HWBP_HANDLE_INFO *info = &g_hwbp_handles[i];
+		if (target && info->sample_hbp != target)
+			continue;
+		if (owner && info->owner_file != owner)
+			continue;
+		info->hit_count = 0;
+		n++;
+	}
+	raw_spin_unlock_irqrestore(&g_hwbp_lock, flags);
+
+	printk_debug(KERN_INFO "CMD_CLEAR_HIT_BUF cleared %d handle(s)\n", n);
+	return n ? 0 : -EINVAL;
 }
 
 static ssize_t OnCmdHideKernelModule(struct ioctl_request *hdr, char __user* buf) {
@@ -657,8 +874,10 @@ static ssize_t OnCmdUnhideKernelModule(struct ioctl_request *hdr, char __user* b
 	return (ssize_t)unhide_module();
 }
 
-/* 前置声明：匿名通道桥接要调它，本体在文件更下方 */
-static inline ssize_t DispatchCommand(struct ioctl_request *hdr, char __user* buf);
+/* 前置声明：匿名通道桥接要调它，本体在文件更下方。
+ * owner 是「这次调用的发起 fd」，用来给装上的断点打归属标记；
+ * 匿名通道没有 file 上下文，传 NULL。 */
+static inline ssize_t DispatchCommand(struct ioctl_request *hdr, char __user* buf, struct file *owner);
 
 #ifdef CONFIG_USE_ANON_CHANNEL
 /* 在当前进程上下文里装一个匿名通道 fd（与 rwProcMem_module.c 的同名逻辑一致）。
@@ -682,11 +901,11 @@ static ssize_t OnCmdAnonGetFd(struct ioctl_request *hdr, char __user* buf) {
 /* 匿名通道 -> 统一分发。布局与 /proc 通道的 read() 完全一致。 */
 static long AnonDispatchThunk(struct anon_ioctl_request *req, char __user *buf) {
 	BUILD_BUG_ON(sizeof(struct anon_ioctl_request) != sizeof(struct ioctl_request));
-	return (long)DispatchCommand((struct ioctl_request *)req, buf);
+	return (long)DispatchCommand((struct ioctl_request *)req, buf, NULL);
 }
 #endif
 
-static inline ssize_t DispatchCommand(struct ioctl_request *hdr, char __user* buf) {
+static inline ssize_t DispatchCommand(struct ioctl_request *hdr, char __user* buf, struct file *owner) {
 	switch (hdr->cmd) {
 	case CMD_OPEN_PROCESS:
 		return OnCmdOpenProcess(hdr, buf);
@@ -697,9 +916,9 @@ static inline ssize_t DispatchCommand(struct ioctl_request *hdr, char __user* bu
 	case CMD_GET_NUM_WRPS:
 		return OnCmdGetCpuNumWrps(hdr, buf);
 	case CMD_INST_PROCESS_HWBP:
-		return OnCmdInstProcessHwbp(hdr, buf);
+		return OnCmdInstProcessHwbp(hdr, buf, owner);
 	case CMD_INST_PROCESS_HWBP_ALL:
-		return OnCmdInstAllProcessHwbp(hdr, buf);
+		return OnCmdInstAllProcessHwbp(hdr, buf, owner);
 	case CMD_UNINST_PROCESS_HWBP:
 		return OnCmdUninstProcessHwbp(hdr, buf);
 	case CMD_SUSPEND_PROCESS_HWBP:
@@ -711,7 +930,7 @@ static inline ssize_t DispatchCommand(struct ioctl_request *hdr, char __user* bu
 	case CMD_GET_HWBP_HIT_DETAIL:
 		return OnCmdGetHwbpHitDetail(hdr, buf);
 	case CMD_SET_HOOK_PC:
-		return OnCmdSetHookPc(hdr, buf);
+		return OnCmdSetHookPc(hdr, buf, owner);
 	case CMD_HIDE_KERNEL_MODULE:
 		return OnCmdHideKernelModule(hdr, buf);
 	case CMD_UNHIDE_KERNEL_MODULE:
@@ -720,6 +939,8 @@ static inline ssize_t DispatchCommand(struct ioctl_request *hdr, char __user* bu
 	case CMD_ANON_GET_FD:
 		return OnCmdAnonGetFd(hdr, buf);
 #endif
+	case CMD_CLEAR_HIT_BUF:
+		return OnCmdClearHitBuf(hdr, buf, owner);
 	default:
 		return -EINVAL;
 	}
@@ -741,11 +962,15 @@ static ssize_t hwBreakpointProc_read(struct file* filp,
         return -EFAULT;
     }
 
-    if (size < header_size + hdr.buf_size) {
+    /* buf_size 由用户态给出，必须先卡上限、再用减法比较：
+     * 「size < header_size + buf_size」在 size_t 上会回绕 —— 传
+     * 0xFFFFFFFFFFFFFFFF 能让判断通过，后面 GET_HWBP_HIT_DETAIL 就拿它当
+     * vmalloc 参数。上限同时挡住「一条命令申请几 GB」这类 DoS。 */
+    if (hdr.buf_size > HWBP_MAX_IO || hdr.buf_size > size - header_size) {
         return -EINVAL;
     }
 
-    return DispatchCommand(&hdr, buf + header_size);
+    return DispatchCommand(&hdr, buf + header_size, filp);
 }
 
 static void clean_hwbp(void) {
@@ -771,9 +996,45 @@ static void clean_hwbp(void) {
 			vfree(arrs[i]);
 	}
 }
+/* 只回收归属本 fd 的槽位（swap-remove 到数组尾）。
+ * 锁内只搬指针，unregister / vfree 一定在锁外 —— 两者都可能睡眠，
+ * 而这里是 raw_spinlock 临界区。 */
+static void clean_hwbp_owner(struct file *owner) {
+	struct perf_event *bps[HWBP_MAX_HANDLES];
+	struct HWBP_HIT_ITEM *arrs[HWBP_MAX_HANDLES];
+	int n = 0, i = 0;
+	unsigned long flags;
+
+	raw_spin_lock_irqsave(&g_hwbp_lock, flags);
+	while (i < g_hwbp_nhandle) {
+		if (g_hwbp_handles[i].owner_file != owner) {
+			i++;
+			continue;
+		}
+		bps[n] = g_hwbp_handles[i].sample_hbp;
+		arrs[n] = g_hwbp_handles[i].hit_arr;
+		n++;
+		g_hwbp_nhandle--;
+		if (i != g_hwbp_nhandle)
+			g_hwbp_handles[i] = g_hwbp_handles[g_hwbp_nhandle];
+		/* 换过来的那条也要判一次，所以 i 不自增 */
+	}
+	raw_spin_unlock_irqrestore(&g_hwbp_lock, flags);
+
+	for (i = 0; i < n; i++) {
+		if (bps[i])
+			x_unregister_hw_breakpoint(bps[i]);
+		if (arrs[i])
+			vfree(arrs[i]);
+	}
+}
+
 static int hwBreakpointProc_release(struct inode *inode, struct file *filp) {
-	/* 句柄表是静态数组，clean_hwbp 已经把 g_hwbp_nhandle 归零，无需重建 */
-	clean_hwbp();
+	/* 原来无条件 clean_hwbp()：一个客户端关 fd，别人装的断点全被摘。
+	 * 现在按 owner_file 只回收自己装的那些；匿名通道（owner NULL）装的
+	 * 断点不会被任何 release 误伤，只能显式 UNINST 或模块卸载时清。 */
+	(void)inode;
+	clean_hwbp_owner(filp);
 	return 0;
 }
 
@@ -803,6 +1064,11 @@ static int hwBreakpointProc_dev_init(void) {
 	 * 崩溃风险；ver_control.h 里已关闭 CONFIG_ANTI_PTRACE_DETECTION_MODE。 */
 
 	g_hwBreakpointProc_devp = x_kmalloc(sizeof(struct hwBreakpointProcDev), GFP_KERNEL);
+	if (!g_hwBreakpointProc_devp) {
+		/* 原来不判空直接 memset：OOM 时在 init 路径上 NULL 解引用 */
+		printk_debug(KERN_INFO "[rwNova] kmalloc devp failed\n");
+		return -ENOMEM;
+	}
 	memset(g_hwBreakpointProc_devp, 0, sizeof(struct hwBreakpointProcDev));
 
 #ifdef CONFIG_USE_PROC_FILE_NODE
@@ -878,8 +1144,20 @@ static void hwBreakpointProc_dev_exit(void) {
 	printk_debug(KERN_EMERG "Goodbye\n");
 }
 
+/* 定义在本文件末尾（为了让「是否删掉、改链内核导出」这件事保持单点可见），
+ * 这里先声明，供 init_module 初始化。 */
+extern unsigned long __stack_chk_guard;
+
 int __init init_module(void) {
-    return hwBreakpointProc_dev_init();
+	/* 本文件末尾自造的 __stack_chk_guard 默认全 0。模块每个函数的序言都拿它
+	 * 当栈金丝雀，而 0 是可预测值：攻击者覆盖保存的金丝雀为 0 即可绕过检查，
+	 * 等于栈保护形同虚设。这里换成随机值。
+	 * 只有 init_module 自身的序言读到 0 —— 它是最先执行的函数，无法更早。
+	 * 之所以保留这个符号、不删掉改用内核导出版本：本机没有目标内核树，
+	 * 无法确认 __stack_chk_guard 是否 EXPORT_SYMBOL；若未导出，删掉会让
+	 * insmod 直接报 Unknown symbol。实机确认 kallsyms 里有它之后再删。 */
+	__stack_chk_guard = get_random_long();
+	return hwBreakpointProc_dev_init();
 }
 
 void __exit cleanup_module(void) {

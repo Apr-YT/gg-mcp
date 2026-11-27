@@ -1,2 +1,8 @@
 obj-m += hwBreakpointProc_module.o
 ccflags-y += -Wno-error
+# 不生成 .debug_* 段。默认构建会把完整 DWARF（源码行表、结构体布局、
+# 分支位置）打进 .ko，任何人 readelf --debug-dump 就能零成本读出全部
+# 命令码与 ioctl 报文布局。复核方法：
+#   readelf -S hwBreakpointProc_module.ko | grep debug_   # 应为空
+# 保留符号表（不要 --strip-all），否则 __this_module 段会一起丢。
+ccflags-y += -g0

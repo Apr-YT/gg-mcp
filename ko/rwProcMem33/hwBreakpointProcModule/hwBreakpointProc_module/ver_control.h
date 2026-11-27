@@ -44,17 +44,19 @@
  * 使 lsmod / /proc/modules / /sys/module 三处从一开始就看不到驱动。
  * 我方原先只在用户态主动发 CMD_HIDE_KERNEL_MODULE 时才隐藏。
  * 本开关（默认开）让 init 末尾自动执行同样的隐藏。调试期可注释掉。 */
-/* ── 匿名 inode 通道：代码已移植完，但**暂不启用**（2026-10-23）────────────
- * 启用后现象：agentd 能拿到 fd（anon channel ready: fd=4），但**走匿名通道的
- * GET_NUM_BRPS(=3) 返回 -1**，而同一节点走 proc read 返回 6。
- * 已排除：getCpuNumBrps() 是纯位运算 ((read_cpuid(ID_AA64DFR0_EL1)>>12)&0xf)+1，
- *         不可能返回 -1 ⇒ 请求在 anon 链路上就没走对 target case。
- *         二分已验证：把本开关关掉重编，hwbp 立刻恢复（bps=16, threads=16）。
- * 未排除：AnonDispatchThunk 的间接调用 / cfi_bypass 的 text patch 相互作用
- *         （内存模块同一套代码是正常的，差异待查）。
- * 关掉的效果：bp 的 /proc fd 仍常驻 agentd 的 fd 表（fd 5），是当前已知暴露面。
- * 重新启用前先看 AGENTS 第 32 条。 */
-#define CONFIG_USE_ANON_CHANNEL
+/* ── 匿名 inode 通道：**关闭**（2026-11-12 重新判定，推翻原「暂不启用但开着」的矛盾状态）──
+ * 实测记录（2026-10-23，25102RKBEC / 6.12.23）：
+ *   启用后 agentd 能拿到 fd（anon channel ready: fd=4），但走匿名通道的
+ *   GET_NUM_BRPS(=3) 返回 -1，同一节点走 proc read 返回 6；
+ *   二分：把本开关关掉重编，hwbp 立刻恢复（bps=16, threads=16）。
+ * 结论：这是**已证实的功能缺陷**，不是「暂不启用」。开着它，agentd 的
+ *   rwproc_try_anon() 会把 bp fd 升级成 anon fd 并丢弃 proc fd，随后能力探测
+ *   拿到 -1 —— 比不开更糟。关掉后 agentd 打一条 "anon channel unavailable"
+ *   并自动回落到 proc read，功能是好的。
+ * 代价（已知并接受）：bp 的 /proc fd 常驻 agentd fd 表，是暴露面。
+ * 未排除的根因：AnonDispatchThunk 的间接调用与 cfi_bypass 的 text patch 相互
+ *   作用（内存模块同一套代码正常，差异未查清）。修好之前不要重新打开。 */
+/* #define CONFIG_USE_ANON_CHANNEL */
 
 #define CONFIG_HIDE_BY_DEFAULT
 
