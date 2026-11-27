@@ -20,7 +20,17 @@ int freeze_init(gg_freeze_t *f, gg_driver_t *drv) {
     f->pid = -1;
     f->mtx = malloc(sizeof(pthread_mutex_t));
     f->thread = malloc(sizeof(pthread_t));
-    if (!f->mtx || !f->thread) return -1;
+    if (!f->mtx || !f->thread) {
+        /* 只成一半时必须回滚另一半：原实现直接 return -1，成功的那块没人释放；
+         * 更要紧的是 f->mtx 可能为 NULL，而 freeze_add/freeze_count 等不做判空
+         * （只有 freeze_start/freeze_stop 判），一旦被调用就是 lock(NULL) 崩溃。
+         * 调用方（main）在这个返回码上直接拒启动，不会走到那些函数。 */
+        free(f->mtx);
+        free(f->thread);
+        f->mtx = NULL;
+        f->thread = NULL;
+        return -1;
+    }
     pthread_mutex_init((pthread_mutex_t *)f->mtx, NULL);
     return 0;
 }

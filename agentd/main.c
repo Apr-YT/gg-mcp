@@ -674,7 +674,14 @@ int main(int argc, char **argv) {
             port, dtype, g_eng.safe_mode);
 
     driver_init_rwproc(&g_eng.drv, rwproc_key, rwproc_bp_key);
-    freeze_init(&g_eng.freeze, &g_eng.drv);
+    /* 冻结表的锁/线程句柄分配失败在这里必须挡住：freeze_add/freeze_count 不做
+     * 判空（只有 start/stop 判），带着 NULL mtx 起来后第一次 attach → freeze_start
+     * 就返回 -1，而 gg_freeze_add 走的是 lock(NULL) → 崩溃。宁可明确拒启动，
+     * 也不要在运行期以空锁形态存在。 */
+    if (freeze_init(&g_eng.freeze, &g_eng.drv) != 0) {
+        fprintf(stderr, "[FATAL] freeze_init: cannot allocate freeze table mutex/thread (oom)\n");
+        return 1;
+    }
     results_init(&g_eng.results, g_eng.result_cap);
 
     /* 对接 rwproc33：模块由 install_ko.sh 预先 insmod，这里只做节点发现 + 打开。
