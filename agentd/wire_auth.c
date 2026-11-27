@@ -113,16 +113,17 @@ int read_key_file(const char *path, char *out, size_t outsz) {
 /* 取临时密钥：优先复用落盘的那份，没有就生成并写盘（0600）。
  * 返回 0 成功；-1 表示连 /dev/urandom 都读不到（此时调用方必须拒绝启动）。 */
 int load_or_create_ephemeral_key(char *out, size_t outsz) {
-    if (read_key_file(GG_EPHEMERAL_KEY_PATH, out, outsz)) return 0;
+    const char *eph = gg_ephemeral_key_path();
+    if (read_key_file(eph, out, outsz)) return 0;
     if (gen_random_hex(out, outsz, GG_WIRE_KEY_BYTES) != 0) return -1;
 
-    int fd = open(GG_EPHEMERAL_KEY_PATH, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    int fd = open(eph, O_WRONLY | O_CREAT | O_TRUNC, 0600);
     if (fd >= 0) {
         size_t n = strlen(out);
         ssize_t w = write(fd, out, n);
         if (w == (ssize_t)n) { (void)write(fd, "\n", 1); }
         close(fd);
-        (void)chmod(GG_EPHEMERAL_KEY_PATH, 0600);
+        (void)chmod(eph, 0600);
     }
     /* 写盘失败不影响本次可用性：调用方会把 key 打到 stderr，操作者可手工取用 */
     return 0;

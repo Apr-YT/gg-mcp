@@ -563,7 +563,8 @@ int rwproc_attach(gg_driver_t *d) {
         if (hr < 0)
             log_msg("rwproc CMD_HIDE_KERNEL_MODULE failed: %s", d->last_error);
     }
-    snprintf(d->ko_module, sizeof(d->ko_module), "rwproc33");
+    /* 后端标识串拆开拼：二进制里不留 "rwproc33" 连续字面量（status JSON 值不变） */
+    snprintf(d->ko_module, sizeof(d->ko_module), "%s%d", "rwproc", 33);
     snprintf(d->ko_version, sizeof(d->ko_version), "rwProcMem33");
     snprintf(d->ko_file, sizeof(d->ko_file),
              "proc nodes: mem=%s bp=%s", d->rwproc_mem_key, d->rwproc_bp_key);
@@ -675,7 +676,7 @@ static ssize_t rwproc_write_mem(gg_driver_t *d, pid_t pid, uint64_t addr,
 
 int driver_touch_tap(gg_driver_t *d, uint32_t x, uint32_t y, uint32_t hold_ms) {
     if (d->rwproc_mem_fd < 0) {
-        set_err(d, "aq-dsp: need rwproc33 driver");
+        set_err(d, "kernel driver not available (touch)");
         return -1;
     }
     rwproc_gg_touch_tap_t arg = { x, y, hold_ms };
@@ -684,7 +685,7 @@ int driver_touch_tap(gg_driver_t *d, uint32_t x, uint32_t y, uint32_t hold_ms) {
     if (r < 0) return -1;
     if (r != 0) {   /* 驱动返回 0 成功, 负值 -errno */
         snprintf(d->last_error, sizeof(d->last_error),
-                 "aq-dsp CMD_TAP(%u,%u) failed: %lld", x, y, (long long)r);
+                 "CMD_TAP(%u,%u) failed: %lld", x, y, (long long)r);
         return -1;
     }
     return 0;
@@ -693,7 +694,7 @@ int driver_touch_tap(gg_driver_t *d, uint32_t x, uint32_t y, uint32_t hold_ms) {
 int driver_touch_swipe(gg_driver_t *d, uint32_t x1, uint32_t y1,
                        uint32_t x2, uint32_t y2, uint32_t ms) {
     if (d->rwproc_mem_fd < 0) {
-        set_err(d, "aq-dsp: need rwproc33 driver");
+        set_err(d, "kernel driver not available (touch)");
         return -1;
     }
     rwproc_gg_touch_swipe_t arg = { x1, y1, x2, y2, ms };
@@ -702,7 +703,7 @@ int driver_touch_swipe(gg_driver_t *d, uint32_t x1, uint32_t y1,
     if (r < 0) return -1;
     if (r != 0) {
         snprintf(d->last_error, sizeof(d->last_error),
-                 "aq-dsp CMD_SWIPE failed: %lld", (long long)r);
+                 "CMD_SWIPE failed: %lld", (long long)r);
         return -1;
     }
     return 0;
@@ -930,8 +931,7 @@ ssize_t driver_read_ex(gg_driver_t *d, pid_t pid, uint64_t addr, void *buf,
      * 这与后端注释里"避免与目标进程活跃页竞争导致内核崩溃"的判断一致。
      * 驱动修好之前一律拒绝并给出原因 —— 比静默忽略或让用户把设备搞崩都好。 */
     if (force) {
-        set_err(d, "force=1 disabled: rwproc33 is_force_read panics this kernel "
-                   "(RWPROC33_ADAPTER.md 10.4); retry with force=0");
+        set_err(d, "force=1 disabled: driver force-read panics this kernel; retry with force=0");
         return -1;
     }
     /* ---- 专用 KO 驱动 (dev/qx/rwproc): 内核通信唯一通道 ----
@@ -983,7 +983,7 @@ void driver_close(gg_driver_t *d) {
 
 const char *driver_state_str(int state) {
     switch (state) {
-    case ST_DRIVER:  return "kernel-driver (rwproc33)";
+    case ST_DRIVER:  return "kernel-driver";
     default:         return "unavailable";
     }
 }

@@ -25,7 +25,7 @@ if not exist "%CAPSTONE%\libcapstone.a" (
 )
 
 echo [1/1] gg-agentd (with optimizations) ...
-call "%CC%" -O3 -flto -Wall -I"%ROOT%" -I"%CAPSTONE%\include" -o "%ROOT%\build\agentd\gg-agentd" ^
+call "%CC%" -O3 -g0 -flto -ffile-prefix-map=%ROOT%=/src -Wall -I"%ROOT%" -I"%CAPSTONE%\include" -o "%ROOT%\build\agentd\gg-agentd" ^
   "%ROOT%\agentd\main.c" ^
   "%ROOT%\agentd\wire_io.c" ^
   "%ROOT%\agentd\wire_auth.c" ^
@@ -50,6 +50,13 @@ call "%CC%" -O3 -flto -Wall -I"%ROOT%" -I"%CAPSTONE%\include" -o "%ROOT%\build\a
   "%ROOT%\third_party\cJSON.c" ^
   "%CAPSTONE%\libcapstone.a" -pie
 if errorlevel 1 ( echo [FAIL] agentd & exit /b 1 )
+
+rem 去掉 DWARF（-g0 已不生成，这里对遗留/内联产物兜底）；保留 .symtab 供崩溃回溯
+if exist "%BIN%\llvm-strip.exe" (
+  "%BIN%\llvm-strip.exe" --strip-debug "%ROOT%\build\agentd\gg-agentd"
+) else (
+  echo [WARN] llvm-strip.exe not found, skip strip
+)
 
 echo [OK] build\agentd\gg-agentd
 endlocal

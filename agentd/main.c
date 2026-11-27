@@ -482,14 +482,47 @@ static void *conn_thread(void *arg) {
 
 /* ---------------- 主入口 ---------------- */
 
+/* ---------------- 部署根目录（运行期推导） ----------------
+ * 二进制里不出现 /data/adb/GG-Ghost 字面量：从 /proc/self/exe 取目录部分。
+ * 部署路径换了（假目录/改名）也不用重编。 */
+char g_deploy_root[192] = ".";
+static char g_eph_key_path[256];
+
+void gg_deploy_path(char *out, size_t outsz, const char *rel, ...) {
+    char tmp[320];
+    va_list ap;
+    va_start(ap, rel);
+    vsnprintf(tmp, sizeof(tmp), rel, ap);
+    va_end(ap);
+    snprintf(out, outsz, "%s/%s", g_deploy_root, tmp);
+}
+
+const char *gg_ephemeral_key_path(void) {
+    snprintf(g_eph_key_path, sizeof(g_eph_key_path), "%s/wire.key.ephemeral", g_deploy_root);
+    return g_eph_key_path;
+}
+
+/* 必须在任何落盘操作之前调用（main 的第一件事）。失败时退回 "."，
+ * 由调用方的 mkdir/open 失败暴露出来，不做静默兜底路径。 */
+static void resolve_deploy_root(void) {
+    char exe[192];
+    ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+    if (n <= 0) return;
+    exe[n] = '\0';
+    char *slash = strrchr(exe, '/');
+    if (!slash || slash == exe) return;
+    *slash = '\0';
+    snprintf(g_deploy_root, sizeof(g_deploy_root), "%s", exe);
+}
+
 static void print_usage(const char *argv0) {
     fprintf(stderr,
         "设备端内核守护（KO 驱动方案）\n"
         "用法: %s [--port 34127]\n"
-        "           [--driver rwproc]             # 驱动后端（当前仅 rwproc33）\n"
+        "           [--driver rwproc]             # 驱动后端\n"
         "           # KO 的加载与版本选择由 scripts/install_ko.sh 负责，agentd 不参与\n"
-        "           [--rwproc-key <key>]          # rwproc33 内存模块 proc 节点 auth key\n"
-        "           [--rwproc-bp-key <key>]       # rwproc33 断点模块 proc 节点 auth key\n"
+        "           [--rwproc-key <key>]          # 内存模块 proc 节点 auth key\n"
+        "           [--rwproc-bp-key <key>]       # 断点模块 proc 节点 auth key\n"
         "           [--wire-key <hex>]            # wire 握手密钥（PC 端须配置同一值）\n"
         "           [--wire-key-file <path>]      # 从文件读握手密钥（推荐：0600 权限，仅 root 可读）\n"
         "           [--hwbp]                      # 启用硬件断点（当前 KO 的模块会崩内核，勿开）\n"
@@ -514,6 +547,9 @@ static void hide_process(int argc, char **argv) {
 }
 
 int main(int argc, char **argv) {
+    /* 一切落盘路径都基于运行期部署根目录（/proc/self/exe 的目录），
+       必须在解析参数和打开任何文件之前完成。 */
+    resolve_deploy_root();
     /* 参数值必须拷贝到独立 buffer：hide_process() 会清空 argv[] 内存，
        dtype 等若直接指向 argv[i]，被 memset 后变空串 → strcmp 全失败 →
        误走默认 hook 型（用户态 process_vm_readv，违反内核通道纪律）。
@@ -549,7 +585,7 @@ int main(int argc, char **argv) {
              * 任何异常。这里显式校验范围，把配置错误变成启动失败。 */
             uint64_t pv = 0;
             if (!parse_u64_strict(argv[++i], &pv) || pv == 0 || pv > 65535) {
-                fprintf(stderr, "gg-agentd: --port must be 1..65535 (got '%s')\n", argv[i]);
+                fprintf(stderr, "bad argument: --port must be 1..65535 (got '%s')\n", argv[i]);
                 return 2;
             }
             port = (int)pv;
@@ -606,14 +642,14 @@ int main(int argc, char **argv) {
         }
         g_wire_key_ephemeral = 1;
         fprintf(stderr,
-                "[gg-agentd][WARN] 未指定 --wire-key/--wire-key-file，"
+                "[WARN] 未指定 --wire-key/--wire-key-file，"
                 "已使用临时密钥（非本次新生成的会复用 %s）：\n"
                 "    %s\n"
                 "  客户端 AUTH 需携带该值。正式部署请显式配置（deploy.ps1 会自动生成）。\n",
-                GG_EPHEMERAL_KEY_PATH, g_wire_key);
+                gg_ephemeral_key_path(), g_wire_key);
         log_msg("wire auth: EPHEMERAL key in use (no --wire-key given)");
     }
-    fprintf(stderr, "[gg-agentd] wire auth: ENABLED (key %zu chars%s)\n",
+    fprintf(stderr, "wire auth: ENABLED (key %zu chars%s)\n",
             strlen(g_wire_key), g_wire_key_ephemeral ? ", ephemeral" : "");
 
     /* 进程伪装：清 cmdline 参数与环境（防 ACE 扫 /proc/PID/cmdline）。

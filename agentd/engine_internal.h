@@ -175,8 +175,18 @@ void clients_set_frag(int fd, int on);
 
 /* ---------------- wire 鉴权（实现在 wire_auth.c） ---------------- */
 
+/* ---------------- 部署根目录（运行期推导，不写死路径） ----------------
+ * agentd 的所有落盘路径（results/freezes/dumps/wire.key.ephemeral）都以运行期
+ * 部署根目录为前缀：由 /proc/self/exe 的目录部分推导。这样二进制里不再出现
+ * /data/adb/GG-Ghost 这种可直接 strings 命中的字面量。
+ * 定义在 main.c，main() 一开始就解析完毕。 */
+extern char g_deploy_root[192];
+/* 拼出 <root>/<rel>，rel 可带 printf 格式。 */
+void gg_deploy_path(char *out, size_t outsz, const char *rel, ...);
+/* <root>/wire.key.ephemeral（原来写死的宏改为函数） */
+const char *gg_ephemeral_key_path(void);
+
 /* 临时密钥落盘位置与长度。main() 启动时打印这个路径，所以要放在头里。 */
-#define GG_EPHEMERAL_KEY_PATH "/data/adb/GG-Ghost/wire.key.ephemeral"
 #define GG_WIRE_KEY_BYTES     16   /* 128 位，hex 后 32 字符 */
 
 /* 共享密钥（hex）。定义在 wire_auth.c，main() 启动时写入。 */

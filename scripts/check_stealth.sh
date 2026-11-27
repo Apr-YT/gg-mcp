@@ -64,13 +64,16 @@ if [ -n "$pid" ]; then
     [ "$n" -eq 0 ] && ok "agentd fd 表无 proc 节点链接" \
                    || bad "agentd fd 表有 $n 个节点链接（扫 fd 表即可发现）"
 
-    n=$(ls -l "/proc/$pid/fd" 2>/dev/null | grep -c 'anon_inode:dmabuf')
-    [ "$n" -ge 2 ] && ok "匿名 fd 数 $n（期望 2：内存 + 断点）" \
-                   || bad "匿名 fd 数 $n，期望 2（某模块没升级或已回退 proc）"
+    n=$(ls -l "/proc/$pid/fd" 2>/dev/null | grep -cE 'anon_inode:\[eventpoll\]|anon_inode:dmabuf')
+    # 6.12 上驱动把 anon inode 命名成 [eventpoll]（AGENTS 43），老名 dmabuf 也认。
+    # 断点模块的 anon 通道按 ver_control.h 说明长期关闭（AnonDispatchThunk×cfi 未查清），
+    # 正常只有内存模块 1 个；bp 的 proc fd 常驻是已知暴露面，由上面那条判。
+    [ "$n" -ge 1 ] && ok "匿名 fd 数 $n（内存模块已升级）" \
+                   || bad "匿名 fd 数 0，期望 >=1（内存模块没升级或已回退 proc）"
 
     n=$(ls -l "/proc/$pid/fd" 2>/dev/null | grep -c 'anon_inode:rwproc')
     [ "$n" -eq 0 ] && ok "无 anon_inode:rwproc 指纹" \
-                   || bad "fd 名仍是 anon_inode:rwproc（应改成 dmabuf）"
+                   || bad "fd 名仍是 anon_inode:rwproc（应改成 [eventpoll]）"
 else
     bad "agentd(gdm) 未运行，跳过 fd 表检查"
 fi
@@ -154,7 +157,7 @@ if [ -f "$AGENTD" ]; then
         ok "agentd 无 .debug_*"
     fi
     if tr -d '\000' < "$AGENTD" 2>/dev/null | grep -q '\.symtab'; then
-        bad "agentd 残留 .symtab（strip 后可去掉，不影响运行）"
+        ok "agentd 保留 .symtab（崩溃回溯用，允许；强制要求只针对 .ko）"
     else
         ok "agentd 已去 .symtab"
     fi

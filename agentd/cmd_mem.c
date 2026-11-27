@@ -295,9 +295,11 @@ void h_freeze_save(int fd, uint32_t seq, cJSON *p) {
     char *json = freeze_serialize(&g_eng.freeze);
     if (!json) { send_err(fd, GGCMD_FREEZE_SAVE, seq, GGERR_BAD_REQUEST, "freeze list empty"); return; }
 
-    mkdir("/data/adb/GG-Ghost/freezes", 0700);
+    char fdir[256];
+    gg_deploy_path(fdir, sizeof(fdir), "%s", "freezes");
+    mkdir(fdir, 0700);
     char path[128];
-    snprintf(path, sizeof(path), "/data/adb/GG-Ghost/freezes/%s.json", jn->valuestring);
+    gg_deploy_path(path, sizeof(path), "freezes/%s.json", jn->valuestring);
     FILE *f = fopen(path, "w");
     if (!f) { free(json); send_err(fd, GGCMD_FREEZE_SAVE, seq, GGERR_PERM, "cannot write file"); return; }
     size_t len = strlen(json);
@@ -322,7 +324,7 @@ void h_freeze_load(int fd, uint32_t seq, cJSON *p) {
         return;
     }
     char path[128];
-    snprintf(path, sizeof(path), "/data/adb/GG-Ghost/freezes/%s.json", jn->valuestring);
+    gg_deploy_path(path, sizeof(path), "freezes/%s.json", jn->valuestring);
     FILE *f = fopen(path, "r");
     if (!f) { send_err(fd, GGCMD_FREEZE_LOAD, seq, GGERR_BAD_REQUEST, "no such saved freeze list"); return; }
     /* 上限：256 条 × ~96B < 25KB，给 256KB 防异常文件 */
@@ -358,7 +360,7 @@ void h_freeze_load(int fd, uint32_t seq, cJSON *p) {
  */
 
 static void region_dump_path(char *out, size_t outsz, const char *name) {
-    snprintf(out, outsz, "/data/adb/GG-Ghost/dumps/%s.bin", name);
+    gg_deploy_path(out, outsz, "dumps/%s.bin", name);
 }
 
 void h_region_dump(int fd, uint32_t seq, cJSON *p) {
@@ -385,7 +387,9 @@ void h_region_dump(int fd, uint32_t seq, cJSON *p) {
     }
     uint64_t len = (uint64_t)jl->valuedouble;
 
-    mkdir("/data/adb/GG-Ghost/dumps", 0700);
+    char ddir[256];
+    gg_deploy_path(ddir, sizeof(ddir), "%s", "dumps");
+    mkdir(ddir, 0700);
     char path[128];
     region_dump_path(path, sizeof(path), jn->valuestring);
     char err[192];
@@ -446,7 +450,9 @@ void h_dump_list(int fd, uint32_t seq, cJSON *p) {
     (void)p;
     uint16_t cmd = GGCMD_DUMP_LIST;
     gg_dump_entry_t ents[128];   /* 备份是低频手工操作，128 个槽足够；超出静默截断 */
-    int n = gg_dump_list("/data/adb/GG-Ghost/dumps", ents, 128);
+    char ddir[256];
+    gg_deploy_path(ddir, sizeof(ddir), "%s", "dumps");
+    int n = gg_dump_list(ddir, ents, 128);
     if (n < 0) {
         /* 目录还没建过（从没 dump 过）：返回空列表而不是错误 */
         cJSON *r = cJSON_CreateObject();

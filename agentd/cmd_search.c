@@ -315,9 +315,11 @@ void h_results_save(int fd, uint32_t seq, cJSON *p) {
     char *json = results_serialize(&g_eng.results, vt);
     if (!json) { send_err(fd, GGCMD_RESULTS_SAVE, seq, GGERR_BAD_REQUEST, "result set empty"); return; }
 
-    mkdir("/data/adb/GG-Ghost/results", 0700);
+    char rdir[256];
+    gg_deploy_path(rdir, sizeof(rdir), "%s", "results");
+    mkdir(rdir, 0700);
     char path[128];
-    snprintf(path, sizeof(path), "/data/adb/GG-Ghost/results/%s.json", jn->valuestring);
+    gg_deploy_path(path, sizeof(path), "results/%s.json", jn->valuestring);
     FILE *f = fopen(path, "w");
     if (!f) { free(json); send_err(fd, GGCMD_RESULTS_SAVE, seq, GGERR_PERM, "cannot write file"); return; }
     size_t len = strlen(json);
@@ -341,7 +343,7 @@ void h_results_load(int fd, uint32_t seq, cJSON *p) {
         return;
     }
     char path[128];
-    snprintf(path, sizeof(path), "/data/adb/GG-Ghost/results/%s.json", jn->valuestring);
+    gg_deploy_path(path, sizeof(path), "results/%s.json", jn->valuestring);
     FILE *f = fopen(path, "r");
     if (!f) { send_err(fd, GGCMD_RESULTS_LOAD, seq, GGERR_BAD_REQUEST, "no such saved set"); return; }
     /* 文件大小钳制：正常上限 = 10 万条 × ~24B ≈ 2.4MB，给 8MB 上限防异常文件 */

@@ -126,7 +126,7 @@ void h_watch(int fd, uint32_t seq, cJSON *p) {
             if (g_hwbp_probe_rc < 0) {
                 send_err(fd, GGCMD_WATCH, seq, GGERR_DEGRADED,
                          "hwbp unavailable: the breakpoint module node is not usable "
-                         "(GET_NUM_BRPS failed). Check that rwNova / hwBreakpointProc_module "
+                         "(GET_NUM_BRPS failed). Check that the breakpoint module "
                          "is loaded and that --rwproc-bp-key points at it, not at the memory "
                          "module. See gg_kernel_status / agentd log for the node path.");
             } else {
