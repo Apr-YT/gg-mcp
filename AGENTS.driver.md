@@ -406,31 +406,41 @@
      perf 覆盖回调与 raw_spinlock 的自锁。**在查清前不要把"自监视"当成可用用法**，
      也不要因为它"在旧版也这样"就判定无害。
 
-59. **写入断点命中风暴：一次 store 约 3,600 次异常（2026-11-27 真机实测）**
+59. **W/R 型观察点命中后指令永不返回，目标进程冻死（2026-11-27 根因确认并已修复）**
 
-   测量条件：靶子子进程对一个 8 字节对齐全局执行 **20 次** 8 字节 store；
-   断点 `param3 = len 8 | type W(2) << 8 = 0x208`；随后 `CMD_GET_HWBP_HIT_COUNT`。
+   **真结论（口径以此为准）**：W/R 型（数据/读）硬件观察点命中后，本模块的回调
+   只记录、不推进 ELR、也不摘 WCR 使能，异常返回后 CPU 重试**同一条**访存指令，
+   于是无限重入 —— **不是"风暴/放大"，是目标进程永久冻死**：store 从未提交
+   （MAP_SHARED 里读到的值恒为旧值），进程再无任何进展。机制与三条被证伪的规避
+   捷径见第 63 条。
 
-   | 读数 | 值 |
-   |---|---|
-   | `hit_total_count` | **71,826** |
-   | `hit_item_arr_count` | **1024**（`HWBP_HIT_CAP` 封顶） |
-   | 折算 | 约 **3,590 次异常 / 次 store** |
+   **旧的「3,590 / 84,828 / 200,575」怎么读**（早前把它写成"约 3,600 次异常/次 store"，
+   分母是错的，这里改正）：
+   - 这三个数是**不同时刻的采样值**。`hit_total_count` 一直在涨，读数只是"采样窗口
+     结束那一刻累计了多少次陷入"；分母（20 次写）**从来没写完**——20 次 store 一次
+     都没提交成功，这个分母根本不存在。
+   - 实测陷入速率 **3.7–5.0 M 次异常/秒**（单线程单核同样复现）。采到 71,826 还是
+     200,575 只取决于哪一刻停止采样，与"放大倍数"无关。
+   - `hit_item_arr_count` 恒为 1024（`HWBP_HIT_CAP` 封顶），`GET_HWBP_HIT_DETAIL` 里
+     最早的 1024 条时间戳集中在极短窗口内，按命中序列还原行为**必然失真**。
+   - 所以修复前 **W/R 型的 `hit_total_count` 不能当"目标写入次数"用**；X 型不受影响
+     （5 次调用 = total 5 / items 5，且数据照常落盘）。
 
-   - `hit_total_count` 不封顶、持续累加；`hit_item_arr_count` 封顶在 1024。
-     因此 `hit_total_count` **不能当"目标写入次数"使用**，只能当"异常次数"。
-   - 连带影响：`CLEAR_HIT_BUF` 清空后很快又被灌满；`GET_HIT_DETAIL` 只有最早的
-     1024 条，时间戳集中在极短窗口内，按命中序列还原行为会失真。
-   - 推测成因：ARM64 数据观察点异常在 store 提交前被取下，handler 记录后直接返回，
-     W 分支没有类似 X 分支的 PC 推进/抑制逻辑，于是同一条 store 反复重入。
-     **未做代码级确认**（本轮按纪律不改驱动源码）。
-   - **已在真机部署版复现**（`rwNova_6.12.69.ko` 62,760 B，md5 `e7518117…`）：同一用例两次
-     得到 `total=84,828` 与 `total=200,575`，量级一致、具体值随调度浮动。同一次运行的对照组是
-     **X 型断点**——对靶子里的 noinline 函数下执行断点，5 次调用恰好 `total=5 / items=5`，
-     说明风暴只属于 W 型路径。**计数类断言一律用 X 型断点**，W 型只用于观察。
-   - 待办：修法（命中后抑制该 bp 直到 store 提交，或按 X 分支方式推进/临时摘除）落地后，
-     必须回归本条两个读数，并确认 X 型的 5/5 不被破坏。
-     复测资产：`tests/integration/hwbp_smoke.c`（T08 打印 total/items）。
+   **修复后真机读数**（同一探针、20 次访问；`sh /data/local/tmp/run_wregress.sh`）：
+
+   | 用例 | total | 靶子完成 | 数据是否真正落盘 | 状态位 |
+   |---|---|---|---|---|
+   | W len8 对齐 | 20 | 是 | 末值=20 | 0x1 STEPOVER |
+   | W len4 / len1 对齐 | 20 / 20 | 是 | 末值=20 | 0x1 |
+   | W len4 @+4（非对齐） | 20 | 是 | 末值=20 | 0x1 |
+   | W len1 @+3（非对齐） | 20 | 是 | 末值=20 | 0x1 |
+   | R len8 / len4 | 20 / 20 | 是 | 读回原值 | 0x1 |
+   | X 型 5 次调用 | 5 | 是 | — | 0x0（X 不走 step-over） |
+   | 槽位不足（连装 6 个 W） | 20 | 是 | 末值=20 | 第 5/6 个 INST 返回 -28(ENOSPC) |
+
+   旧口径的遗留要求（"计数类断言一律用 X 型"）**已解除**：W/R 现在也是 1:1，可直接断言。
+   复测资产：`tests/integration/hwbp_smoke.c`（T08 打印 total/items）；修复验证探针
+   见第 63 条。
 
 60. **readdir 竞态（单全局 `old_filldir`）在本机不可证伪：0 vs 0（2026-11-27 真机实测）**
 
@@ -495,3 +505,73 @@
      并由 `tests/unit/check_key_plaintext.py` 守着。
    - **git 历史不重写**：旧 key 已作废，历史里留着无实际风险；多会话共用仓库，
      改写历史的风险大于收益。
+
+63. **W/R 观察点必须由模块自己 step-over：自定义 handler → step=0 → 不摘断点不推进 PC（2026-11-27）**
+
+   第 59 条的机制落在这里。想改数据/执行断点命中分支之前，先读完这条。
+
+   **内核侧事实链**（`arch/arm64/kernel/hw_breakpoint.c`，6.12.69 与设备同源）：
+   - 数据观察点是**同步异常**，命中时 ELR 仍停在**尚未提交**的访存指令上
+     （实测：风暴期间 MAP_SHARED 里的值恒为旧值；UNINST 后立刻出现正确值）。
+   - `watchpoint_handler` 用 `step = is_default_overflow_handler(wp)` 决定要不要替用户
+     单步过去；该判定（`include/linux/perf_event.h:1406`）只认
+     `perf_event_output_forward/backward`，也就是 perf 自己的默认溢出回调。
+   - 本模块用的是自定义 `hwbp_handler` → `step = 0` → 内核在
+     `if (!step) return 0;`（同文件 810 行）直接返回：**不撤 WCR 使能、不 arm 单步、
+     不动 ELR**。于是同一条 store/load 无限重入，目标冻死（速率 3.7–5.0M 次/秒）。
+   - 内核自己的 step=1 分支做四件事：`toggle_bp_registers(WCR, EL0, 0)` 摘使能 →
+     `debug_info->wps_disabled = 1` →（未在单步时）`user_enable_single_step()` 置
+     `TIF_SINGLESTEP` + `SPSR.SS` → 单步异常里 `reinstall_suspended_bps()` 把使能装回。
+     第 59 条的修复就是复刻这四步。
+
+   **修复实现**（`ko/rwProcMem33/hwBreakpointProcModule/.../hwBreakpointProc_module.c`）：
+   - 命中 → 记录 → `wr_slots_toggle(wr_addr, 0)` 把**该地址上所有 WVR 相等的槽**一起摘使能
+     →（用户态）置 `TIF_SINGLESTEP` + `regs->pstate |= DBG_SPSR_SS` → 单步一条。
+   - 「装回」由模块自己注册的**用户单步钩子**完成（`register_user_step_hook`，
+     kallsyms 解析，非 EXPORT_SYMBOL）：把该地址的 WCR 使能位装回、清 `TIF_SINGLESTEP`、
+     清 `SPSR.SS`，返回 `DBG_HOOK_HANDLED` 让内核不发 SIGTRAP。
+   - **为什么不照抄内核的 `wps_disabled`：结构体布局对不上（本轮踩到的坑）**。
+     本模块按 AOSP GKI 头编译，设备内核是 Xiaomi `6.12.69-…-4k`，`/proc/config.gz`
+     与 build 用的 `.config` 有 82 处差异，其中 `CONFIG_SCHED_CLASS_EXT=y`、
+     `CONFIG_EXT_GROUP_SCHED=y`、`CONFIG_ANDROID_WRAPFD=y` 都会改
+     `struct task_struct` 布局 —— `current->thread.debug` 的偏移在设备上**不成立**。
+     实测症状：写 `wps_disabled` 后内核 `reinstall_suspended_bps()` 仍判 0 → 单步异常
+     直接落成 SIGTRAP（用户态 SIGTRAP handler 都没跑到）→ 目标被打死，命中数停在 1。
+     **不受布局影响的只有**：`current`（per-cpu）、`thread_info`（offset 0）、
+     调试寄存器本身、`task_pid_nr()` 这类内核函数；新代码只用这些。
+   - 为什么不是「找到自己的槽、只改那一个」：同一地址允许注册成多个断点（按线程各一份
+     就会），硬件里会有多个 WVR 相同的槽；只改第一个匹配槽 → 其余槽继续命中 → 又是
+     一次卡死（实测同地址连装 4 个 W：3.18M 次命中、靶子挂住）。所以按**地址**整组摘/装，
+     同地址多断点共享一次 step-over。
+   - 降级（**绝不允许退化成卡死**）：
+     - 找不到槽位 → `regs->pc += 4` 跳过这条指令（丢一次命中），置 `GG_HWBP_FLAG_DEGRADED`；
+     - EL1 侧访问（uaccess，例如目标 `read()` 往被监视缓冲里写）→ 只摘使能，指令重试时
+       不再命中；断点在下一次任务切换被 perf 重装时恢复，期间命中丢失（同样置降级位）；
+     - 单步钩子解析不到 / 调试器正在单步 → 只摘使能，不抢单步（置降级位）。
+     - 状态位通过 `CMD_GET_HWBP_HIT_COUNT` 数据区**第三个 u64**（`GG_HWBP_FLAG_*`，
+       `bit0=做过 step-over`、`bit1=出现过降级`）回给 agentd，最终出现在 `gg_watch` 的
+       `watch poll` 响应字段 `degraded`。回包按 `hdr->buf_size` 截断：老 agentd 的
+       `data_size` 传 0，只回前 16 字节（模块侧对 0 做兼容）。
+   - **三条被证伪的捷径**（都试过，别再用）：
+     1. `SUSPEND`（`CMD_SUSPEND_PROCESS_HWBP`）——只跳过记录，回调照样不摘使能也不推进
+        PC；旧实现里 `suspended` 甚至在 X/W 分支之前就 `break`，实测「计数停了但进程
+        死锁」。现在 `suspended` 只跳过记录，step-over 照做。
+     2. `UNINST`（临时卸载再装回）——确实立刻放行（实测 UNINST 后共享值马上变 20），但
+        卸载/重装走 ioctl，只能事后由另一个进程做；作为修法等于关掉监视。
+     3. `SET_HOOK_PC` 到 `pc+4`——命中变 1:1 看似成立，但**写全丢**（跳过了 store 本身），
+        与「观察真实写入」的目的直接冲突。保持它原本的劫持语义，**不要拿它当 W/R 的修法**。
+     另外「把断点挪到 `pc+4` 装 X 断点」这条路也不通：回调里只能直接写 BVR/BCR，perf 的
+     `bp_on_reg[]` 不认这种手改，内核 breakpoint handler 找不到对应 event；走 perf API
+     （`modify_user_hw_breakpoint`）会拿 mutex，在调试异常上下文里必然 scheduling while atomic。
+   - **实测读数**（`/data/local/tmp/run_wregress.sh` 驱动，汇总见第 59 条表格）：
+     W len8/4/1 + 非对齐（len4@+4、len1@+3）= 20/20 且末值=20；R len8/len4 = 20/20 且读回
+     原值；X 5/5 不回归；同地址连装 6 个 W → 前 4 个各 20/20、第 5/6 个 INST 返回
+     `-28(ENOSPC)`、靶子照常跑完。
+   - **降级路径怎么验**：默认不定义 `GG_TEST_FORCE_WR_DEGRADE`。要验降级不卡死，用
+     `make ... KCFLAGS=-DGG_TEST_FORCE_WR_DEGRADE` 单独编一份（**不要**把它编进发布件），
+     装上去后 W/R 应表现为：靶子照常跑完、`total=命中次数`、`flags=0x2 DEGRADED`、
+     写入值不落盘（`pc+=4` 跳过了 store），X 型不受影响。实测即为此形态。
+   - 单步期间的漏检窗口：arm 到单步之间是**零窗口**（指令还没执行）；只有上面三条降级
+     分支会丢命中，且都置 `DEGRADED`。没有采用 `irq_work` 方案：它要等中断上下文才装回，
+     紧凑循环里的后续 store 会成片漏检，且任务迁移后可能改到别的 task 的调试寄存器。
+   - 多线程场景**本轮未验证**（设备出现过 3 次硬重启、触发点未隔离），需要单独一轮。

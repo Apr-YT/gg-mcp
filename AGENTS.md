@@ -88,7 +88,7 @@ adb 在 `D:\Kiln\platform-tools\adb.exe`（已入 PATH，`where adb` 可验）�
 
 | 分册 | 主题 | 条目 |
 |---|---|---|
-| `AGENTS.driver.md` | 驱动 / 内核模块 / hwbp / 隐蔽性 | 4, 20, 21, 22, 23, 24, 27, 28, 29, 31, 32, 33, 34, 43, 56, 58, 59, 60, 61 |
+| `AGENTS.driver.md` | 驱动 / 内核模块 / hwbp / 隐蔽性 | 4, 20, 21, 22, 23, 24, 27, 28, 29, 31, 32, 33, 34, 43, 56, 58, 59, 60, 61, 63 |
 | `AGENTS.agentd.md` | 设备端 agentd / 搜索引擎 / 会话 | 1, 5, 6, 7, 8, 9, 12, 13, 14, 16, 17, 19, 26, 30, 37, 38, 40, 41, 42, 44, 45, 46, 47, 49, 50, 52, 54, 55 |
 | `AGENTS.server.md` | PC server / wire 协议 / UI | 2, 10, 11, 15, 18, 25, 35, 36, 39, 48, 51, 53, 57, 62 |
 
@@ -125,7 +125,18 @@ adb 在 `D:\Kiln\platform-tools\adb.exe`（已入 PATH，`where adb` 可验）�
 apk/ 悬浮窗 APK 与 ggtool/ UI Demo 线已于 2026-08-27 下线（commit bcdcf1f，可从 git 历史恢复）。
 旧版工作区指令（apk/ggtool 时代）归档在 `docs/archive/AGENTD_HISTORY.md`。
 
-本文件最后校准：2026-11-27（**文档体系重建**：基线 `3de08a2`；`engineering/` 12 篇重写/校对，
+本文件最后校准：2026-11-27（**P0：W/R 观察点冻死目标进程已修复**：自定义 perf 回调拿不到
+内核 `step=1` 分支（`is_default_overflow_handler()` 只认 perf 默认回调），命中后既不摘 WCR
+使能也不推进 ELR，同一条 store/load 无限重入、目标冻死（3.7–5.0M 次异常/秒）。改为模块自己
+step-over（按地址整组摘使能 → 单步一条 → 用户单步钩子装回），并**不再依赖
+`current->thread.debug`**——设备内核 Xiaomi 6.12.69-4k 的 `struct task_struct` 布局与
+AOSP GKI 头不一致（82 处配置差异，含 `SCHED_CLASS_EXT`/`EXT_GROUP_SCHED`/`ANDROID_WRAPFD`），
+按头文件偏移写 `wps_disabled` 会让单步落成 SIGTRAP 打死目标。真机回归：W len8/4/1 与非对齐
+（len4@+4、len1@+3）20/20、R len8/4 20/20、X 5/5 不回归、同地址连装 6 个 W 时第 5/6 个返回
+-28(ENOSPC) 且靶子跑完；itest ALL PASS。第 59 条口径改正（3,590/84,828/200,575 是不同时刻
+采样、分母从未写完），新增第 63 条记机制 + 三条被证伪捷径（SUSPEND/UNINST/SET_HOOK_PC）。
+多线程场景仍未验证（设备 3 次硬重启触发点未隔离））。
+上一条校准：2026-11-27（**文档体系重建**：基线 `3de08a2`；`engineering/` 12 篇重写/校对，
 `research/` 10 篇按主题合并为 4 篇合集（正文逐字保留），`SOURCE_REVIEW_20261023` /
 `DOC_AUDIT_20261023` / `RING_REVIEW_20261103` / `RWPROC33_ADAPTER`（改名 `RWPROC33_PORTING`）
 下沉 `archive/`，旧 `BACKLOG` 整篇冻结为 `archive/DELIVERY_LOG_2026H2.md`；同日确认 8 道结构
