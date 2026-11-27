@@ -2,12 +2,14 @@
 
 本文记录 `scripts/build_ndk.bat` 所依赖的完整设备端构建链：工具链实际位置与版本、
 Capstone 的获取与交叉编译步骤、批处理参数用法、常见报错处理。换一台机器可以照着走一遍。
+§7 另记 KO 内核模块那条**完全独立**的构建链（WSL2 + GKI 内核树 + clang/lld）。
 
 目标产物（全部 aarch64，`android-28`）：
 
 | 产物 | 路径 | 说明 |
 |------|------|------|
 | `gg-agentd` | `build/agentd/gg-agentd` | 设备端守护进程，动态 PIE 可执行文件 |
+| `rwNova33.ko` / `hwBreakpointProc_module.ko` | `build/ko/` | 两个内核模块，**不在本文 §1–§6 的链上**，见 §7 |
 
 ---
 
@@ -269,3 +271,109 @@ Git Bash 未提供 `file`。用 NDK 的 `llvm-readelf.exe` 看 ELF 头，或直�
 4. 按 §3.2–3.3 交叉编译，按 §3.4 摆放目录。
 5. 跑 `scripts\build_ndk.bat <NDK 目录>`（Capstone 在非默认位置时传第二个参数）。
 6. 按 §4.2 校验三个产物的 ELF 头。
+
+---
+
+## 7. KO 内核模块构建（WSL2 + GKI 6.12 树）
+
+§1–§6 的链只产出 `gg-agentd`。两个内核模块（`rwNova33.ko` = 内存通道、
+`hwBreakpointProc_module.ko` = 硬件断点）必须用**与设备同源的内核树**在 Linux 下编，
+和 NDK 那条链没有任何交集。这一节把这条链的环境事实、恢复步骤和待补录变量固定下来，
+避免下次又靠翻 `build/` 里的构建痕迹猜。
+
+### 7.1 本机现状（2026-11-27 实测）
+
+| 项 | 事实 |
+|---|---|
+| 发行版 | WSL2 `Ubuntu 24.04.5`（`wsl -l -v` → `Ubuntu / Stopped / 2`） |
+| WSL 内核 | `6.18.58.1-microsoft-standard-WSL2`（`wsl -d Ubuntu -- uname -a` 正常返回） |
+| 编译器 | `clang 18.1.3`，`/usr/local/bin/clang` → `/usr/lib/llvm-18/bin/clang` |
+| LLVM 工具 | `llvm-ar` / `ld.lld` 在 `/usr/bin`（`llvm-18` 包），`make` / `python3` / `bc` 均在 PATH |
+| GKI 树（WSL 内） | `/root/kernel_common-android16-6.12`、`/root/gki` 均已 `olddefconfig`（有 `include/generated/autoconf.h`，`include/config/kernel.release = 6.12.69-android16-6-4k`），**都没有 `vmlinux` / `Module.symvers`** |
+| 已编译痕迹 | `/root/gkiko/Module.symvers` 存在（该树曾跑到 modpost） |
+| 设备真值 config | 脚本默认路径 `/mnt/c/Windows/Temp/ggdeck_verify/device.config` **当前不存在**，须按 §7.4 第 3 步重新导出 |
+
+`HCS_E_SERVICE_NOT_AVAILABLE` 已出现过：WSL 起不来时 `vmcompute`（Host Compute
+Service）/ `hns` 没在跑，或 Hyper-V 平台能力被关。**报告当天（11-27）复测时
+`Get-Service vmcompute,hns` 两项均为 `Running`，`wsl -d Ubuntu -- uname -a` 正常**，
+故按「可恢复的间歇故障」对待，构建前先跑一次这条命令自检，别把 WSL 没起当成编译失败。
+
+### 7.2 仓库里到底记了哪些路径（核对结论）
+
+| 位置 | 记录内容 | 备注 |
+|---|---|---|
+| `scripts/build_hwbp_ko.sh` | 默认 `KSRC=/root/kernel_common-android16-6.12`、`DEVCONF=/mnt/c/Windows/Temp/ggdeck_verify/device.config` | **本机 WSL 唯一有成文默认值的一处** |
+| `scripts/build_rwproc_ko.sh` | 只认环境变量 `KERN_SRC` / `DEV_KO_DIR` / `OUT_DIR`（默认 `build/ko`），没有默认路径 | 必须显式传 |
+| `docs/engineering/GG-GHOST.md` §5.1 | Linux Mint VM `king@192.168.42.128`，内核树 `/opt/gki` | **另一台机器**，本机 WSL 用不上 |
+| `ko/rwProcMem33/docs-afei/full_alignment.md` | `/home/king/gki-6.12` | 上游作者环境 |
+| `build/rwProcMem33/**/.*.cmd` | 只有 `savedcmd_/mnt/d/project/workbuddy/GG-mcp/build/rwProcMem33/...`（模块目录本身） | 轨迹里**不含** `-C <内核树>` 的绝对路径，无法反推上次用的树 |
+
+结论：**「上次构建用的是哪棵树」不可从仓内痕迹恢复**，只能按 §7.4 重新指定并在
+`ko/build.env` 里补录。
+
+### 7.3 恢复步骤（按顺序）
+
+```bash
+# 0) WSL 自检（HCS_E_SERVICE_NOT_AVAILABLE 就是卡在这一步）
+wsl -d Ubuntu -- uname -a
+#   失败时（Windows 侧，管理员 PowerShell）：
+#     Get-Service vmcompute,hns        # 应为 Running；否则 Start-Service vmcompute,hns
+#     wsl --shutdown                    # 再重试；仍失败则检查
+#     dism /online /get-featureinfo /featurename:VirtualMachinePlatform
+#     以及 BIOS 里的 VT-x/SVM 是否开启
+```
+
+```bash
+# 1) 工具链自检
+for t in clang llvm-ar ld.lld make python3 bc; do command -v $t || echo "MISSING $t"; done
+clang --version | head -1        # 期望 18.x
+
+# 2) 准备内核树：必须是与设备同源的 GKI android16-6.12，且已 olddefconfig
+#    （只有 6.12.69 + 设备真值 config，struct module 才是设备的 1600 字节）
+cd <GKI 树> && make ARCH=arm64 LLVM=1 olddefconfig
+cat include/config/kernel.release   # 期望 6.12.69-android16-6-4k
+
+# 3) 设备真值 config（默认路径丢了就重新导出）
+adb exec-out "su -c 'cat /proc/config.gz'" > device_config.gz && gunzip -f device_config.gz
+#   放到 build_hwbp_ko.sh 的第二个参数位置（默认 /mnt/c/Windows/Temp/ggdeck_verify/device.config）
+
+# 4) 编两个模块
+bash scripts/build_hwbp_ko.sh <GKI 树> <device.config>     # hwbp
+KERN_SRC=<GKI 树> DEV_KO_DIR=<设备厂商 ko 目录> bash scripts/build_rwproc_ko.sh
+
+# 5) CRC 修补（设备 CONFIG_MODVERSIONS=y，必须）
+python3 scripts/patch_ko_versions.py <DEV_KO_DIR> build/ko/*.ko
+```
+
+验收判据（与 `build_hwbp_ko.sh` 第 6 步一致）：
+
+- `.gnu.linkonce.this_module` 段 = `0x640`（1600 字节）。不是这个值 = 树不完整或没用
+  设备 config，`insmod` 会被内核拒绝。
+- `vermagic` 含 `6.12.69-android16-6-4k`。
+- `__versions` / `__version_ext_crcs` 为空属正常（树没编过 `vmlinux` 就没有权威 CRC），
+  加载靠 `KBUILD_MODPOST_WARN=1` + 内核对未解析符号按名解析；要真 CRC 必须完整编译内核树。
+
+### 7.4 需要补录的变量
+
+写到 `ko/build.env`（骨架已入库，可直接 `source`）。当前空值项必须本机确认后再填，
+**不要抄别人的机器路径**：
+
+| 变量 | 含义 | 现状 |
+|---|---|---|
+| `KERN_SRC` | 已配置的 GKI 源码树（绝对路径） | 待确认（候选见 §7.1，均未编译过 `vmlinux`） |
+| `DEV_KO_DIR` | 设备厂商 `*.ko` 目录（CRC 映射来源） | 待确认（Windows 侧样例在 `build/devmod/all/`） |
+| `DEVICE_CONFIG` | 设备真值 `.config` | 默认路径已丢失，须重新导出 |
+| `SUBLEVEL` / `LOCALVERSION` / `TARGET_KERNEL_RELEASE` | 版本三元组 | 已确认：`69` / `-android16-6-4k` / `6.12.69-android16-6-4k` |
+| `STRUCT_MODULE_SIZE` | `this_module` 段期望大小 | 已确认：`0x640` |
+| `CLANG_VERSION` | 编译器版本 | 已确认：`18.1.3` |
+
+### 7.5 常见坑（都在脚本注释里踩过一遍）
+
+| 现象 | 原因 / 处理 |
+|---|---|
+| `expected expression` 卡在 `*.mod.c` 的 `__version_ext_names` | 树没编过 `vmlinux`，modpost 生成 `= ;`。`build_hwbp_ko.sh` 会自动给 `scripts/mod/modpost.c` 打空串兜底；`build_rwproc_ko.sh` 走 `scripts/fix_modc.py` 重试一次 |
+| `-Werror` 判死 `anti_ptrace_detection.h` | 模块级 `ccflags-y += -Wno-error`（脚本自己写 Makefile，别手改） |
+| `section size must match ... struct module` | 用了 vanilla / 半套 GKI 头。只有完整 GKI 树 + 设备真值 config 才对到 1600 |
+| 源码在 Windows checkout 上带 CRLF | `build_rwproc_ko.sh` 会 `sed -i 's/\r$//'`；手工编时先处理，否则内核头解析会炸 |
+| 产物名变成 `rwProcMem_module.ko` | 模块改名 `rwNova33` 由脚本写 Makefile（`build/` 不入库，手改那份不生效） |
+
