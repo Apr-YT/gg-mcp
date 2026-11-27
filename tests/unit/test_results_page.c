@@ -137,9 +137,40 @@ static int run_case(const char *name, int vtype, size_t limit, size_t offset, si
     return canary_ok ? 0 : 1;
 }
 
+/* results_batch_range：批量冻结/批量写入的作用窗口。
+ * 锁定 offset 语义（2026-11-27）：limit 从 offset 起算，而不是从结果集头部。
+ * 第 2 页起点批量冻 N 条时若仍从头部算，冻的是前 N 条 —— 值看起来"冻上了"，
+ * 但冻的是别的地址，这类错误在界面上完全看不出来。 */
+static void check_range(const char *name, size_t total, uint64_t offset,
+                        size_t limit, size_t want_start, size_t want_n) {
+    size_t start = (size_t)-1;
+    size_t n = results_batch_range(total, offset, limit, &start);
+    char msg[192];
+    snprintf(msg, sizeof(msg), "%s: start=%zu (期望 %zu)", name, start, want_start);
+    check(start == want_start, msg);
+    snprintf(msg, sizeof(msg), "%s: n=%zu (期望 %zu)", name, n, want_n);
+    check(n == want_n, msg);
+}
+
+static void run_batch_range_cases(void) {
+    printf("-- results_batch_range 偏移语义 --\n");
+    /* 0 / 中间 / 到末尾 / 恰好越界 / 超出结果数 / limit 缺省 */
+    check_range("off=0,limit=0(全部)", 8, 0, 0, 0, 8);
+    check_range("off=0,limit=3", 8, 0, 3, 0, 3);
+    check_range("off=4,limit=2(第2页起点)", 8, 4, 2, 4, 2);
+    check_range("off=6,limit=100(尾部不足)", 8, 6, 100, 6, 2);
+    check_range("off=7,limit=1(最后一条)", 8, 7, 1, 7, 1);
+    check_range("off=8,limit=2(恰好越界)", 8, 8, 2, 8, 0);
+    check_range("off=99,limit=2(超出结果数)", 8, 99, 2, 8, 0);
+    check_range("total=0", 0, 0, 10, 0, 0);
+    check_range("off 巨大(不溢出)", 8, (uint64_t)1 << 40, 4, 8, 0);
+}
+
 int main(void) {
     memset(g_mem, 0, sizeof(g_mem));
     printf("=== results_get_page 分页边界 ===\n");
+
+    run_batch_range_cases();
 
     /* 自检：证明 canary 判定不是恒真 —— 手动破坏一个槽位必须被检出，
      * 否则下面所有「canary 完好」都等于没测。 */

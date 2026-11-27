@@ -211,16 +211,39 @@ void h_freeze_results(int fd, uint32_t seq, cJSON *p) {
         fixed = 1;
     }
 
-    size_t want = g_eng.results.count;
+    /* 可选 offset（默认 0）：limit 从结果集第 offset 条起算。
+     * 不传时走的仍是原来的「从头算」语义 —— 请求/响应逐字节不变。
+     * UI 翻到第 2 页再点批量冻结时必须带它，否则冻的是头部 N 条。 */
+    const cJSON *jo = cJSON_GetObjectItem(p, "offset");
+    uint64_t offset = 0;
+    if (jo) {
+        if (!cJSON_IsNumber(jo) || jo->valuedouble < 0 || jo->valuedouble > 1e15) {
+            send_err(fd, GGCMD_FREEZE_RESULTS, seq, GGERR_BAD_REQUEST,
+                     "offset must be a non-negative integer");
+            return;
+        }
+        offset = (uint64_t)jo->valuedouble;
+        /* 越界宁可报错：静默冻 0 条会被当成"已经冻过了"，排查成本比明确失败高。 */
+        if (offset >= (uint64_t)g_eng.results.count) {
+            char msg[112];
+            snprintf(msg, sizeof(msg), "offset out of range (offset=%llu, total=%zu)",
+                     (unsigned long long)offset, g_eng.results.count);
+            send_err(fd, GGCMD_FREEZE_RESULTS, seq, GGERR_BAD_REQUEST, msg);
+            return;
+        }
+    }
+    size_t limit = 0;   /* 0 = 到末尾 */
     const cJSON *jl = cJSON_GetObjectItem(p, "limit");
-    if (jl && jl->valuedouble >= 1 && (size_t)jl->valuedouble < want) want = (size_t)jl->valuedouble;
+    if (jl && jl->valuedouble >= 1) limit = (size_t)jl->valuedouble;
+    size_t start = 0;
+    size_t want = results_batch_range(g_eng.results.count, offset, limit, &start);
 
     size_t room = freeze_count(&g_eng.freeze) < GG_FREEZE_MAX
                       ? GG_FREEZE_MAX - freeze_count(&g_eng.freeze) : 0;
     size_t done = 0, skipped = 0, truncated = 0;
     for (size_t i = 0; i < want; i++) {
         if (done >= room) { truncated = want - i; break; }
-        uint64_t addr = g_eng.results.addrs[i];
+        uint64_t addr = g_eng.results.addrs[start + i];
         if (!fixed) {
             ssize_t got = driver_read(&g_eng.drv, g_eng.session_pid, addr, buf, (size_t)sz);
             if (got != (ssize_t)sz) { skipped++; continue; }
@@ -234,6 +257,11 @@ void h_freeze_results(int fd, uint32_t seq, cJSON *p) {
     cJSON_AddNumberToObject(r, "skipped", (double)skipped);
     cJSON_AddNumberToObject(r, "truncated", (double)truncated);
     cJSON_AddNumberToObject(r, "capacity", (double)GG_FREEZE_MAX);
+    /* 只有请求带了 offset 才回显：老客户端的响应保持原样（字段级逐字节一致）。 */
+    if (jo) {
+        cJSON_AddNumberToObject(r, "offset", (double)start);
+        cJSON_AddNumberToObject(r, "total", (double)g_eng.results.count);
+    }
     send_ok(fd, GGCMD_FREEZE_RESULTS, seq, r);
     cJSON_Delete(r);
 }

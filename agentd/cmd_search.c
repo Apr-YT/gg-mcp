@@ -540,9 +540,34 @@ void h_set_results(int fd, uint32_t seq, cJSON *p) {
         if (!ok) { send_err(fd, GGCMD_SET_RESULTS, seq, GGERR_BAD_REQUEST, "bad value"); return; }
         uint8_t buf[8];
         encode_value_local(type, value, buf);
+        /* 可选 offset/limit（默认 0/全部）：只改结果集窗口内的条目。
+         * 两个参数都不传时与旧行为完全一致 —— 老客户端收到的请求/响应逐字节不变。
+         * values 数组形式不受影响：那里每条自己带 index/addr，偏移语义已由调用方表达。 */
+        const cJSON *jo = cJSON_GetObjectItem(p, "offset");
+        uint64_t offset = 0;
+        if (jo) {
+            if (!cJSON_IsNumber(jo) || jo->valuedouble < 0 || jo->valuedouble > 1e15) {
+                send_err(fd, GGCMD_SET_RESULTS, seq, GGERR_BAD_REQUEST,
+                         "offset must be a non-negative integer");
+                return;
+            }
+            offset = (uint64_t)jo->valuedouble;
+            if (offset >= (uint64_t)g_eng.results.count) {
+                char msg[112];
+                snprintf(msg, sizeof(msg), "offset out of range (offset=%llu, total=%zu)",
+                         (unsigned long long)offset, g_eng.results.count);
+                send_err(fd, GGCMD_SET_RESULTS, seq, GGERR_BAD_REQUEST, msg);
+                return;
+            }
+        }
+        size_t limit = 0;   /* 0 = 到末尾 */
+        const cJSON *jl = cJSON_GetObjectItem(p, "limit");
+        if (jl && jl->valuedouble >= 1) limit = (size_t)jl->valuedouble;
+        size_t start = 0;
+        size_t want = results_batch_range(g_eng.results.count, offset, limit, &start);
         size_t written = 0, skipped = 0;
-        for (size_t i = 0; i < g_eng.results.count; i++) {
-            if (driver_write(&g_eng.drv, g_eng.session_pid, g_eng.results.addrs[i],
+        for (size_t i = 0; i < want; i++) {
+            if (driver_write(&g_eng.drv, g_eng.session_pid, g_eng.results.addrs[start + i],
                              buf, (size_t)isz) == (ssize_t)isz) written++;
             else skipped++;
         }
@@ -550,6 +575,10 @@ void h_set_results(int fd, uint32_t seq, cJSON *p) {
         cJSON_AddNumberToObject(r, "written", (double)written);
         cJSON_AddNumberToObject(r, "skipped", (double)skipped);
         cJSON_AddNumberToObject(r, "total", (double)g_eng.results.count);
+        if (jo || jl) {
+            cJSON_AddNumberToObject(r, "offset", (double)start);
+            cJSON_AddNumberToObject(r, "processed", (double)want);
+        }
         send_ok(fd, GGCMD_SET_RESULTS, seq, r);
         cJSON_Delete(r);
         return;

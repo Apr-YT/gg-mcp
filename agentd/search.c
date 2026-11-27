@@ -1755,6 +1755,15 @@ static size_t bulk_read_segment(gg_driver_t *d, pid_t pid, const uint64_t *addrs
     return seg_n;
 }
 
+size_t results_batch_range(size_t total, uint64_t offset, size_t limit, size_t *start) {
+    size_t i = (offset < total) ? (size_t)offset : total;
+    if (start) *start = i;
+    if (i >= total) return 0;
+    size_t n = total - i;
+    if (limit && limit < n) n = limit;
+    return n;
+}
+
 int results_get_page(gg_driver_t *d, pid_t pid, gg_results_t *r,
                      size_t offset, size_t limit,
                      uint64_t *out_addrs, uint64_t *out_values, int vtype, size_t *out_count) {

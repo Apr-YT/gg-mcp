@@ -218,6 +218,17 @@ int results_get_page(gg_driver_t *d, pid_t pid, gg_results_t *r,
                      size_t offset, size_t limit,
                      uint64_t *out_addrs, uint64_t *out_values, int vtype, size_t *out_count);
 
+/* 批量操作（freeze_results / set_results all=true）的作用窗口：从结果集第 offset 条
+ * 起、最多 limit 条。limit=0 表示到末尾。
+ *
+ * 单独抽成纯函数的原因：这段"从哪条开始、处理几条"的算术是批量命令唯一可能冻错 /
+ * 写错地址的地方（第 2 页起 limit 仍从头部算就会改到前 N 条）。handler 和 itest
+ * 走同一个实现，设备端集成测试才能真的验证偏移语义，而不必把整条 wire 链路搬进 itest。
+ *
+ * 返回窗口内条数（0 表示空窗口）；*start 为钳制后的起始下标（offset >= total 时等于
+ * total）。调用方负责在 offset >= total 时报错，这里不替它决定语义。 */
+size_t results_batch_range(size_t total, uint64_t offset, size_t limit, size_t *start);
+
 /* 批量修改：addrs[i] ← value（vtype 解释）。返回成功数。 */
 size_t results_set_values(gg_driver_t *d, pid_t pid, gg_results_t *r,
                           const uint64_t *addrs, size_t n, int vtype, uint64_t value);
