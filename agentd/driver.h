@@ -81,7 +81,9 @@ enum {
     RWBP_CMD_GET_HWBP_HIT_DETAIL = 10,
     RWBP_CMD_SET_HOOK_PC         = 11,
     RWBP_CMD_HIDE_KERNEL_MODULE  = 12,
-    RWBP_CMD_INST_PROCESS_HWBP_ALL = 13, /* 驱动内 for_each_thread 全线程批量注册 */
+    RWBP_CMD_INST_PROCESS_HWBP_ALL = 13, /* 已下线：驱动恒返回 -EOPNOTSUPP；全线程注册由
+                                          * rwproc_hwbp_start_all 在用户态枚举 /proc/<pid>/task
+                                          * 逐线程 OPEN→INST→CLOSE 完成 */
     RWBP_CMD_UNHIDE_KERNEL_MODULE  = 14, /* 驱动侧逃生舱（恢复模块可见性）；agentd 不发送 */
     RWBP_CMD_ANON_GET_FD         = 15,   /* 在当前进程装一个匿名通道 fd */
     /* 清命中缓冲（param1=0 清本 fd 全部，=bp 只清一条）。驱动已实现，

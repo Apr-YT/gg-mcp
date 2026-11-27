@@ -825,9 +825,10 @@ int rwproc_hwbp_stop(gg_driver_t *d, uint64_t bp_id) {
     return 0;
 }
 
-/* 通用批量注册（驱动 read() 命令分发 + CMD 13 INST_PROCESS_HWBP_ALL）:
- * 驱动内 for_each_thread 枚举进程全部线程并各注册一个断点, 返回句柄数组。
- * 不依赖用户态枚举线程, 新线程/线程数超上限由驱动兜底（上限 GG_HWBP_MAX_ALL=256）。 */
+/* 通用批量注册（全线程）：用户态枚举 /proc/<pid>/task，逐线程走
+ * OPEN→INST→CLOSE。驱动侧 CMD 13 已于 2026-11-27 下线（恒 -EOPNOTSUPP：
+ * 其实现依赖 group_leader/next_thread inline，布局漂移时会崩），不要再改回驱动内枚举。
+ * 不依赖用户态枚举线程, 新线程/线程数超上限由调用方兜底。 */
 int rwproc_hwbp_start_all(gg_driver_t *d, pid_t pid, uint64_t addr, int type, int len,
                           uint64_t *ids, int cap, int *count) {
     if (d->rwproc_bp_fd < 0) return -1;
