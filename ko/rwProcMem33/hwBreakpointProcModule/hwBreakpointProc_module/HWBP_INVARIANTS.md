@@ -72,3 +72,30 @@ make M=/mnt/d/project/workbuddy/GG-mcp/build/rwProcMem33/hwBreakpointProcModule/
 6. **归属**：A 装 → B 装 → A 关 fd → B 的断点仍在。
 7. **hook_pc**：两个断点设不同 PC，各跳各的；对别人的 bp 设置 → `-EINVAL`。
 8. `GET_HWBP_HIT_DETAIL` 传 `buf_size=0xFFFFFFFFFFFFFFFF` → `-EINVAL`。
+
+## 8. W/R（数据/读）观察点的 step-over 不变量（2026-11-27，P0）
+
+改 `hwbp_handler` 的数据断点分支之前必须读完这节。违反任意一条的后果都是
+**目标进程永久冻死**（不是"多记几条"，是 store 永不提交、进程再无进展）。
+
+- **命中时访存指令还没执行**。数据观察点是同步异常，ELR 停在访存指令上。
+  回调只记录就返回 ⇒ 同一条指令无限重入（内核 `if (!step) return 0;` 直接放行）。
+- **必须自己做 step-over**：摘使能 → 单步一条（`TIF_SINGLESTEP` + `SPSR.SS`）→
+  在用户单步钩子里把使能装回。不要指望内核 `reinstall_suspended_bps()` 帮忙 ——
+  它只在 `debug_info->wps_disabled` 为 1 时工作，而我们**够不到那个字段**。
+- **禁止读写 `current->thread.debug`（或任何 `task_struct`/`thread_struct` 字段）**。
+  本模块按 AOSP GKI 头编译，设备内核是 Xiaomi 6.12.69-…-4k，两者 `task_struct`
+  布局不同（`CONFIG_SCHED_CLASS_EXT`/`EXT_GROUP_SCHED`/`ANDROID_WRAPFD` 等）。
+  实测把 `wps_disabled` 写到「头文件算出的偏移」会落到别的字段：单步异常被内核
+  判成「不是它的」→ SIGTRAP 打死目标（命中数停在 1）。可用且安全的是：
+  `current`、`thread_info`（offset 0）、调试寄存器、`task_pid_nr()` 等内核函数。
+- **摘/装使能要按地址整组做**（`wr_slots_toggle(wr_addr, ...)`），不能「找到第一个
+  WVR 相等的槽就改它」：同一地址允许注册多个断点，只改一个 ⇒ 其余槽继续命中 ⇒
+  又是冻死（实测同地址 4 个断点：3.18M 次命中、靶子挂住）。
+- **不许静默失败**：找不到槽位 / EL1 侧 uaccess / 单步钩子不可用 / 调试器在单步，
+  都必须置 `GG_HWBP_FLAG_DEGRADED`（经 `GET_HWBP_HIT_COUNT` 第三个 u64 回给上层），
+  并且**必须保证指令能往下走**（`pc += 4` 或摘使能放行），不允许「什么都不做」。
+- **`SET_HOOK_PC` 不是修法**：它把 `pc` 直接改成目标地址，等于跳过 store 本身，
+  写全丢。保持它的劫持语义，别混用。
+- 回归：W len8/4/1 与非对齐、R len8/4 都要求 `命中数 == 访问次数` 且数据真正落盘；
+  X 型 5/5 不得回归。探针见 `AGENTS.driver.md` 第 59/63 条。

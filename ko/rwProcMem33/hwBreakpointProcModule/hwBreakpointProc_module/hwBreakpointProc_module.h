@@ -101,6 +101,12 @@ struct HWBP_HIT_ITEM {
 };
 #pragma pack()
 
+/* GET_HWBP_HIT_COUNT 数据区第三个 u64（旧客户端只申请前 16 字节，模块按
+ * hdr->buf_size 截断回写）。agentd 侧的镜像定义在 agentd/driver.h 的
+ * RWBP_HIT_FLAG_*，改这里必须同步过去。 */
+#define GG_HWBP_FLAG_STEPOVER	(1ULL << 0)	/* 至少成功执行过一次 W/R step-over */
+#define GG_HWBP_FLAG_DEGRADED	(1ULL << 1)	/* 出现过降级：有命中无法 step-over */
+
 struct HWBP_HANDLE_INFO {
 	uint64_t task_id;
 	struct perf_event * sample_hbp;
@@ -130,6 +136,26 @@ struct HWBP_HANDLE_INFO {
 	/* 本断点专属的跳转 PC。0 表示不劫持（回落到全局默认 g_hook_pc_default）。
 	 * 原来是全局单值，多断点必然互相踩。 */
 	uint64_t hook_pc;
+	/* ── W/R 观察点 step-over 状态（2026-11-27）─────────────────────────────
+	 * 数据观察点命中时访存指令**尚未提交**，回调若只记录就返回，内核
+	 * watchpoint_handler 因 is_default_overflow_handler()==false 判定 step=0，
+	 * 既不摘 WCR 使能也不 arm 单步、ELR 不变 → 同一条 store/load 无限重入，
+	 * 目标进程冻死。修法复刻内核 step=1 分支：摘本槽使能 + wps_disabled=1
+	 * + 单步，装回由内核 reinstall_suspended_bps 在单步异常里完成。
+	 * wr_addr = perf 真正写进 WVR 的地址（calc_hw_addr 结果），用来校验槽位；
+	 * wr_slot/x_slot = 最近一次命中定位到的硬件槽位（-1 = 未缓存）。 */
+	uint64_t wr_addr;
+	int wr_slot;
+	int x_slot;	/* 「已摘使能、等这条指令单步过去再装回」的挂起状态。
+	 * 不用 current->thread.debug.wps_disabled 记录：本模块按 AOSP GKI 头编译，
+	 * 设备内核是 Xiaomi 6.12.69-4k（SCHED_CLASS_EXT / EXT_GROUP_SCHED /
+	 * ANDROID_WRAPFD 等配置差异会改 struct task_struct 布局），thread_struct
+	 * 的偏移在设备上不成立。step_tid 用 task_pid_nr(current)（内核函数，
+	 * 偏移永远正确）来认领本 handle 的单步。 */
+	int step_pending;
+	int step_tid;
+	uint64_t status_flags;	/* GG_HWBP_FLAG_* */
+	uint64_t degrade_count;	/* 退化：跳过命中 / 只能摘使能的次数 */
 };
 
 #endif /* _HWBP_PROC_H_ */

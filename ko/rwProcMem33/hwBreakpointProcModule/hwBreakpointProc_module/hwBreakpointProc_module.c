@@ -7,6 +7,7 @@
 #include <linux/random.h>         /* get_random_u32 / get_random_long */
 #include <linux/timekeeping.h>    /* ktime_get_mono_fast_ns：调试异常上下文里安全 */
 #include <linux/math64.h>         /* div_u64 */
+#include <asm/debug-monitors.h>   /* DBG_SPSR_SS / user_mode 单步语义 */
 
 
 #pragma pack(push,1)
@@ -206,45 +207,206 @@ static void hwbp_hit_user_info_callback(struct perf_event *bp,
 }
 
 /*
- * Handle hitting a HW-breakpoint.
+ * 定位「本 handle 自己的」硬件槽位。
+ *
+ * 原来是 set_bp_addr_directly()：按地址扫全部槽位、第一个 WVR 相等的就当自己
+ * —— 同一地址被注册成两个断点（不同线程/重复 INST）时会改错别人的槽位；
+ * 而且它根本不区分「这次命中的是哪个 handle」。
+ *
+ * 现在：handle 里缓存上次命中的槽位号，命中回调里先按缓存读值寄存器校验
+ * （槽位会随 CPU 迁移/上下文切换被 perf 重新分配，缓存必须可证伪），校验
+ * 失败才扫描。扫描仍以 WVR/BVR 内容为判据，但结果写回缓存，下次不再扫。
+ * 返回 -1 表示没找到 —— 调用方必须走降级，绝不能「什么都不做」就返回。
  */
-/* 在回调里改断点地址：只读写调试寄存器，绝不调用 perf 框架 API。
- * perf 的 modify_user_hw_breakpoint 会拿 mutex，而本函数运行在
- * ARM64 调试异常上下文（中断已关），走 perf API 必然 scheduling while atomic。
- * 返回 false 表示没找到槽位（地址已被改走）。 */
-static bool set_bp_addr_directly(const struct perf_event_attr *attr, bool is_32bit_task,
-                                 uint64_t cur_addr, uint64_t new_addr) {
-	int i, max_slots, val_reg, slot = -1;
+static int bp_slot_locate(int *cache, int val_reg, int max_slots, uint64_t expect)
+{
+	int i;
 
-	if (!attr)
-		return false;
-	switch (attr->bp_type) {
-	case HW_BREAKPOINT_R:
-	case HW_BREAKPOINT_W:
-	case HW_BREAKPOINT_RW:
-		val_reg = AARCH64_DBG_REG_WVR;
-		max_slots = getCpuNumWrps();
-		break;
-	case HW_BREAKPOINT_X:
-		val_reg = AARCH64_DBG_REG_BVR;
-		max_slots = getCpuNumBrps();
-		break;
-	default:
-		return false;
-	}
-	(void)is_32bit_task;
+	if (*cache >= 0 && *cache < max_slots &&
+	    read_wb_reg(val_reg, *cache) == expect)
+		return *cache;
 
 	for (i = 0; i < max_slots; i++) {
-		if (read_wb_reg(val_reg, i) == cur_addr) {
-			slot = i;
-			break;
+		if (read_wb_reg(val_reg, i) == expect) {
+			*cache = i;
+			return i;
 		}
 	}
+	return -1;
+}
+
+/* X 断点挪位：只读写 BVR，绝不碰 perf 框架 API（会拿 mutex → 原子上下文睡眠）。
+ * 返回 false 表示没找到槽位。 */
+static bool bp_addr_move(struct HWBP_HANDLE_INFO *h, uint64_t cur_addr, uint64_t new_addr)
+{
+	int slot = bp_slot_locate(&h->x_slot, AARCH64_DBG_REG_BVR,
+	                          getCpuNumBrps(), cur_addr);
 	if (slot < 0)
 		return false;
-
-	write_wb_reg(val_reg, slot, new_addr);
+	write_wb_reg(AARCH64_DBG_REG_BVR, slot, new_addr);
 	return true;
+}
+
+/*
+ * 数据/读观察点命中后的 step-over —— 本文件最关键的修复（2026-11-27）。
+ *
+ * 事实链：ARM64 数据观察点是同步异常，命中时 ELR 仍停在**尚未执行**的访存
+ * 指令上。内核 watchpoint_handler 用 `step = is_default_overflow_handler(wp)`
+ * 决定要不要替用户单步过去；我们的回调是自定义 hwbp_handler，不是 perf 默认
+ * 的 perf_event_output_forward，于是 step=0，内核在
+ * `if (!step) return 0;`（arch/arm64/kernel/hw_breakpoint.c:810）直接返回：
+ * 不摘 WCR 使能、不 arm 单步、不动 ELR。异常返回后 CPU 重试同一条指令，
+ * 又命中 → 3.7–5.0M 次异常/秒，目标进程永久冻死（共享内存里的写值恒为旧值）。
+ *
+ * 修法：命中 → 记录 → 摘掉该地址上**所有** WRP 槽的使能 → 让原指令真正
+ * 执行（TIF_SINGLESTEP + SPSR.SS 单步一条）→ 单步异常里把使能装回。
+ * 「装回」由本模块自己的用户单步钩子 hwbp_user_step_hook 完成，不依赖
+ * current->thread.debug.wps_disabled：
+ *   ★实测（2026-11-27）：照抄内核 step=1 分支写 wps_disabled 之后，单步异常
+ *     被内核 reinstall_suspended_bps 判成「不是它的」→ 直接 SIGTRAP 打死目标
+ *     （探针实测 signal 5 / si_code 未到用户态）。根因是 struct task_struct
+ *     布局不一致：本模块按 AOSP GKI 头编译，设备内核是 Xiaomi 6.12.69-4k，
+ *     CONFIG_SCHED_CLASS_EXT=y / EXT_GROUP_SCHED=y / ANDROID_WRAPFD=y 等 82 处
+ *     配置差异都会改 task_struct 布局 —— `current->thread.debug` 的偏移在设备
+ *     上指向别的字段，写进去的是别的数据（既不生效，还可能破坏无关状态）。
+ *     不受布局影响的只有：current（per-cpu）、thread_info（offset 0）、
+ *     调试寄存器本身、task_pid_nr() 这类内核函数。
+ * 代价：多注册一个 step hook。单步窗口内若任务被杀/断点被卸，挂起标记会失效——
+ * 钩子靠「该地址在硬件里已找不到槽」（wr_slots_toggle 返回 0）拒绝认领，
+ * 把这条单步交回内核处理。
+ */
+static struct step_hook g_user_step_hook;
+static void (*rw_register_user_step_hook)(struct step_hook *hook);
+static void (*rw_unregister_user_step_hook)(struct step_hook *hook);
+static int g_step_hook_ok;
+
+/* ── W/R 观察点：按「地址」而不是按「某个槽」摘/装使能 ──────────────────────
+ * 为什么不是「找到自己的槽、只改它」：同一地址允许被注册成多个断点（本模块
+ * 就是按线程各注册一份），此时硬件里会有多个人 WVR 相同的槽。按地址扫描取
+ * 第一个匹配的槽，等于 4 个 handle 都去改同一个槽，其余 3 个槽的使能没摘掉
+ * → 指令一返回又命中 → 重新变成卡死（2026-11-27 实测：-M 6 时 3.18M 次命中、
+ * 靶子挂住）。
+ * 正确做法：把**所有** WVR 等于本断点地址的槽一起摘掉，单步之后一起装回。
+ * 同地址的多个断点因此共享同一个 step-over，各自的命中计数仍是 1:1。 */
+static int wr_slots_toggle(u64 hw_addr, int enable)
+{
+	int i, n = 0, max_slots = getCpuNumWrps();
+
+	for (i = 0; i < max_slots; i++) {
+		u64 ctrl;
+
+		if (read_wb_reg(AARCH64_DBG_REG_WVR, i) != hw_addr)
+			continue;
+		ctrl = read_wb_reg(AARCH64_DBG_REG_WCR, i);
+		if (enable)
+			ctrl |= 0x1ULL;
+		else
+			ctrl &= ~0x1ULL;
+		write_wb_reg(AARCH64_DBG_REG_WCR, i, ctrl);
+		n++;
+	}
+	return n;
+}
+
+/* 是否已有本 handle 之外的单步在等这条指令（同一次异常里多槽命中时，
+ * 第一个回调负责 arm，其余只摘使能，不能重复 arm）。 */
+static int wr_step_pending_for(pid_t tid)
+{
+	int i;
+
+	for (i = 0; i < g_hwbp_nhandle; i++) {
+		struct HWBP_HANDLE_INFO *h = &g_hwbp_handles[i];
+		if (h->step_pending && h->step_tid == (int)tid)
+			return 1;
+	}
+	return 0;
+}
+
+/* 用户单步钩子：本模块 arm 的单步在这里收尾 —— 把该地址上所有槽的 WCR 使能
+ * 装回、关掉 TIF_SINGLESTEP、清 SPSR.SS，返回 HANDLED 让内核不要发 SIGTRAP。
+ * 不认领（不是我们 arm 的）就返回 ERROR，交回内核原有语义（SIGTRAP）。 */
+static int hwbp_user_step_hook(struct pt_regs *regs, unsigned long esr)
+{
+	unsigned long flags;
+	int i, handled = 0;
+	pid_t tid = (pid_t)task_pid_nr(current);
+
+	(void)esr;
+	raw_spin_lock_irqsave(&g_hwbp_lock, flags);
+	for (i = 0; i < g_hwbp_nhandle; i++) {
+		struct HWBP_HANDLE_INFO *h = &g_hwbp_handles[i];
+
+		if (!h->step_pending || h->step_tid != (int)tid)
+			continue;
+		if (wr_slots_toggle(h->wr_addr, 1) == 0) {
+			/* 断点已经不在硬件里（被 UNINST / 任务已换上下文）：
+			 * 这一条单步不是我们能收尾的，清标记后交回内核。 */
+			h->step_pending = 0;
+			continue;
+		}
+		h->step_pending = 0;
+		handled = 1;
+	}
+	raw_spin_unlock_irqrestore(&g_hwbp_lock, flags);
+
+	if (!handled)
+		return DBG_HOOK_ERROR;
+	/* TIF_SINGLESTEP 是我们自己置的（命中时不置就不 arm），这里清掉；
+	 * SPSR.SS 也清掉，否则下一条指令继续单步。 */
+	clear_thread_flag(TIF_SINGLESTEP);
+	regs->pstate &= ~DBG_SPSR_SS;
+	return DBG_HOOK_HANDLED;
+}
+
+static void wr_hit_step_over(struct HWBP_HANDLE_INFO *h, struct pt_regs *regs)
+{
+	int n;
+
+#ifdef GG_TEST_FORCE_WR_DEGRADE
+	/* 测试注入口（默认不定义）：把 -DGG_TEST_FORCE_WR_DEGRADE 打开编译，所有
+	 * W/R 命中都当「找不到槽位」走降级分支。回归项 4「降级而非卡死」靠它
+	 * 构造——否则要人为把 4 个 WRP 全占满才可能触发。 */
+	n = 0;
+#else
+	n = wr_slots_toggle(h->wr_addr, 0);
+#endif
+	if (n == 0) {
+		/* 一个槽都对不上：宁可跳过这条指令（丢一次命中），也不能冻死目标 */
+		h->status_flags |= GG_HWBP_FLAG_DEGRADED;
+		h->degrade_count++;
+		regs->pc += 4;
+		return;
+	}
+	h->wr_slot = 0;   /* 仅作诊断：该地址在当前 CPU 上有 n 个槽 */
+	if (!user_mode(regs)) {
+		/* uaccess（如目标进程 read() 往被监视缓冲里写）走内核态访问：
+		 * 不做内核单步，只摘使能。返回后内核重试这条访存指令时不再命中、
+		 * 正常提交；该断点在下一次任务切换被 perf 重装时恢复。降级但绝不冻死。 */
+		h->status_flags |= GG_HWBP_FLAG_DEGRADED;
+		h->degrade_count++;
+		return;
+	}
+
+	if (wr_step_pending_for((pid_t)task_pid_nr(current))) {
+		/* 同一次异常里已有回调 arm 了单步（同地址多断点）：使能已摘，
+		 * 让它一条单步带走，这里什么都不做，也不算降级。 */
+		return;
+	}
+
+	if (test_thread_flag(TIF_SINGLESTEP) || !g_step_hook_ok) {
+		/* 有人在单步（调试器）或单步钩子不可用：不抢单步，只摘使能。
+		 * 指令会正常执行，命中在这段窗口里丢失（置降级位让上层可见）。 */
+		h->status_flags |= GG_HWBP_FLAG_DEGRADED;
+		h->degrade_count++;
+		return;
+	}
+
+	/* 先登记再 arm，避免钩子抢在登记之前。 */
+	h->step_tid = (int)task_pid_nr(current);
+	h->step_pending = 1;
+	test_and_set_thread_flag(TIF_SINGLESTEP);
+	regs->pstate |= DBG_SPSR_SS;
+	h->status_flags |= GG_HWBP_FLAG_STEPOVER;
 }
 
 static void hwbp_handler(struct perf_event *bp,
@@ -253,6 +415,7 @@ static void hwbp_handler(struct perf_event *bp,
 	int i;
 	unsigned long flags;
 	uint64_t hook_pc;
+	int record;
 	hook_pc = 0;
 	printk_debug(KERN_INFO "hw_breakpoint HIT!!!!! bp:%px, pc:%px, id:%d\n", bp, regs->pc, bp->id);
 
@@ -261,8 +424,10 @@ static void hwbp_handler(struct perf_event *bp,
 		struct HWBP_HANDLE_INFO * hwbp_handle_info = &g_hwbp_handles[i];
 		if (hwbp_handle_info->sample_hbp != bp)
 			continue;
-		if (hwbp_handle_info->suspended)   /* 已暂停：只跳过记录 */
-			break;
+		/* ★suspended 只跳过「记录」，不能跳过「让指令过去」。原来在 X 和
+		 * 数据分支之前就 break，等于暂停期间既不挪断点也不 step-over ——
+		 * 目标会立刻冻死（实测 SUSPEND 后计数停了但进程卡死）。 */
+		record = !hwbp_handle_info->suspended;
 		/* 劫持按 handle 判定。原来的实现先读全局 g_hook_pc 就 return，
 		 * 两个后果：所有断点都跳同一个地址；且这条命中根本不进记录。
 		 * 现在 per-bp 优先，没有则回落全局默认（见 g_hook_pc_default）。 */
@@ -270,7 +435,8 @@ static void hwbp_handler(struct perf_event *bp,
 		if (!hook_pc)
 			hook_pc = (uint64_t)atomic64_read(&g_hook_pc_default);
 		if (hook_pc) {
-			hwbp_hit_user_info_callback(bp, data, regs, hwbp_handle_info);
+			if (record)
+				hwbp_hit_user_info_callback(bp, data, regs, hwbp_handle_info);
 			regs->pc = hook_pc;        /* 改 PC 即跳走，断点不会再重触发 */
 			break;
 		}
@@ -281,28 +447,31 @@ static void hwbp_handler(struct perf_event *bp,
 			 * 在 pc+4 再次命中时再挪回来。全程只读写调试寄存器。 */
 			if (hwbp_handle_info->next_instruction_attr.bp_addr == 0) {
 				/* 首次命中：先记录，再挪到 pc+4 */
-				hwbp_hit_user_info_callback(bp, data, regs, hwbp_handle_info);
-				if (set_bp_addr_directly(&hwbp_handle_info->original_attr,
-				                         hwbp_handle_info->is_32bit_task,
-				                         regs->pc, regs->pc + 4)) {
+				if (record)
+					hwbp_hit_user_info_callback(bp, data, regs, hwbp_handle_info);
+				if (bp_addr_move(hwbp_handle_info, regs->pc, regs->pc + 4)) {
 					hwbp_handle_info->next_instruction_attr.bp_addr = regs->pc + 4;
 				} else {
 					/* 挪不动就禁用断点：宁可少记录，也不能把进程锁死 */
+					hwbp_handle_info->status_flags |= GG_HWBP_FLAG_DEGRADED;
+					hwbp_handle_info->degrade_count++;
 					toggle_bp_registers_directly(&hwbp_handle_info->original_attr,
 					                             hwbp_handle_info->is_32bit_task, 0);
 				}
 			} else {
 				/* 第二次命中（pc+4）：挪回原地址，这一次不记录 */
-				if (set_bp_addr_directly(&hwbp_handle_info->original_attr,
-				                         hwbp_handle_info->is_32bit_task,
-				                         hwbp_handle_info->next_instruction_attr.bp_addr,
-				                         hwbp_handle_info->original_attr.bp_addr)) {
+				if (bp_addr_move(hwbp_handle_info,
+				                 hwbp_handle_info->next_instruction_attr.bp_addr,
+				                 hwbp_handle_info->original_attr.bp_addr)) {
 					hwbp_handle_info->next_instruction_attr.bp_addr = 0;
 				}
 			}
 		} else {
-			/* 数据断点：访问已经发生，PC 会照常前进，只需记录 */
-			hwbp_hit_user_info_callback(bp, data, regs, hwbp_handle_info);
+			/* 数据/读观察点：访问**还没发生**，必须 step-over 才有下次命中，
+			 * 否则同一条访存指令无限重入、目标冻死（见 wr_hit_step_over）。 */
+			if (record)
+				hwbp_hit_user_info_callback(bp, data, regs, hwbp_handle_info);
+			wr_hit_step_over(hwbp_handle_info, regs);
 		}
 		break;
 	}
@@ -397,6 +566,13 @@ static ssize_t OnCmdInstProcessHwbp(struct ioctl_request *hdr, char __user* buf,
 	hwbp_handle_info.original_attr.bp_len = hwbp_len;
 	hwbp_handle_info.original_attr.bp_type = hwbp_type;
 	hwbp_handle_info.original_attr.disabled = 0;
+	/* step-over 用的硬件地址 = perf 真正写进 WVR 的值（calc_hw_addr 与内核
+	 * hw_breakpoint_arch_parse 的 `hw->address &= ~alignment_mask` 对齐规则
+	 * 一致）；wr_slot/x_slot 缓存初值 -1 = 未定位。 */
+	hwbp_handle_info.wr_addr = calc_hw_addr(&hwbp_handle_info.original_attr,
+	                                        hwbp_handle_info.is_32bit_task);
+	hwbp_handle_info.wr_slot = -1;
+	hwbp_handle_info.x_slot = -1;
 
 	hwbp_handle_info.sample_hbp = x_register_user_hw_breakpoint(&hwbp_handle_info.original_attr, hwbp_handler, NULL, task);
 	if (IS_ERR((void __force *)hwbp_handle_info.sample_hbp)) {
@@ -538,6 +714,9 @@ static ssize_t OnCmdInstAllProcessHwbp(struct ioctl_request *hdr, char __user* b
 		info.original_attr.bp_len = hwbp_len;
 		info.original_attr.bp_type = hwbp_type;
 		info.original_attr.disabled = 0;
+		info.wr_addr = calc_hw_addr(&info.original_attr, info.is_32bit_task);
+		info.wr_slot = -1;
+		info.x_slot = -1;
 
 		bp = x_register_user_hw_breakpoint(&info.original_attr, hwbp_handler, NULL, tasks[i]);
 		if (IS_ERR((void __force *)bp)) {
@@ -678,14 +857,27 @@ static ssize_t OnCmdGetHwbpHitCount(struct ioctl_request *hdr, char __user* buf)
 	struct buf_layout {
 		uint64_t hit_total_count;
 		uint64_t hit_item_arr_count;
+		/* 第三项：GG_HWBP_FLAG_*（bit0=做过 step-over，bit1=出现过降级）。
+		 * 老客户端只申请 16 字节，下面按 hdr->buf_size 截断回写。 */
+		uint64_t status_flags;
 	};
 	#pragma pack()
 	struct perf_event *sample_hbp = (struct perf_event *)hdr->param1;
 	struct buf_layout user_data = {0};
+	size_t out_len = sizeof(user_data);
 	int i;
 	unsigned long flags;
 	printk_debug(KERN_INFO "CMD_GET_HWBP_HIT_COUNT\n");
 	printk_debug(KERN_INFO "sample_hbp *:%px\n", sample_hbp);
+
+	/* 回包长度按 hdr->buf_size 截断：老 agentd 的 data_size 传 0（只申请 16
+	 * 字节），必须只回前两个 u64，多写会让 copy_to_user 溢出失败。 */
+	if (hdr->buf_size == 0)
+		out_len = 2 * sizeof(uint64_t);
+	else if ((size_t)hdr->buf_size < out_len)
+		out_len = (size_t)hdr->buf_size;
+	if (out_len < 2 * sizeof(uint64_t))
+		return -EINVAL;
 
 	raw_spin_lock_irqsave(&g_hwbp_lock, flags);
 	for (i = 0; i < g_hwbp_nhandle; i++) {
@@ -693,6 +885,7 @@ static ssize_t OnCmdGetHwbpHitCount(struct ioctl_request *hdr, char __user* buf)
 		if (hwbp_handle_info->sample_hbp == sample_hbp && hwbp_handle_info->hit_arr) {
 			user_data.hit_total_count = hwbp_handle_info->hit_total_count;
 			user_data.hit_item_arr_count = hwbp_handle_info->hit_count;
+			user_data.status_flags = hwbp_handle_info->status_flags;
 			break;
 		}
 	}
@@ -700,7 +893,7 @@ static ssize_t OnCmdGetHwbpHitCount(struct ioctl_request *hdr, char __user* buf)
 	raw_spin_unlock_irqrestore(&g_hwbp_lock, flags);
 	
 	printk_debug(KERN_INFO "user_data.hit_total_count:%zu\n", user_data.hit_total_count);
-	if (x_copy_to_user((void*)buf, &user_data, sizeof(user_data))) {
+	if (x_copy_to_user((void*)buf, &user_data, out_len)) {
 		return -EINVAL;
 	}
 	return 0;
@@ -1073,6 +1266,23 @@ static int hwBreakpointProc_dev_init(void) {
 		return -EBADF;
 	}
 #endif
+
+	/* ── 用户单步钩子（W/R 观察点 step-over 的「装回」端）──────────────────
+	 * register_user_step_hook 不是 EXPORT_SYMBOL，只能 kallsyms 解析。
+	 * 解析不到不算致命：W/R 命中会退到「只摘使能、不单步」，命中在这段
+	 * 窗口里丢失（HK 侧 flags 会置 DEGRADED），但目标进程绝不会冻死。 */
+	rw_register_user_step_hook =
+		(void *)rw_sym_lookup("register_user_step_hook");
+	rw_unregister_user_step_hook =
+		(void *)rw_sym_lookup("unregister_user_step_hook");
+	if (rw_register_user_step_hook && rw_unregister_user_step_hook) {
+		memset(&g_user_step_hook, 0, sizeof(g_user_step_hook));
+		g_user_step_hook.fn = hwbp_user_step_hook;
+		rw_register_user_step_hook(&g_user_step_hook);
+		g_step_hook_ok = 1;
+	} else {
+		pr_warn("hwbp: user step hook not found, W/R watchpoint degraded\n");
+	}
 	/* 句柄表是静态数组（g_hwbp_handles / g_hwbp_nhandle），锁由
 	 * DEFINE_RAW_SPINLOCK 静态初始化，这里只需清零计数。 */
 	g_hwbp_nhandle = 0;
@@ -1138,6 +1348,13 @@ static void hwBreakpointProc_dev_exit(void) {
 #ifdef CONFIG_ANTI_PTRACE_DETECTION_MODE
 	stop_anti_ptrace_detection();
 #endif
+
+	/* 先摘单步钩子再清断点：钩子一旦还在链上而句柄表已清空，
+	 * 任何单步异常都会走到我们的空循环（无害但没必要）。 */
+	if (g_step_hook_ok && rw_unregister_user_step_hook) {
+		rw_unregister_user_step_hook(&g_user_step_hook);
+		g_step_hook_ok = 0;
+	}
 
 	clean_hwbp();
 	
