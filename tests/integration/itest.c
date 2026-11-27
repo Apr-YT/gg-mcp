@@ -281,9 +281,16 @@ int main(void) {
             if (st == 0) {
                 rwproc_hwbp_hit_item_t hits[2];
                 int real = -1;
-                int g = rwproc_hwbp_get_hits(&drv, bp_id, hits, 2, &real);
-                printf("  hwbp get_hits -> %d (real=%d)\n", g, real);
+                uint64_t hflags = ~0ULL;
+                int g = rwproc_hwbp_get_hits(&drv, bp_id, hits, 2, &real, &hflags);
+                printf("  hwbp get_hits -> %d (real=%d flags=0x%llx)\n", g, real,
+                       (unsigned long long)hflags);
                 CHECK(g == 0 && real >= 0, "hwbp GET_HIT_COUNT works");
+                /* 新模块回第三个 u64 的降级位；正常路径必须没有降级。
+                 * 老模块只回 16 字节，flags 保持初值（~0），这里不做断言。 */
+                if (hflags != ~0ULL)
+                    CHECK((hflags & RWBP_HIT_FLAG_DEGRADED) == 0,
+                          "hwbp hit flags: no degrade in normal path");
 
                 int s2 = rwproc_hwbp_stop(&drv, bp_id);
                 printf("  hwbp stop -> %d\n", s2);
