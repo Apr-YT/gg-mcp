@@ -1486,6 +1486,18 @@ static void ui_tick() {
 // ===========================================================================
 // 界面
 // ===========================================================================
+/* SameLine 不会换行：当前行剩下的宽度放不下 need_w 就另起一行，别让控件被窗口
+ * 右缘裁掉。纯摆位判断，不读也不写任何界面状态。 */
+static bool same_line_or_wrap(float need_w) {
+    const ImGuiStyle& st = ImGui::GetStyle();
+    const float right = ImGui::GetItemRectMax().x + st.ItemSpacing.x + need_w;
+    if (right <= ImGui::GetWindowPos().x + ImGui::GetWindowWidth() - st.WindowPadding.x) {
+        ImGui::SameLine();
+        return true;
+    }
+    return false;
+}
+
 static void draw_top_bar() {
     ImGui::TextUnformatted("GG-UI");
     ImGui::SameLine();
@@ -1552,6 +1564,57 @@ static void draw_top_bar() {
     ImGui::EndDisabled();
     ImGui::SameLine();
     ImGui::TextDisabled("F1");
+
+    /* ---- 第 2 行：状态带 ----
+     * 结果计数 / 翻页 / 显示上限 / 操作提示 全部集中到这里（原先散在结果表标题行，
+     * 每行都从表格高度里扣；搬上来后中列只剩表，能多出约 5 行可见）。
+     * 右侧放近场提示（ai_note）：AI 干了什么、结果集被外部改了 —— 视线不用来回跳，
+     * 也不像弹窗那样打断操作，6 秒后自己消失。 */
+    ImGui::Text("结果 %lld 条", (long long)g_app.hit_total);
+    if (g_app.hit_total > 0) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("| 第 %lld - %lld", (long long)g_app.page_offset + 1,
+                            (long long)(g_app.page_offset + (int64_t)g_app.hits.size()));
+        ImGui::SameLine();
+        ImGui::BeginDisabled(g_app.page_offset <= 0);
+        if (ImGui::Button("< 上页")) {
+            g_app.page_offset -= g_app.page_limit;
+            refresh_results(g_app.page_limit);
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        ImGui::BeginDisabled(g_app.page_offset + g_app.page_limit >= g_app.hit_total);
+        if (ImGui::Button("下页 >")) {
+            g_app.page_offset += g_app.page_limit;
+            refresh_results(g_app.page_limit);
+        }
+        ImGui::EndDisabled();
+    }
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(90);
+    /* 上限 10000 = 设备端硬顶（见 kMaxPageLimit），输出改这一行时同步 agentd。 */
+    {
+        const char* limits[] = {"200", "500", "1000", "5000", "10000"};
+        const int limit_vals[] = {200, 500, 1000, 5000, kMaxPageLimit};
+        int li = 2;
+        for (int i = 0; i < 5; i++) if (limit_vals[i] == g_app.page_limit) li = i;
+        if (ImGui::Combo("##lim", &li, limits, 5)) g_app.page_limit = limit_vals[li];
+    }
+    ImGui::SameLine();
+    ImGui::TextDisabled("显示上限");
+    same_line_or_wrap(260.0f);
+    ImGui::TextDisabled("（单击选中，双击=按当前类型读值）");
+
+    if (!g_app.ai_note.empty() && ImGui::GetTime() - g_app.ai_note_t < 6.0) {
+        /* 右对齐，但只在真放得下时才跳过去 —— 长提示在窄窗下宁可跟在后面，
+         * 也别压到左边的计数/翻页上。 */
+        const ImGuiStyle& st = ImGui::GetStyle();
+        const float need = ImGui::CalcTextSize(g_app.ai_note.c_str()).x + 60.0f;
+        const float right_x = ImGui::GetWindowWidth() - need - st.WindowPadding.x;
+        if (ImGui::GetItemRectMax().x + st.ItemSpacing.x < right_x) ImGui::SameLine(right_x);
+        else ImGui::SameLine();
+        ImGui::TextColored(ImVec4(0.95f, 0.78f, 0.32f, 1.0f), "提示: %s", g_app.ai_note.c_str());
+    }
 }
 
 static void draw_proc_panel() {
@@ -1612,7 +1675,8 @@ static void draw_search_panel() {
     if (ImGui::Button("精确搜索")) post_exact_search();
     ImGui::SameLine();
     if (ImGui::Button("区间搜索")) post_range_search();
-
+    /* 一行大约 1200px：窄窗放不下就把 refine 那组整体折下去，而不是裁掉。 */
+    same_line_or_wrap(470.0f);
     if (ImGui::Button("模糊首次扫描")) post_unknown_init();
     ImGui::SameLine();
     ImGui::TextDisabled("然后改数值，再点：");
@@ -1625,53 +1689,16 @@ static void draw_search_panel() {
     ImGui::SameLine();
     if (ImGui::Button("减")) post_refine("decreased");
     ImGui::EndDisabled();
-    ImGui::SameLine();
+
+    same_line_or_wrap(150.0f);
     if (ImGui::Button("撤销")) do_undo();
     ImGui::SameLine();
     if (ImGui::Button("清空结果")) do_clear();
-
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(90);
-    /* 上限 10000 = 设备端硬顶（见 kMaxPageLimit），输出改这一行时同步 agentd。 */
-    const char* limits[] = {"200", "500", "1000", "5000", "10000"};
-    const int limit_vals[] = {200, 500, 1000, 5000, kMaxPageLimit};
-    int li = 2;
-    for (int i = 0; i < 5; i++) if (limit_vals[i] == g_app.page_limit) li = i;
-    if (ImGui::Combo("##lim", &li, limits, 5)) g_app.page_limit = limit_vals[li];
-    ImGui::SameLine();
-    ImGui::TextDisabled("显示上限");
-
-    // AI 刚做了什么 / 结果集被外部改了 —— 不弹窗，只在搜索区下方留一句，
-    // 人的视线就在附近，能看到但不打断操作。6 秒后自动消失。
-    if (!g_app.ai_note.empty() && ImGui::GetTime() - g_app.ai_note_t < 6.0) {
-        ImGui::TextColored(ImVec4(0.95f, 0.78f, 0.32f, 1.0f), "AI: %s", g_app.ai_note.c_str());
-    }
 }
 
 static void draw_results() {
-    ImGui::Text("结果 %lld 条", (long long)g_app.hit_total);
-    if (g_app.hit_total > 0) {
-        ImGui::SameLine();
-        ImGui::TextDisabled("| 第 %lld - %lld", (long long)g_app.page_offset + 1,
-                            (long long)(g_app.page_offset + (int64_t)g_app.hits.size()));
-        ImGui::SameLine();
-        ImGui::BeginDisabled(g_app.page_offset <= 0);
-        if (ImGui::Button("< 上页")) {
-            g_app.page_offset -= g_app.page_limit;
-            refresh_results(g_app.page_limit);
-        }
-        ImGui::EndDisabled();
-        ImGui::SameLine();
-        ImGui::BeginDisabled(g_app.page_offset + g_app.page_limit >= g_app.hit_total);
-        if (ImGui::Button("下页 >")) {
-            g_app.page_offset += g_app.page_limit;
-            refresh_results(g_app.page_limit);
-        }
-        ImGui::EndDisabled();
-    }
-    ImGui::SameLine();
-    ImGui::TextDisabled("（单击选中，双击=按当前类型读值）");
-
+    // 计数 / 翻页 / 显示上限 / 操作提示都搬到顶栏状态带了（draw_top_bar 第 2 行），
+    // 这里只剩表本身：每一行标题都是从中列高度里扣的。
     if (ImGui::BeginTable("hits", 3,
                           ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders |
                           ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable |
@@ -1810,6 +1837,11 @@ static void draw_ui() {
     draw_top_bar();
     ImGui::Separator();
 
+    /* 搜索带占满整宽：它是"输入"，三栏是"浏览/操作"，把输入压在某一栏里只会让那一栏
+     * 变矮。计数/翻页/显示上限已经搬进顶栏第 2 行（状态带），这里只剩搜索本身。 */
+    draw_search_panel();
+    ImGui::Separator();
+
     const float log_h = 116.0f;
     const float content_h = ImGui::GetContentRegionAvail().y - log_h - 8.0f;
     /* 三栏宽度：**必须在画任何子窗之前**把可用总宽量下来。画完左列再 SameLine()
@@ -1833,8 +1865,6 @@ static void draw_ui() {
     ImGui::SameLine();
 
     ImGui::BeginChild("right", ImVec2(mid_w, content_h), ImGuiChildFlags_None);
-    draw_search_panel();
-    ImGui::Separator();
     draw_results();
     ImGui::EndChild();
 
