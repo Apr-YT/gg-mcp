@@ -162,6 +162,26 @@ fi
 echo "=== 4) modules_prepare ==="
 make ARCH=arm64 LLVM=1 modules_prepare -j"$(nproc)" 2>&1 | tail -4
 
+# ---------- 4.5) 强制校验：结构体布局必须等于设备真值 ----------
+# 构建树 .config 一旦漂移，模块里的编译期偏移就整体错位，而内核不会报错
+# （2026-11-27 事故：编出的 .ko 里 task_struct.pid 是 0x648，设备是 0x708）。
+# 这里用探针模块 include scripts/ko_layout_assert.h，把设备 BTF 的偏移写成
+# _Static_assert —— 不一致就编译失败，本脚本据此拒绝构建。
+echo "=== 4.5) 结构体布局强制校验（设备真值）==="
+PROBE=/root/ko-layout-probe
+rm -rf "$PROBE"; mkdir -p "$PROBE"
+printf 'obj-m += probe.o\nccflags-y += -Wno-error\n' > "$PROBE/Makefile"
+# 探针是完整模块：必须有 MODULE_LICENSE，否则 modpost 直接 error 退出。
+printf '#include <linux/module.h>\n#include "%s/scripts/ko_layout_assert.h"\nMODULE_LICENSE("GPL");\n' \
+    "$REPO" > "$PROBE/probe.c"
+if ! make ARCH=arm64 LLVM=1 KBUILD_MODPOST_WARN=1 M="$PROBE" modules \
+        > /tmp/gg_layout_probe.log 2>&1; then
+    echo "FAIL: 结构体布局与设备真值不一致 —— 构建树 .config 漂移，拒绝构建"
+    grep -m5 -E 'GG_LAYOUT|error:' /tmp/gg_layout_probe.log | sed 's/^/  /'
+    exit 1
+fi
+echo "  OK: 12 项布局与设备 BTF 一致"
+
 # ---------- 5) 编译模块 ----------
 # KBUILD_MODPOST_WARN=1：没有 Module.symvers，符号必然被报 undefined。
 # 这不影响加载 —— 内核按名字解析未定义符号，版本表为空时只警告不拒绝

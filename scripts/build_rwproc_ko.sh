@@ -47,6 +47,25 @@ echo "[build] clang: $CLANG"
 # LLVM 工具（llvm-ar/llvm-nm/ld.lld）须在 PATH
 for t in llvm-ar llvm-nm ld.lld llvm-strip; do command -v "$t" >/dev/null || { echo "[ERR] 缺 $t（LLVM 工具链不完整）"; exit 1; }; done
 
+# ---- 强制校验：结构体布局必须等于设备真值 ----
+# 构建树 .config 一旦漂移，模块里的编译期偏移就整体错位，内核不会报错
+# （2026-11-27 事故：编出的 .ko 里 task_struct.pid 是 0x648，设备是 0x708）。
+# 探针 include scripts/ko_layout_assert.h，把设备 BTF 的偏移写成 _Static_assert。
+echo "== 结构体布局强制校验（设备真值）=="
+PROBE=/root/ko-layout-probe
+rm -rf "$PROBE"; mkdir -p "$PROBE"
+printf 'obj-m += probe.o\nccflags-y += -Wno-error\n' > "$PROBE/Makefile"
+# 探针是完整模块：必须有 MODULE_LICENSE，否则 modpost 直接 error 退出。
+printf '#include <linux/module.h>\n#include "%s/scripts/ko_layout_assert.h"\nMODULE_LICENSE("GPL");\n' \
+    "$ROOT" > "$PROBE/probe.c"
+if ! make -C "$KERN_SRC" M="$PROBE" ARCH=arm64 LLVM=1 CC="$CLANG" \
+        KBUILD_MODPOST_WARN=1 modules > /tmp/gg_layout_probe.log 2>&1; then
+  echo "[ERR] 结构体布局与设备真值不一致 —— 构建树 .config 漂移，拒绝构建"
+  grep -m5 -E 'GG_LAYOUT|error:' /tmp/gg_layout_probe.log | sed 's/^/  /'
+  exit 1
+fi
+echo "  OK: 12 项布局与设备 BTF 一致"
+
 build_mod() { # $1=模块目录 $2=模块名
   local dir="$1" name="$2"
   echo "== 构建 $name =="
@@ -77,25 +96,17 @@ build_mod() { # $1=模块目录 $2=模块名
 # 2026-10-23: 模块改名 rwProcMem_module -> rwNova33（源文件名仍是 rwProcMem_module.c）。
 # 产物跟模块名走；apr_dlkm 是上游原始名，不要再产生。
 #
-# ⚠️ 这里**由脚本写 Makefile**，不依赖模块目录里那份：`build/` 整体被 .gitignore
-# 忽略，Makefile 进不了版本库（试过 git add -f，索引里就是加不进去）。如果只在
-# 本机改那一份，换机器重编就会得到 rwProcMem_module.ko，而 deploy.ps1 找的是
-# rwNova33_*.ko —— 表现为「部署成功但设备上没有内存模块」。
-# ccflags-y += -g0：不生成 DWARF（否则 .debug_* 会把 /mnt/d/... 源码路径带进 .ko）。
-# 必须在脚本里再写一遍 —— 本脚本会整体覆盖模块目录的 Makefile。
-printf 'obj-m += rwNova33.o\nrwNova33-y := rwProcMem_module.o\nccflags-y += -g0\nccflags-y += -ffile-prefix-map=$(src)=/build\n' > "$RWMEM_DIR/Makefile"
+# Makefile 的**唯一事实源是 ko/rwProcMem33/ 快照**（它入库、带完整注释）：
+# build/ 整体被 .gitignore 忽略，在里面改 Makefile 换台机器就丢（试过 git add -f，
+# 索引里加不进去）。历史上脚本自己 printf 一份、快照又有一份，导致
+# check_ko_src_sync 常态报 Makefile 漂移（2026-11-27 收口：改成直接 cp 快照版）。
+# 快照版里已含 -g0 与 -ffile-prefix-map=$(src)=/build（不生成 DWARF、重写 __FILE__）。
+cp "$ROOT/ko/rwProcMem33/rwProcMem33Module/rwProcMem_module/Makefile" "$RWMEM_DIR/Makefile"
 build_mod "$RWMEM_DIR" "rwNova33"
 # hwbp 在完整 GKI 树上会因 anti_ptrace_detection.h 的两个未使用 static 函数
-# 被 -Werror 判死（KCFLAGS 压不住内核自带的 -Werror）。它不参与本轮改名，
-# 现成的 build/ko_built/rwNova_6.12.69.ko 已验证过 ITEST ALL PASS，沿用即可。
-# hwbp 的 Makefile 同样由脚本写：anti_ptrace_detection.h 里两个未被引用的 static
-# 函数会被完整 GKI 树的 -Werror 判死，KCFLAGS 压不住（那是内核自带的），
-# 必须用模块级 ccflags-y。这份 Makefile 也在 .gitignore 的 build/ 下面。
-printf 'obj-m += hwBreakpointProc_module.o
-ccflags-y += -Wno-error
-ccflags-y += -g0
-ccflags-y += -ffile-prefix-map=$(src)=/build
-' > "$HWBP_DIR/Makefile"
+# 被 -Werror 判死（KCFLAGS 压不住内核自带的 -Werror），快照版 Makefile 里
+# 用模块级 ccflags-y += -Wno-error 解决。同样以快照为唯一事实源。
+cp "$ROOT/ko/rwProcMem33/hwBreakpointProcModule/hwBreakpointProc_module/Makefile" "$HWBP_DIR/Makefile"
 build_mod "$HWBP_DIR"  "hwBreakpointProc_module"   || echo "[WARN] hwbp 编译失败，沿用已有 rwNova_6.12.69.ko"
 
 echo "== CRC 修补（对齐设备 Xiaomi 内核的 MODVERSIONS）=="

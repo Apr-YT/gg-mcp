@@ -27,6 +27,10 @@ import sys
 # 只比源码：编译产物、第三方工具包、图片不在快照范围内。
 SRC_EXT = (".c", ".h", ".S")
 SRC_NAMES = ("Makefile",)
+# 构建生成物：*.mod.c 是 modpost 产物（含有构建机路径、模块名与 __this_module
+# 布局），每次编译都会重写；把它放进快照既没意义又会让护栏常态报漂移。
+# 2026-11-27 起从快照删除，并在比较时排除。
+GENERATED_SUFFIXES = (".mod.c", ".mod.o")
 
 SNAP_REL = os.path.join("ko", "rwProcMem33")
 WORK_REL = os.path.join("build", "rwProcMem33")
@@ -34,6 +38,8 @@ SKIP_DIRS = ("prebuilt", "assets")
 
 
 def want(name):
+    if name.endswith(GENERATED_SUFFIXES):
+        return False
     return name.endswith(SRC_EXT) or name in SRC_NAMES
 
 

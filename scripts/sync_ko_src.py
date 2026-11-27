@@ -19,12 +19,16 @@ import sys
 
 SRC_EXT = (".c", ".h", ".S")
 SRC_NAMES = ("Makefile",)
+# 与 check_ko_src_sync.py 保持一致：*.mod.c 是 modpost 生成物，不进快照。
+GENERATED_SUFFIXES = (".mod.c", ".mod.o")
 SNAP_REL = os.path.join("ko", "rwProcMem33")
 WORK_REL = os.path.join("build", "rwProcMem33")
 SKIP_DIRS = ("prebuilt", "assets")
 
 
 def want(name):
+    if name.endswith(GENERATED_SUFFIXES):
+        return False
     return name.endswith(SRC_EXT) or name in SRC_NAMES
 
 
