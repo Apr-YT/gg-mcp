@@ -42,7 +42,8 @@
 
 1 OPEN / 2 CLOSE / 3 GET_NUM_BRPS / 4 GET_NUM_WRPS / 5 INST / 6 UNINST /
 7 SUSPEND / 8 RESUME / 9 HIT_COUNT / 10 HIT_DETAIL / 11 SET_HOOK_PC /
-12 HIDE / 13 INST_ALL / 14 UNHIDE / 15 ANON_GET_FD / 16 CLEAR_HIT_BUF
+12 HIDE / 13 INST_ALL（**已下线，恒 `-EOPNOTSUPP`**） / 14 UNHIDE / 15 ANON_GET_FD /
+16 CLEAR_HIT_BUF
 
 与 `agentd/driver.h` 的 `RWBP_CMD_*` 一一对应。**加新命令只能往后追加**，
 改号等于让对端发错命令（历史上 cmd=1 偏移曾直接导致 `put_pid((struct pid*)1)`）。
@@ -84,11 +85,15 @@ make M=/mnt/d/project/workbuddy/GG-mcp/build/rwProcMem33/hwBreakpointProcModule/
   在用户单步钩子里把使能装回。不要指望内核 `reinstall_suspended_bps()` 帮忙 ——
   它只在 `debug_info->wps_disabled` 为 1 时工作，而我们**够不到那个字段**。
 - **禁止读写 `current->thread.debug`（或任何 `task_struct`/`thread_struct` 字段）**。
-  本模块按 AOSP GKI 头编译，设备内核是 Xiaomi 6.12.69-…-4k，两者 `task_struct`
-  布局不同（`CONFIG_SCHED_CLASS_EXT`/`EXT_GROUP_SCHED`/`ANDROID_WRAPFD` 等）。
-  实测把 `wps_disabled` 写到「头文件算出的偏移」会落到别的字段：单步异常被内核
-  判成「不是它的」→ SIGTRAP 打死目标（命中数停在 1）。可用且安全的是：
-  `current`、`thread_info`（offset 0）、调试寄存器、`task_pid_nr()` 等内核函数。
+  不是因为这些偏移「永远错」，而是因为它们只在**用设备 config 构建**时才对：
+  构建树一旦换成别的 config（AOSP 默认），`pid` 会从 1800 变 1608、
+  `thread` 从 3488 变 3296（`sched_class` 848→1048 多 +200，其后字段 +192，
+  **非均匀**），字段读写全部静默错位。实测把 `wps_disabled` 写到错位地址后，
+  单步异常被内核判成「不是它的」→ SIGTRAP 打死目标（命中数停在 1）。
+  可用且与构建配置无关的是：`current`、`thread_info`（offset 0）、调试寄存器、
+  导出的内核函数（**用 `__task_pid_nr_ns(t, PIDTYPE_PID, NULL)`，不要用
+  `task_pid_nr()`**——后者是 `static inline return tsk->pid`，config 漂移时
+  恒读 `pushable_tasks.prio`）。偏移校验方法与清单见 §9。
 - **摘/装使能要按地址整组做**（`wr_slots_toggle(wr_addr, ...)`），不能「找到第一个
   WVR 相等的槽就改它」：同一地址允许注册多个断点，只改一个 ⇒ 其余槽继续命中 ⇒
   又是冻死（实测同地址 4 个断点：3.18M 次命中、靶子挂住）。
@@ -99,3 +104,56 @@ make M=/mnt/d/project/workbuddy/GG-mcp/build/rwProcMem33/hwBreakpointProcModule/
   写全丢。保持它的劫持语义，别混用。
 - 回归：W len8/4/1 与非对齐、R len8/4 都要求 `命中数 == 访问次数` 且数据真正落盘；
   X 型 5/5 不得回归。探针见 `AGENTS.driver.md` 第 59/63 条。
+
+## 9. task_struct 偏移：什么时候可信、怎么校验（2026-11-27 实测）
+
+**结论**：A 类（编译期偏移）访问在本设备上**可用，但只在用设备 config 构建时可用**。
+判据是构建产物的实际偏移，不是「AOSP GKI 头」这个来源。
+
+### 9.1 已实测的对照（同一棵树、两种 config）
+
+| 字段 | AOSP 默认 config 构建 | 设备 config 构建 | 设备 BTF (`/sys/kernel/btf/vmlinux`) |
+|---|---|---|---|
+| `sizeof(task_struct)` | 4992 | 5184 | 5184 |
+| `pid` | 1608 | **1800** | 1800 |
+| `tgid` | 1612 | 1804 | 1804 |
+| `tasks` | 1400 | 1592 | 1592 |
+| `mm` | 1480 | 1672 | 1672 |
+| `real_cred` / `cred` | 2104 / 2112 | 2296 / 2304 | 2296 / 2304 |
+| `comm` | 2128 | 2320 | 2320 |
+| `group_leader` | 1672 | 1864 | 1864 |
+| `thread_node` | 1784 | 1976 | 1976 |
+| `thread` | 3296 | 3488 | 3488 |
+| `sched_class` | 848 | 1048 | 1048 |
+
+- 差异来自 `CONFIG_SCHED_CLASS_EXT=y`（引入 `dl_server` + `scx`，共 +208；
+  `sched_class` 因此在 `tasks` 之前多走 +200，其后字段整体 +192 —— **位移非均匀**）。
+- `EXT_GROUP_SCHED`、`ANDROID_WRAPFD`、`RUST*` 实测**不**改这些结构体
+  （sched_entity 320/320、file 216/216）；旧条目把它们列为元凶是错的。
+- 旧构建（`build/ko/rwNova_6.12.69.ko`，66496 字节）里 `pid` 读 0x648=1608、
+  `group_leader` 读 1672 —— 就是上表第一列，**不是设备布局**。已部署的二进制作废。
+
+### 9.2 改代码前后必须做的校验
+
+1. 构建只走 `scripts/build_hwbp_ko.sh`，且 `DEVCONF` **必须是设备 `/proc/config.gz`**
+   （当前 `/tmp/dev.config`）。脚本会 `cp` 覆盖 `/root/gki/.config` 再 `olddefconfig`；
+   任何「先用别的 config 做偏移探针/别的实验」都会污染后续模块构建。
+2. 构建后抽 `.ko` 立即数或编译一个 `offsetof` 探针，与设备 BTF 对齐（本次用
+   `pahole -C task_struct /tmp/dev.btf` + `probe.c` 的 `offsetof` 数组比对）。
+3. 只要发现 `pid` 不是 0x708（1800），**整批偏移都不可信**，不要部署。
+
+### 9.3 与 step-over 的关系（R2，2026-11-27）
+
+- `step_pending` 的归属改成 `task_struct *` 指针比较（`step_task == current`），
+  不再比 tid 数字；tid 只经 `__task_pid_nr_ns()` 取。
+- A/B（其余代码相同，仅把归属换成常量「tid=120」以模拟旧 `task_pid_nr()` 读错字段）：
+  | 场景 | 模拟旧口径 | 当前实现 |
+  |---|---|---|
+  | 2 线程 × 1 次写 | 2/2 | 2/2 |
+  | 2 线程 × 500 次写 | **501/1000** | 1000/1000 |
+  | 6 线程 × 3000 次写 | **3082/18000** | 18009/18000 |
+  丢失原因是命中线程看到「别人挂起的单步」后不 arm 自己的单步，而它的 WCR 已在
+  `wr_slots_toggle` 里被摘掉 → 后续访问不再命中，直到任务切走被 perf 重装。
+- 6×3000 的 +9（0.05%）在单线程 18000 次写时同样出现（18002），与多线程无关，
+  属高事件量下的偶发重复计数，不作为串台判据；小规模回归按 20/20 判。
+

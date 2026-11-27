@@ -3,7 +3,6 @@
 #include "api_proxy.h"
 #include "anon_channel.h"
 #include "anti_ptrace_detection.h"
-#include <linux/sched/signal.h>   /* next_thread / PIDTYPE_* */
 #include <linux/random.h>         /* get_random_u32 / get_random_long */
 #include <linux/timekeeping.h>    /* ktime_get_mono_fast_ns：调试异常上下文里安全 */
 #include <linux/math64.h>         /* div_u64 */
@@ -262,15 +261,20 @@ static bool bp_addr_move(struct HWBP_HANDLE_INFO *h, uint64_t cur_addr, uint64_t
  * 执行（TIF_SINGLESTEP + SPSR.SS 单步一条）→ 单步异常里把使能装回。
  * 「装回」由本模块自己的用户单步钩子 hwbp_user_step_hook 完成，不依赖
  * current->thread.debug.wps_disabled：
- *   ★实测（2026-11-27）：照抄内核 step=1 分支写 wps_disabled 之后，单步异常
- *     被内核 reinstall_suspended_bps 判成「不是它的」→ 直接 SIGTRAP 打死目标
- *     （探针实测 signal 5 / si_code 未到用户态）。根因是 struct task_struct
- *     布局不一致：本模块按 AOSP GKI 头编译，设备内核是 Xiaomi 6.12.69-4k，
- *     CONFIG_SCHED_CLASS_EXT=y / EXT_GROUP_SCHED=y / ANDROID_WRAPFD=y 等 82 处
- *     配置差异都会改 task_struct 布局 —— `current->thread.debug` 的偏移在设备
- *     上指向别的字段，写进去的是别的数据（既不生效，还可能破坏无关状态）。
- *     不受布局影响的只有：current（per-cpu）、thread_info（offset 0）、
- *     调试寄存器本身、task_pid_nr() 这类内核函数。
+ *   ★实测（2026-11-27，两轮）：
+ *     1) 用**非设备 config** 的构建树编出的 .ko，task_struct 是 AOSP 默认布局
+ *        （pid 1608 / group_leader 1672 / thread 3296）；设备是 pid 1800 /
+ *        group_leader 1864 / thread 3488（sched_class 848→1048 多 +200，其后
+ *        字段整体 +192，**位移非均匀**）。按头文件偏移写 thread.debug.wps_disabled
+ *        会落到别的字段 → 单步异常被内核判成「不是它的」→ SIGTRAP 打死目标。
+ *     2) 用**设备 config**（build_hwbp_ko.sh 的 DEVCONF）构建后，sizeof 与 11 个
+ *        关键字段偏移与设备 BTF **逐个相等**（清单与判据见 HWBP_INVARIANTS.md §9）。
+ *   所以纪律不是「永不碰 task_struct」，而是「**必须用设备 config 构建，并校验偏移**」。
+ *   本文件的 step-over 仍只用 current / thread_info(offset 0) / 调试寄存器 / 导出函数，
+ *   因为这些与构建配置无关，省掉一层需要持续校验的依赖。
+ *   ★不要用 task_pid_nr()：它是 static inline `return tsk->pid`，构建 config 一旦
+ *     漂移就静默读错字段（旧 .ko 实测读到 pushable_tasks.prio，普通线程恒 120）；
+ *     取 tid 一律用导出的 __task_pid_nr_ns(t, PIDTYPE_PID, NULL)。
  * 代价：多注册一个 step hook。单步窗口内若任务被杀/断点被卸，挂起标记会失效——
  * 钩子靠「该地址在硬件里已找不到槽」（wr_slots_toggle 返回 0）拒绝认领，
  * 把这条单步交回内核处理。
@@ -279,6 +283,14 @@ static struct step_hook g_user_step_hook;
 static void (*rw_register_user_step_hook)(struct step_hook *hook);
 static void (*rw_unregister_user_step_hook)(struct step_hook *hook);
 static int g_step_hook_ok;
+
+/* 取 tid 的唯一入口：用导出的 __task_pid_nr_ns（真实偏移在运行期由内核自己
+ * 算），不用 static inline 的 task_pid_nr() —— 后者在布局不一致的设备上会读
+ * 到别的字段（见上方注释）。只在进程上下文用（命中回调里不需要 tid）。 */
+static inline pid_t gg_task_tid(struct task_struct *t)
+{
+	return __task_pid_nr_ns(t, PIDTYPE_PID, NULL);
+}
 
 /* ── W/R 观察点：按「地址」而不是按「某个槽」摘/装使能 ──────────────────────
  * 为什么不是「找到自己的槽、只改它」：同一地址允许被注册成多个断点（本模块
@@ -309,14 +321,15 @@ static int wr_slots_toggle(u64 hw_addr, int enable)
 }
 
 /* 是否已有本 handle 之外的单步在等这条指令（同一次异常里多槽命中时，
- * 第一个回调负责 arm，其余只摘使能，不能重复 arm）。 */
-static int wr_step_pending_for(pid_t tid)
+ * 第一个回调负责 arm，其余只摘使能，不能重复 arm）。
+ * 归属按 task_struct 指针比：单步异常必然在同一个任务上下文里发生。 */
+static int wr_step_pending_for(struct task_struct *task)
 {
 	int i;
 
 	for (i = 0; i < g_hwbp_nhandle; i++) {
 		struct HWBP_HANDLE_INFO *h = &g_hwbp_handles[i];
-		if (h->step_pending && h->step_tid == (int)tid)
+		if (h->step_pending && h->step_task == task)
 			return 1;
 	}
 	return 0;
@@ -329,14 +342,14 @@ static int hwbp_user_step_hook(struct pt_regs *regs, unsigned long esr)
 {
 	unsigned long flags;
 	int i, handled = 0;
-	pid_t tid = (pid_t)task_pid_nr(current);
+	struct task_struct *cur = current;
 
 	(void)esr;
 	raw_spin_lock_irqsave(&g_hwbp_lock, flags);
 	for (i = 0; i < g_hwbp_nhandle; i++) {
 		struct HWBP_HANDLE_INFO *h = &g_hwbp_handles[i];
 
-		if (!h->step_pending || h->step_tid != (int)tid)
+		if (!h->step_pending || h->step_task != cur)
 			continue;
 		if (wr_slots_toggle(h->wr_addr, 1) == 0) {
 			/* 断点已经不在硬件里（被 UNINST / 任务已换上下文）：
@@ -387,7 +400,7 @@ static void wr_hit_step_over(struct HWBP_HANDLE_INFO *h, struct pt_regs *regs)
 		return;
 	}
 
-	if (wr_step_pending_for((pid_t)task_pid_nr(current))) {
+	if (wr_step_pending_for(current)) {
 		/* 同一次异常里已有回调 arm 了单步（同地址多断点）：使能已摘，
 		 * 让它一条单步带走，这里什么都不做，也不算降级。 */
 		return;
@@ -402,7 +415,7 @@ static void wr_hit_step_over(struct HWBP_HANDLE_INFO *h, struct pt_regs *regs)
 	}
 
 	/* 先登记再 arm，避免钩子抢在登记之前。 */
-	h->step_tid = (int)task_pid_nr(current);
+	h->step_task = current;
 	h->step_pending = 1;
 	test_and_set_thread_flag(TIF_SINGLESTEP);
 	regs->pstate |= DBG_SPSR_SS;
@@ -559,7 +572,7 @@ static ssize_t OnCmdInstProcessHwbp(struct ioctl_request *hdr, char __user* buf,
 		return -EINVAL;
 	}
 
-	hwbp_handle_info.task_id = pid_val;
+	hwbp_handle_info.task_id = gg_task_tid(task);
 	hwbp_handle_info.is_32bit_task = is_compat_thread(task_thread_info(task));
 	ptrace_breakpoint_init(&hwbp_handle_info.original_attr);
 	hwbp_handle_info.original_attr.bp_addr = proc_virt_addr;
@@ -621,158 +634,6 @@ out_task:
 	return ret;
 }
 
-/* 对进程全部线程批量安装硬件断点（CMD_INST_PROCESS_HWBP_ALL = 13）。
- *
- * ★ 两阶段注册：RCU 读锁内只 get_task_struct 收集引用，注册放到 RCU 外。
- *   register_user_hw_breakpoint / vmalloc 都会睡眠，放进 RCU 临界区必然
- *   scheduling while atomic → PANIC_ON_OOPS，整机重启。
- *
- * 入参：param1 = 进程 cookie（OPEN_PROCESS 返回的不透明 8 字节）、
- *       param2 = addr、param3 = (len | type << 8)
- * 出参：buf[0..4) = 注册数 N，buf[4..4+8N) = perf_event* 数组。成功返回 0。
- *
- * 槽位管理沿用本文件的 g_hwbp_nhandle 模型（与单线程 INST 同一契约），
- * 单个线程失败只跳过、不影响其余线程。 */
-static ssize_t OnCmdInstAllProcessHwbp(struct ioctl_request *hdr, char __user* buf, struct file *owner) {
-	struct pid * proc_pid_struct;
-	uint64_t proc_virt_addr = hdr->param2;
-	char hwbp_len  = hdr->param3 & 0xFF;
-	char hwbp_type = (hdr->param3 >> 8) & 0xFF;
-	pid_t pid_val;
-	struct task_struct *leader, *task;
-	struct task_struct **tasks = NULL;
-	uint64_t *bp_ids = NULL;
-	unsigned long flags;
-	int n = 0, ntasks = 0, i;
-	ssize_t ret = 0;
-
-	/* param1 是 cookie：伪造/过期句柄直接 -EINVAL，不再解引用用户给的地址 */
-	proc_pid_struct = pid_handle_lookup(hdr->param1);
-	if (!proc_pid_struct)
-		return -EINVAL;
-	pid_val = pid_nr(proc_pid_struct);
-	/* OPEN_PROCESS 的 pid 是 find_get_pid() 按 PIDTYPE_PID 关联的，
-	 * 用 PIDTYPE_TGID 在这条链上查不到；先取 task 再走 group_leader。
-	 * group_leader 的解引用同样必须在 RCU 内，取到后 get_task_struct 保活。*/
-	rcu_read_lock();
-	task = pid_task(proc_pid_struct, PIDTYPE_PID);
-	if (task && task->group_leader) {
-		leader = task->group_leader;
-		get_task_struct(leader);
-	} else {
-		leader = NULL;
-	}
-	rcu_read_unlock();
-	pid_handle_put_extra(proc_pid_struct);   /* leader 已单独持引用 */
-	if (!pid_val || !leader) {
-		printk_debug(KERN_INFO "CMD_INST_ALL pid %d leader not found\n", pid_val);
-		return -EINVAL;
-	}
-
-	tasks = (struct task_struct **)vmalloc(sizeof(*tasks) * HWBP_MAX_HANDLES);
-	if (!tasks) {
-		put_task_struct(leader);
-		return -ENOMEM;
-	}
-	bp_ids = (uint64_t *)vmalloc(sizeof(uint64_t) * HWBP_MAX_HANDLES);
-	if (!bp_ids) {
-		vfree(tasks);
-		put_task_struct(leader);
-		return -ENOMEM;
-	}
-
-	/* 阶段一：RCU 内只收集引用，不睡眠。
-	 *
-	 * ⚠ 这里不能用 for_each_thread：它展开成 `for (t = p; t != NULL; t = next_thread(t))`，
-	 *   而 next_thread 取的是 thread_group.next —— thread_group 是循环链表，
-	 *   绕一圈回到 leader，永远不会变成 NULL。只靠数量上限兜底的后果是
-	 *   同一个 task 被重复收集、重复注册断点，真机会直接 panic。
-	 *   改用 do-while，显式判断「绕回 leader」即结束。*/
-	rcu_read_lock();
-	task = leader;
-	do {
-		if (ntasks >= HWBP_MAX_HANDLES)
-			break;
-		get_task_struct(task);
-		tasks[ntasks++] = task;
-		task = next_thread(task);
-	} while (task != leader);
-	rcu_read_unlock();
-
-	printk_debug(KERN_INFO "CMD_INST_ALL pid %d: collected %d threads\n",
-		pid_val, ntasks);
-
-	/* 阶段二：RCU 外逐个注册（此处允许睡眠） */
-	for (i = 0; i < ntasks; i++) {
-		struct HWBP_HANDLE_INFO info = { 0 };
-		struct perf_event *bp;
-
-		info.task_id = task_pid_nr(tasks[i]);
-		info.is_32bit_task = is_compat_thread(task_thread_info(tasks[i]));
-		ptrace_breakpoint_init(&info.original_attr);
-		info.original_attr.bp_addr = proc_virt_addr;
-		info.original_attr.bp_len = hwbp_len;
-		info.original_attr.bp_type = hwbp_type;
-		info.original_attr.disabled = 0;
-		info.wr_addr = calc_hw_addr(&info.original_attr, info.is_32bit_task);
-		info.wr_slot = -1;
-		info.x_slot = -1;
-
-		bp = x_register_user_hw_breakpoint(&info.original_attr, hwbp_handler, NULL, tasks[i]);
-		if (IS_ERR((void __force *)bp)) {
-			printk_debug(KERN_INFO "CMD_INST_ALL tid %d register failed: %d\n",
-				task_pid_nr(tasks[i]), (int)PTR_ERR((void __force *)bp));
-			continue;	/* 单线程失败不影响其余 */
-		}
-		info.sample_hbp = bp;
-
-		/* 命中缓冲在进程上下文预分配，回调里只 memcpy */
-		info.hit_arr = vmalloc(HWBP_HIT_CAP * sizeof(struct HWBP_HIT_ITEM));
-		if (!info.hit_arr) {
-			x_unregister_hw_breakpoint(bp);
-			continue;
-		}
-		info.hit_count = 0;
-
-		info.owner_file = owner;        /* 同单线程 INST：按 fd 归属 */
-		raw_spin_lock_irqsave(&g_hwbp_lock, flags);
-		if (g_hwbp_nhandle >= HWBP_MAX_HANDLES) {
-			raw_spin_unlock_irqrestore(&g_hwbp_lock, flags);
-			vfree(info.hit_arr);
-			x_unregister_hw_breakpoint(bp);
-			continue;
-		}
-		g_hwbp_handles[g_hwbp_nhandle++] = info;
-		raw_spin_unlock_irqrestore(&g_hwbp_lock, flags);
-
-		bp_ids[n++] = (uint64_t)bp;
-	}
-
-	/* 这里回收的是「收集阶段保活」的引用；注册成功的 perf_event 各自持有
-	 * 自己的 task 引用（同单线程 INST 的说明）。★同样未实机核验。 */
-	for (i = 0; i < ntasks; i++)
-		put_task_struct(tasks[i]);
-	vfree(tasks);
-	put_task_struct(leader);          /* leader 的保活引用在收尾处还 */
-
-	if (x_copy_to_user((void*)buf, &n, sizeof(n))) {
-		vfree(bp_ids);
-		ret = -EINVAL;
-		goto out;
-	}
-	if (n > 0 && x_copy_to_user((void*)(buf + sizeof(int)), bp_ids,
-	                            n * sizeof(uint64_t))) {
-		vfree(bp_ids);
-		ret = -EINVAL;
-		goto out;
-	}
-	vfree(bp_ids);
-
-	printk_debug(KERN_INFO "CMD_INST_ALL pid %d addr %px len %d type %d -> %d/%d threads\n",
-		pid_val, (void*)proc_virt_addr, hwbp_len, hwbp_type, n, ntasks);
-out:
-	return ret;
-}
 
 static ssize_t OnCmdUninstProcessHwbp(struct ioctl_request *hdr, char __user* buf) {
 	struct perf_event * sample_hbp = (struct perf_event *)hdr->param1;
@@ -1111,7 +972,20 @@ static inline ssize_t DispatchCommand(struct ioctl_request *hdr, char __user* bu
 	case CMD_INST_PROCESS_HWBP:
 		return OnCmdInstProcessHwbp(hdr, buf, owner);
 	case CMD_INST_PROCESS_HWBP_ALL:
-		return OnCmdInstAllProcessHwbp(hdr, buf, owner);
+		/* ── 命令 13 已下线（2026-11-27）──────────────────────────────────
+		 * 原实现走 `task->group_leader` + `next_thread()` 枚举线程组。这两个
+		 * 都是编译期偏移的 inline：本模块按 AOSP GKI 头编译，设备内核
+		 * Xiaomi 6.12.69-4k 的 task_struct 在其后有 +192 位移（且非均匀：
+		 * group_leader 1672→1864、thread_node 1784→1976），于是
+		 *   - task->group_leader 实际读到 mm
+		 *   - thread_group.next 实际读到 restart_block+40
+		 * 任何一次调用都必然把 mm 当 task_struct 遍历 → oops/整机重启。
+		 * 没有安全替代品的必要：agentd 从不用它，全线程注册在用户态枚举
+		 * /proc/<pid>/task 后逐线程 OPEN→INST→CLOSE（agentd/driver.c 的
+		 * rwproc_hwbp_start_all），perf_event 本身是 per-task，效果等价。
+		 * 保留命令号只回明确错误，避免旧客户端把它当成「成功但 0 条」。 */
+		(void)owner;
+		return -EOPNOTSUPP;
 	case CMD_UNINST_PROCESS_HWBP:
 		return OnCmdUninstProcessHwbp(hdr, buf);
 	case CMD_SUSPEND_PROCESS_HWBP:

@@ -6,7 +6,6 @@
 #include <linux/errno.h>
 #include <linux/mm.h>
 #include <linux/sched.h>
-#include <linux/sched/signal.h>   /* for_each_thread */
 #include <linux/vmalloc.h>
 #include <linux/pid.h>
 #include <linux/init.h>
@@ -62,7 +61,7 @@ enum {
 	CMD_GET_HWBP_HIT_DETAIL,		// 获取硬件断点命中详细信息
 	CMD_SET_HOOK_PC,				// 设置无条件Hook跳转
 	CMD_HIDE_KERNEL_MODULE,			// 隐藏驱动
-	CMD_INST_PROCESS_HWBP_ALL,		// 13: 进程内全部线程批量注册（agentd 用）
+	CMD_INST_PROCESS_HWBP_ALL,		// 13: 【已下线】恒返回 -EOPNOTSUPP（保留号位，见下）
 	CMD_UNHIDE_KERNEL_MODULE,		// 14: 【AFEI·逃生舱】恢复模块可见性
 	CMD_ANON_GET_FD,				// 15: 在当前进程装一个匿名通道 fd（返回 fd 号）
 	CMD_CLEAR_HIT_BUF,				// 16: 清命中缓冲（param1=0 清本 fd 全部，=bp 只清一条）
@@ -147,13 +146,16 @@ struct HWBP_HANDLE_INFO {
 	uint64_t wr_addr;
 	int wr_slot;
 	int x_slot;	/* 「已摘使能、等这条指令单步过去再装回」的挂起状态。
-	 * 不用 current->thread.debug.wps_disabled 记录：本模块按 AOSP GKI 头编译，
-	 * 设备内核是 Xiaomi 6.12.69-4k（SCHED_CLASS_EXT / EXT_GROUP_SCHED /
-	 * ANDROID_WRAPFD 等配置差异会改 struct task_struct 布局），thread_struct
-	 * 的偏移在设备上不成立。step_tid 用 task_pid_nr(current)（内核函数，
-	 * 偏移永远正确）来认领本 handle 的单步。 */
+	 * 不用 current->thread.debug.wps_disabled 记录：只要构建树不是设备 config，
+	 * task_struct 位移就会静默变成 AOSP 默认布局（pid 1608 vs 设备 1800，
+	 * thread 3296 vs 3488；sched_class +200、其后 +192，非均匀），写进去是别的字段。
+	 * 认领本 handle 的单步用 task_struct 指针身份（step_task == current），
+	 * 不比 tid 数字：旧实现依赖 task_pid_nr()，它是 static inline
+	 * `return tsk->pid`，构建 config 一漂移就恒读到 pushable_tasks.prio（120），
+	 * 多线程下所有线程共用同一「tid」→ 互相认领对方挂起的单步（实测 2 线程
+	 * 各 500 次写只记到 501 次；6 线程各 3000 次只记到 3082/18000）。 */
 	int step_pending;
-	int step_tid;
+	struct task_struct *step_task;
 	uint64_t status_flags;	/* GG_HWBP_FLAG_* */
 	uint64_t degrade_count;	/* 退化：跳过命中 / 只能摘使能的次数 */
 };
