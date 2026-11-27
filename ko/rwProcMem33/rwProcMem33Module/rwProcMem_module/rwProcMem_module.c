@@ -54,8 +54,11 @@ static ssize_t OnCmdInitDeviceInfo(struct ioctl_request *hdr, char __user* buf) 
 			if(err) { break; }
 			err = init_proc_cmdline_offset(&pinit_device_info->my_auxv[0], pinit_device_info->my_auxv_size);
 			if(err) { break; }
-			err = init_proc_root_offset(pinit_device_info->my_name);
-			if(err) { break; }
+			/* 【R3 2026-11-27】原先这里跑 init_proc_root_offset(my_name)，
+			 * 为 CMD_SET_PROCESS_ROOT(10) 探测 real_cred 偏移。该命令已整段下线
+			 * （见 DispatchCommand 的 CMD_SET_PROCESS_ROOT 分支），探测一并删除：
+			 * 它按 "comm 扫描 + real_cred==cred 相消" 猜偏移，猜错就静默改错
+			 * 目标进程的 cred 字段。 */
 			err = init_task_next_offset();
 			if(err) { break; }
 			err = init_task_pid_offset(pinit_device_info->pid, pinit_device_info->tgid);
@@ -277,13 +280,6 @@ static ssize_t OnCmdGetPidList(struct ioctl_request *hdr, char __user* buf) {
 	return get_proc_pid_list(false, buf, hdr->buf_size);
 }
 
-static ssize_t OnCmdSetProcessRoot(struct ioctl_request *hdr, char __user* buf) {
-	struct pid * proc_pid_struct = (struct pid *)hdr->param1;
-	printk_debug(KERN_INFO "CMD_SET_PROCESS_ROOT\n");
-	printk_debug(KERN_INFO "proc_pid_struct*:0x%p,size:%ld\n", (void*)proc_pid_struct, sizeof(proc_pid_struct));
-	return set_process_root(proc_pid_struct);
-}
-
 static ssize_t OnCmdGetProcessRss(struct ioctl_request *hdr, char __user* buf) {
 	struct pid * proc_pid_struct = (struct pid *)hdr->param1;
 	uint64_t rss = 0;
@@ -478,7 +474,16 @@ static inline ssize_t DispatchCommand(struct ioctl_request *hdr, char __user* bu
 	case CMD_GET_PID_LIST:
 		return OnCmdGetPidList(hdr, buf);
 	case CMD_SET_PROCESS_ROOT:
-		return OnCmdSetProcessRoot(hdr, buf);
+		/* 【R3 2026-11-27 下线，与 CMD_INST_PROCESS_HWBP_ALL(13) 同处理】
+		 * 原实现按编译期偏移 +comm 扫描猜 cred 位置，然后直接改目标进程的
+		 * cred/cap_*。在设备与构建 config 不一致时（本机就踩过，task_struct
+		 * 尾部整体偏移 +192）它会静默改错字段而不是报错。
+		 * 将来若确实需要"提权"，只做**调用者自提权**：
+		 *     if (task_tgid_vnr(current) != getpid()) return -EPERM;  // 不做任意 pid
+		 *     commit_creds(prepare_kernel_cred(current));
+		 * 两者都是 EXPORT_SYMBOL，零猜测；且 commit_creds() 只作用于 current，
+		 * 天然不可能作用到别的进程。命令号 10 保留，不复用。 */
+		return -EOPNOTSUPP;
 	case CMD_GET_PROCESS_RSS:
 		return OnCmdGetProcessRss(hdr, buf);
 	case CMD_GET_PROCESS_CMDLINE_ADDR:

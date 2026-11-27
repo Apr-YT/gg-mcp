@@ -18,7 +18,6 @@
 #include "phy_mem.h"
 #include "proc_maps.h"
 #include "proc_list.h"
-#include "proc_root.h"
 #include "proc_rss.h"
 #include "proc_cmdline.h"
 #include "ver_control.h"
@@ -49,7 +48,7 @@ enum {
 	CMD_GET_PROCESS_MAPS_LIST, 		// 获取进程的内存块地址列表
 	CMD_CHECK_PROCESS_ADDR_PHY,		// 检查进程内存是否有物理内存位置
 	CMD_GET_PID_LIST,				// 获取进程PID列表
-	CMD_SET_PROCESS_ROOT,			// 提升进程权限到Root
+	CMD_SET_PROCESS_ROOT,			// 已下线：DispatchCommand 返回 -EOPNOTSUPP，命令号保留不复用
 	CMD_GET_PROCESS_RSS,			// 获取进程的物理内存占用大小
 	CMD_GET_PROCESS_CMDLINE_ADDR,	// 获取进程cmdline的内存地址
 	CMD_HIDE_KERNEL_MODULE,			// 隐藏驱动

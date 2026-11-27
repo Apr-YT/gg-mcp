@@ -1,5 +1,6 @@
 ﻿#ifndef PROC_MAPS_AUTO_OFFSET_H_
 #define PROC_MAPS_AUTO_OFFSET_H_
+#include <linux/err.h>
 #include "api_proxy.h"
 #include "ver_control.h"
 
@@ -21,6 +22,42 @@ static bool g_init_map_count_offset_success = false;
 
 static ssize_t g_vm_file_offset = 0;
 static bool g_init_vm_file_offset_success = false;
+
+/* 【R6 2026-11-27】把"找到了"折算成差值 g = found - compiled。
+ *
+ * 背景：原来两处（6.1.75+ 的 VMA_ITERATOR 分支与旧分支）都是在**扫描变量**
+ * g_vm_file_offset 上直接累加（g += 2*8 + vm_pgoff_offset + 8）。扫描变量同时
+ * 充当结果，命中一次就把 for 的递增/上界语义破坏掉；而 g_init_*_success 只在
+ * 命中后置位，所以这种错位不会报错，只会静默缓存一个错偏移。
+ *
+ * 现在：先算出候选位置相对 vma 的绝对偏移 found，再用 found 减去编译期
+ * &vma->vm_file 偏移得到 g —— 消费侧 get_vm_file() 要的正是这个修正量
+ * （accurate_offset = &vma->vm_file - vma + g）。
+ *
+ * 校验（缺一不可）：
+ *   IS_ERR_OR_NULL —— 挡 found == 0 与错误编码（找不到时不应被当成有效命中）；
+ *   指针对齐       —— arm64 上结构体里的指针字段必然 8 字节对齐，非对齐的
+ *                     候选一定是扫到了别的字段。
+ * 校验失败返回 false，调用方继续扫下一个候选，不污染 g。
+ */
+static inline bool accept_vm_file_offset(struct vm_area_struct *vma,
+                                         ssize_t accurate_offset,
+                                         int vm_pgoff_offset,
+                                         ssize_t *out_delta) {
+	ssize_t compiled = (ssize_t)((size_t)&vma->vm_file - (size_t)vma);
+	ssize_t found = accurate_offset
+	                + (ssize_t)(sizeof(void*) * 2)
+	                + (ssize_t)vm_pgoff_offset
+	                + (ssize_t)sizeof(unsigned long);
+
+	if (IS_ERR_OR_NULL((void *)(unsigned long)found)
+	    || (found & (ssize_t)(sizeof(void*) - 1)) != 0) {
+		printk_debug(KERN_INFO "init_vm_file_offset reject found:%zd\n", found);
+		return false;
+	}
+	*out_delta = found - compiled;
+	return true;
+}
 
 static int get_mytask_maps_cnt(void) {
 	struct task_struct * mytask = x_get_current();
@@ -230,12 +267,13 @@ static int init_vm_file_offset(void) {
 						addr_val2 = *(size_t*)(rp);
 
 						if (addr_val1 == 0 && addr_val2 == 0) {
-							g_vm_file_offset += sizeof(void*) * 2;
-							g_vm_file_offset += vm_pgoff_offset;
-							g_vm_file_offset += sizeof(unsigned long);
-							printk_debug(KERN_EMERG "init_vm_file_offset ok, addr_val1 == addr_val2 == 0 %zd:%d\n", g_vm_file_offset, vm_pgoff_offset);
-							is_found_vm_file_offset = 1;
-							break;
+							ssize_t delta;
+							if (accept_vm_file_offset(vma, accurate_offset, vm_pgoff_offset, &delta)) {
+								g_vm_file_offset = delta;
+								printk_debug(KERN_EMERG "init_vm_file_offset ok, addr_val1 == addr_val2 == 0 %zd:%d\n", g_vm_file_offset, vm_pgoff_offset);
+								is_found_vm_file_offset = 1;
+								break;
+							}
 						}
 
 					}
@@ -320,12 +358,13 @@ static int init_vm_file_offset(void) {
 					addr_val2 = *(size_t*)(rp);
 
 					if (addr_val1 == 0 && addr_val2 == 0) {
-						g_vm_file_offset += sizeof(void*) * 2;
-						g_vm_file_offset += vm_pgoff_offset;
-						g_vm_file_offset += sizeof(unsigned long);
-						printk_debug(KERN_EMERG "init_vm_file_offset ok, addr_val1 == addr_val2 == 0 %zd:%d\n", g_vm_file_offset, vm_pgoff_offset);
-						is_found_vm_file_offset = 1;
-						break;
+						ssize_t delta;
+						if (accept_vm_file_offset(vma, accurate_offset, vm_pgoff_offset, &delta)) {
+							g_vm_file_offset = delta;
+							printk_debug(KERN_EMERG "init_vm_file_offset ok, addr_val1 == addr_val2 == 0 %zd:%d\n", g_vm_file_offset, vm_pgoff_offset);
+							is_found_vm_file_offset = 1;
+							break;
+						}
 					}
 
 				}
