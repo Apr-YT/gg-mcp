@@ -1671,14 +1671,6 @@ static void draw_results() {
     }
     ImGui::SameLine();
     ImGui::TextDisabled("（单击选中，双击=按当前类型读值）");
-    ImGui::SameLine(ImGui::GetWindowWidth() - 400);
-    if (ImGui::Button("重新拉取")) refresh_results(g_app.page_limit);
-    ImGui::SameLine();
-    if (ImGui::Button("复制地址")) do_copy_addrs();
-    ImGui::SameLine();
-    if (ImGui::Button("导出 CSV")) do_export(true);
-    ImGui::SameLine();
-    if (ImGui::Button("导出地址")) do_export(false);
 
     if (ImGui::BeginTable("hits", 3,
                           ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders |
@@ -1719,7 +1711,12 @@ static void draw_results() {
     }
 }
 
-static void draw_actions() {
+/* 详情 / 操作栏（右列）—— 从原来"搜索与结果之间那一行"整体搬过来。
+ *
+ * 拆成三块竖排（单点 / 批量 / 结果页）：原来那一行是 >900px 的不换行横排，
+ * SameLine 不会自动折行，窄窗下必然溢出；竖排后每行都不超过 300px 的列宽。
+ * 纯布局搬迁 —— 每个按钮调的函数、禁用条件、二次确认逻辑都没动。 */
+static void draw_single_actions() {
     const bool has_sel = (g_app.hit_sel >= 0 && g_app.hit_sel < (int)g_app.hits.size());
     const uint64_t sel_addr = has_sel ? g_app.hits[g_app.hit_sel].addr : 0;
 
@@ -1728,11 +1725,9 @@ static void draw_actions() {
     if (has_sel) ImGui::Text("0x%llx", (unsigned long long)sel_addr);
     else ImGui::TextDisabled("（无）");
 
-    ImGui::SameLine();
     ImGui::SetNextItemWidth(150);
     ImGui::InputTextWithHint("##wv", "写入/冻结的值", g_app.write_input, sizeof(g_app.write_input));
 
-    ImGui::SameLine();
     ImGui::BeginDisabled(!has_sel);
     if (ImGui::Button("写入")) do_write(sel_addr);
     ImGui::SameLine();
@@ -1742,14 +1737,16 @@ static void draw_actions() {
     ImGui::SameLine();
     if (ImGui::Button("读值")) do_read_one(sel_addr);
     ImGui::EndDisabled();
+}
 
-    ImGui::SameLine();
+static void draw_batch_actions() {
+    ImGui::TextDisabled("批量（当前页前 N 条）");
+
     /* busy 时连批量也禁用：它们已经是 job，允许排队就会一次点出两批同地址冻结/写入。 */
     ImGui::BeginDisabled(g_app.hits.empty() || g_runner.busy());
     if (ImGui::Button("批量冻结前 N 条")) post_freeze_all();
     ImGui::EndDisabled();
 
-    ImGui::SameLine();
     ImGui::BeginDisabled(g_app.hits.empty() || !g_app.write_input[0] || g_runner.busy());
     if (g_app.confirm_write_all) {
         int n = (int)g_app.hits.size();
@@ -1771,9 +1768,21 @@ static void draw_actions() {
         }
     }
     ImGui::EndDisabled();
-    ImGui::SameLine();
+
     ImGui::SetNextItemWidth(90);
     ImGui::DragInt("##fl", &g_app.freeze_limit, 10.0f, 1, 5000, "N=%d");
+}
+
+/* 结果页工具：原先钉在结果表标题行右侧（SameLine(GetWindowWidth() - 400)），
+ * 靠硬编码像素定位 —— 中列变窄后必然压住左边的计数/翻页文字，所以搬到这一列。 */
+static void draw_result_tools() {
+    ImGui::TextDisabled("结果页");
+    if (ImGui::Button("重新拉取")) refresh_results(g_app.page_limit);
+    ImGui::SameLine();
+    if (ImGui::Button("复制地址")) do_copy_addrs();
+    if (ImGui::Button("导出 CSV")) do_export(true);
+    ImGui::SameLine();
+    if (ImGui::Button("导出地址")) do_export(false);
 }
 
 static void draw_log(float height) {
@@ -1803,19 +1812,42 @@ static void draw_ui() {
 
     const float log_h = 116.0f;
     const float content_h = ImGui::GetContentRegionAvail().y - log_h - 8.0f;
+    /* 三栏宽度：**必须在画任何子窗之前**把可用总宽量下来。画完左列再 SameLine()
+     * 后取 GetContentRegionAvail() 会带上光标状态，实测会把中列算宽、把右列推到窗外。 */
+    const float avail_w = ImGui::GetContentRegionAvail().x;
+    const float sp = ImGui::GetStyle().ItemSpacing.x;
+    float left_w = 300.0f;
+    float detail_w = 280.0f;
+    /* 窄窗保护：三栏放不下时先压窄左右两列，别让结果表的列宽被挤到不可读
+     * （地址 170 + 值 140 是固定宽，再窄 hex 列就没了）。分隔条留给 S3。 */
+    if (avail_w < 1200.0f) { left_w = 240.0f; detail_w = 240.0f; }
+    if (avail_w < 900.0f)  { left_w = 200.0f; detail_w = 220.0f; }
+    float mid_w = avail_w - left_w - detail_w - sp * 2.0f;
+    /* 负宽度在 ImGui 里是"剩余宽度再减"的语义，会画出鬼东西；给个下限兜住极端窗口。 */
+    if (mid_w < 240.0f) mid_w = 240.0f;
 
-    ImGui::BeginChild("left", ImVec2(300, content_h), ImGuiChildFlags_None);
+    ImGui::BeginChild("left", ImVec2(left_w, content_h), ImGuiChildFlags_None);
     draw_proc_panel();
     ImGui::EndChild();
 
     ImGui::SameLine();
 
-    ImGui::BeginChild("right", ImVec2(0, content_h), ImGuiChildFlags_None);
+    ImGui::BeginChild("right", ImVec2(mid_w, content_h), ImGuiChildFlags_None);
     draw_search_panel();
     ImGui::Separator();
-    draw_actions();
-    ImGui::Separator();
     draw_results();
+    ImGui::EndChild();
+
+    ImGui::SameLine();
+
+    /* 详情列画在结果表之后：hit_sel / 选中地址在 draw_results 里才更新，
+     * 这样"选中"与按钮可用状态当帧就对得上（原先 draw_actions 在前，晚一帧）。 */
+    ImGui::BeginChild("detail", ImVec2(detail_w, content_h), ImGuiChildFlags_None);
+    draw_single_actions();
+    ImGui::Separator();
+    draw_batch_actions();
+    ImGui::Separator();
+    draw_result_tools();
     ImGui::EndChild();
 
     ImGui::Separator();
