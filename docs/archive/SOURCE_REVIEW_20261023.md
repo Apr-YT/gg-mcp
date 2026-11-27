@@ -1,5 +1,10 @@
 # GG-MCP 源码梳理报告
 
+> **归档（历史快照）**：2026-11-27 从 `engineering/` 下沉。本文是当时那轮全量源码梳理的
+> 过程记录与逐条处置，行数/工具数/护栏数都是 2026-10-23 的值，**不要当现状使用**。
+> 现状见 [../engineering/PROJECT_MAP.md](../engineering/PROJECT_MAP.md)；
+> 当时的设计约定见 [../engineering/DESIGN.md](../engineering/DESIGN.md)。
+
 - 生成时间：2026-10-23 19:0x（GMT+8），19:30 按修复结果更新
 - 方法：**只读源码**（`server/` + `agentd/` + `shared/` + `tests/` + `scripts/`），未依赖 `docs/` 下任何文档
 - 实测动作：`scripts/build_pc.bat`、`scripts/build_ndk.bat`、`tests/unit/run_tests.bat`、stdio 冒烟、`adb devices`、`git log/status`

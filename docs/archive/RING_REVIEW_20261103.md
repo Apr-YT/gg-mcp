@@ -1,5 +1,11 @@
 # anon_ring 控制环 —— 上真机前的对抗性审查（2026-11-03）
 
+> **归档（历史快照）**：2026-11-27 从 `engineering/` 下沉。本文是 anon_ring 上线前的
+> 对抗性审查记录，其中 R-1 的修复至今仍是 `driver.c` 的现行语义；但「真机验收清单」
+> 当时未执行，后续批次已另行闭环，**不要照本文的验收步骤当待办**。
+> 现状见 [../engineering/PROJECT_MAP.md](../engineering/PROJECT_MAP.md)，环的现行行为见
+> [../engineering/DESIGN.md](../engineering/DESIGN.md) §7。
+
 审查对象：工作区未提交的「共享内存控制环」整批改动（内核 `anon_ring.h` 333 行 +
 `anon_channel.h`/`rwProcMem_module.c` 的环对接与 PF_KTHREAD 防护 + agentd
 `driver.c` 的环对端 + `--ring` 开关）。目的：这批代码只过了交叉编译，

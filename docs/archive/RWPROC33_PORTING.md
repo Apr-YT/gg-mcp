@@ -1,8 +1,11 @@
-# rwProcMem33 驱动接口适配文档
+# rwProcMem33 移植记录（原 RWPROC33_ADAPTER.md）
 
-> 来源：https://github.com/abcz316/rwProcMem33
-> 用途：替换 QX 驱动，提供无密钥门控的内存读写 + 硬件断点能力
-> 适配目标：`agentd/driver.c` 的 `gg_driver_t` 抽象层 + `agentd/watch.c` 的硬件断点
+> **归档（历史快照）**：2026-11-27 从 `engineering/RWPROC33_ADAPTER.md` 下沉并改名。
+> 处置：**现行协议契约**（33B 头、两组命令码、句柄/命中条目布局、`resp_cap` 语义）
+> 已于同批并入 [../engineering/PROTOCOL.md](../engineering/PROTOCOL.md) §2 与
+> [../engineering/DRIVER_MATRIX.md](../engineering/DRIVER_MATRIX.md)；
+> 本文保留 §一~§九 的**适配过程记录**与 §十~§十二 的**移植/踩坑原文**
+> （跨内核复用 prebuilt、KO 崩溃定位、hwbp 修复过程），供追溯，不随代码更新。
 
 ---
 
