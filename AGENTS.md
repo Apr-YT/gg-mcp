@@ -90,7 +90,7 @@ adb 在 `D:\Kiln\platform-tools\adb.exe`（已入 PATH，`where adb` 可验）�
 |---|---|---|
 | `AGENTS.driver.md` | 驱动 / 内核模块 / hwbp / 隐蔽性 | 4, 20, 21, 22, 23, 24, 27, 28, 29, 31, 32, 33, 34, 43, 56, 58, 59, 60, 61 |
 | `AGENTS.agentd.md` | 设备端 agentd / 搜索引擎 / 会话 | 1, 5, 6, 7, 8, 9, 12, 13, 14, 16, 17, 19, 26, 30, 37, 38, 40, 41, 42, 44, 45, 46, 47, 49, 50, 52, 54, 55 |
-| `AGENTS.server.md` | PC server / wire 协议 / UI | 2, 10, 11, 15, 18, 25, 35, 36, 39, 48, 51, 53, 57 |
+| `AGENTS.server.md` | PC server / wire 协议 / UI | 2, 10, 11, 15, 18, 25, 35, 36, 39, 48, 51, 53, 57, 62 |
 
 **按任务选分册（动代码前先读对应分册）**：
 - 动 ko / 驱动读路径 / hwbp / 隐蔽性 → AGENTS.driver.md
@@ -140,6 +140,10 @@ apk/ 悬浮窗 APK 与 ggtool/ UI Demo 线已于 2026-08-27 下线（commit bcdc
 旧 key，回滚步骤见 driver 册第 61 条）；仓库 11 处 key 明文改为 `<proc-key>` 占位或
 运行期读取；新增第 9 道结构护栏 `tests/unit/check_key_plaintext.py`（真 key 从 env 或
 `configs/agentd.local.conf` 读，取不到则 `[SKIP]`），结构护栏 8 → 9 道。
+同日又晚：server 册第 57 条前提被实测证伪后重写（Windows 上 listen 的 `SO_RCVBUF` 不被
+accept 继承；1MiB 单帧上限内无法构造"写必定失败"，决定成败的是客户端 sndbuf 自适应；
+d3 改为分支分类 + 有界重试 + `premise not met` 不伪装成产品失败），并新增第 62 条
+（传输类单测不用紧墙钟阈值当判据：d1 换 `conns==2`、d2 换观察窗内连接数）。
 上一条校准：2026-11-12（真机 itest 补验全绿，10-23~11-10 十批设备端改动闭环；
 新增 54/55（agentd 册：AoB pattern 上限漂移、itest 靶点构造陷阱）、56（driver 册：
 rwproc 写不 fault-in 未驻留页且返回 0）、57（server 册：test_wire_io d3 的确定性条件））。
