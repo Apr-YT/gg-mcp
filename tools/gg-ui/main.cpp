@@ -739,6 +739,7 @@ struct BatchJob {
     int         skipped = 0;        // 设备端回报的失败/跳过条数
     int         truncated = 0;      // 冻结表容量不足，未处理的条数
     std::string err;                // 批量调用整体失败原因（不发逐条回退）
+    bool        fell_back = false;  // 页起点核对失败 → 本次退回逐条
     std::vector<int> failed;        // 失败条目在本 job 内的下标（用于把地址列出来）
 };
 
@@ -774,7 +775,24 @@ static void probe_batch_failures(gg::Session* sess, BatchJob* j) {
     }
 }
 
+/* 批量前的一次核对：设备结果集第 offset 条的地址必须就是本地这一页的首条。
+ * 只比总数不够 —— 外部客户端"换一次搜索"可以做到条数相同而内容全变，
+ * 此时按设备下标批量写/冻就会打到界面上没显示的地址上。 */
+static bool bulk_window_matches(gg::Session* sess, const BatchJob* j) {
+    if (j->addrs.empty()) return false;
+    ToolResult r = call_tool(sess, "gg_get_results",
+                             json{{"offset", j->offset}, {"limit", 1}});
+    if (!r.ok || !r.data.contains("results") || !r.data["results"].is_array() ||
+        r.data["results"].empty())
+        return false;
+    const std::string a = r.data["results"][0].value("addr", std::string());
+    return strtoull(a.c_str(), nullptr, 0) == j->addrs[0];
+}
+
 static void exec_batch(gg::Session* sess, BatchJob* j) {
+    /* 页起点对不上就退回逐条：逐条打的是"界面上这一页的地址"，
+     * 这才是用户实际想操作的目标；设备端下标只在这个前提下才等价。 */
+    if (j->bulk && !bulk_window_matches(sess, j)) { j->bulk = false; j->fell_back = true; }
     if (!j->bulk) { exec_batch_per_item(sess, j); return; }
     ToolResult r = j->write
         ? call_tool(sess, "gg_set_results",
@@ -833,8 +851,10 @@ static void apply_batch(BatchJob* j) {
              (long long)j->offset + 1, (long long)j->offset + n, j->ok, n, j->value,
              j->write && j->short_n ? "（有只读页 short write，属正常）" : "");
     } else {
-        logf("[批量%s] %d/%d 成功（值=%s）%s", what, j->ok, n, j->value,
-             j->write && j->short_n ? "（有只读页 short write，属正常）" : "");
+        std::string note;
+        if (j->fell_back) note += "（页起点与设备结果集不一致，已逐条处理）";
+        if (j->write && j->short_n) note += "（有只读页 short write，属正常）";
+        logf("[批量%s] %d/%d 成功（值=%s）%s", what, j->ok, n, j->value, note.c_str());
     }
     if (j->truncated > 0) {
         /* 冻结表上限 256：尾部这些条确实没冻上，必须点名（否则以为全冻住了） */
