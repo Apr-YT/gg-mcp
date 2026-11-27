@@ -3,9 +3,10 @@
 四层：`engineering/`（活跃工程文档）、`reference/`（外部技术参考）、`research/`（逆向笔记）、
 `archive/`（历史归档，**不再维护**）。
 
-> **现状数字以 `PROJECT_MAP.md` 为准**（2026-10-23，HEAD `8bddaf5`）：52 个工具 / 46 条 wire 命令枚举
-> （有效 41）/ 15 个可执行单测 + 6 道结构护栏 / 两端均可本机编译。真机 itest 在 10-22 晚曾 ALL PASS，
-> **10-23 这轮改动未上机**。
+> **现状数字以 `PROJECT_MAP.md` 为准**（2026-11-27 复核，HEAD `c8ef957`）：62 个工具 / 57 个 `GGCMD_`
+> 枚举项（含哨兵 `GGCMD_MAX`，即 56 条命令；其中 5 条已删占位，有效 51）/ 19 个单测源（18 个可执行
+> + 1 个 `-fsyntax-only`）+ 7 道结构护栏 / 两端均可本机编译。真机 itest 最近一次全绿是 2026-11-12；
+> **2026-11-27 复核时设备 `134d2f8` 不在位，未复跑**。
 > 归档区里的数字是当时的，不当现状用。
 
 > ⚠️ `research/` 下的逆向研究笔记**仅限本仓内部使用，不外发**。
@@ -14,7 +15,7 @@
 
 | 文件 | 用途 |
 |---|---|
-| [PROJECT_MAP.md](engineering/PROJECT_MAP.md) | **现状唯一入口**：进程边界、通信链路、各模块行数、52 个工具面、构建/测试能力、当前债务。查现状先看这份。 |
+| [PROJECT_MAP.md](engineering/PROJECT_MAP.md) | **现状唯一入口**：进程边界、通信链路、各模块行数、62 个工具面、构建/测试能力、当前债务。查现状先看这份。 |
 | [DESIGN.md](engineering/DESIGN.md) | **设计说明**：信任边界、调用通路、协议约定（ABI / 混淆协商 / AUTH 门 / 单帧上限）、并发与锁层级、会话不变量、失败语义与限额表。动跨组件的东西先看这份。 |
 | [PROTOCOL.md](engineering/PROTOCOL.md) | wire 协议（20B 头 + JSON，含 AUTH 握手）与 rwproc33 驱动协议（33B 头 + read）笔记。 |
 | [ARCHITECTURE.md](engineering/ARCHITECTURE.md) | 组件划分、数据流与驱动通道的架构说明。 |
