@@ -116,8 +116,9 @@ adb 在 `D:\Kiln\platform-tools\adb.exe`（已入 PATH，`where adb` 可验）�
 apk/ 悬浮窗 APK 与 ggtool/ UI Demo 线已于 2026-08-27 下线（commit bcdcf1f，可从 git 历史恢复）。
 旧版工作区指令（apk/ggtool 时代）归档在 `docs/archive/AGENTD_HISTORY.md`。
 
-本文件最后校准：2026-11-27（部署入口统一：删除旧 `scripts\deploy.bat`，真机纪律与约定里的
-调用入口改为 `scripts\deploy.ps1`）。
+本文件最后校准：2026-11-27（真机 itest 补验全绿：冻结/回滚两条用例改为确定性判据
+（SIGSTOP + 同页哨兵）后连跑 5 轮、每轮 67 条断言全绿；同日删除旧 `scripts\deploy.bat`，
+真机纪律与约定里的调用入口统一为 `scripts\deploy.ps1`）。
 上一条校准：2026-11-12（真机 itest 补验全绿，10-23~11-10 十批设备端改动闭环；
 新增 54/55（agentd 册：AoB pattern 上限漂移、itest 靶点构造陷阱）、56（driver 册：
 rwproc 写不 fault-in 未驻留页且返回 0）、57（server 册：test_wire_io d3 的确定性条件））。
