@@ -382,3 +382,32 @@ python3 scripts/patch_ko_versions.py <DEV_KO_DIR> build/ko/*.ko
 | 源码在 Windows checkout 上带 CRLF | `build_rwproc_ko.sh` 会 `sed -i 's/\r$//'`；手工编时先处理，否则内核头解析会炸 |
 | 产物名变成 `rwProcMem_module.ko` | 模块改名 `rwNova33` 由脚本写 Makefile（`build/` 不入库，手改那份不生效） |
 
+---
+
+## 8. 部署（`scripts/deploy.ps1`）前置条件
+
+| 项 | 要求 | 说明 |
+|---|---|---|
+| PowerShell | **7+（`pwsh`）** | 脚本开头检查 `$PSVersionTable.PSVersion.Major`，<7 时打印明确提示并以退出码 **2** 结束，不进入任何部署动作 |
+| adb | 在 PATH，且设备处于 `device` 状态 | 多设备时须传 `-Serial` |
+| 设备 root | KernelSU `su` 可用 | 脚本用 `su -c` 写 `/data/adb/GG-Ghost`（该目录 shell 用户不可达） |
+| 驱动 key | 设备 `/data/adb/GG-Ghost/agentd.conf` 已有，或首次用 `-RwprocMemKey/-RwprocBpKey` 传入 | key 不入库、不打印，日志里只有长度与 md5 前 8 位 |
+| WSL（仅重编 KO 时） | 见 §7 | 部署本身不需要 WSL |
+
+### 8.1 为什么不做 Windows PowerShell 5.1 兼容
+
+不是「懒得改」，而是 5.1 与 7 的**原生命令错误模型 + 引号传参**差异会让脚本到处需要分支：
+
+1. **stderr 语义**：5.1 把原生命令（`adb`）写 stderr 的进度/提示包成
+   `NativeCommandError` 并终止管道；7 不会。部署脚本几乎每个 adb 调用都要
+   `2>&1` 收输出（`Adb-Sh` 还要从输出里解析远端 `GG_ADB_RC=`），5.1 下这些
+   全都要额外的 `try/catch` 或临时改 `$ErrorActionPreference`。
+2. **引号穿透**：`Adb-Sh` 把 `su -c "..."` 再裹一层 `sh -c '...'`，中间还夹
+   `printf "\nGG_ADB_RC=%s\n"`。5.1 在「PowerShell → adb.exe → 设备 sh」三段
+   传参时对双引号的再转义规则与 7 不同，`&&`、`$?` 会被吃掉。
+3. **实际症状**：2026-11-27 用 5.1 跑，脚本一路跑到「从设备 agentd.conf 读 key」
+   才失败并报 `缺少驱动节点 key`（真因是上面第 1 条的 NativeCommandError 被
+   `catch` 吞掉），排查成本远高于「让用户装 pwsh」。
+
+结论：**只支持 7+**，并在开头用一次显式检查把错误提前到第 0 步。
+

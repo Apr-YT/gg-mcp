@@ -1,11 +1,12 @@
 ﻿# ================= 部署编排（PC 侧 PowerShell，KO 驱动方案）=================
 # 用法:
-#   powershell -ExecutionPolicy Bypass -File scripts\deploy.ps1 [-Serial <设备>] [-SkipKo]
-#   powershell -ExecutionPolicy Bypass -File scripts\deploy.ps1 -RwprocMemKey <hex> -RwprocBpKey <hex>
+#   pwsh -File scripts\deploy.ps1 [-Serial <设备>] [-SkipKo]
+#   pwsh -File scripts\deploy.ps1 -RwprocMemKey <hex> -RwprocBpKey <hex>
 #     -RwprocMemKey/-RwprocBpKey: 驱动 proc 节点 auth key（首次部署必填；
 #     之后从设备的 agentd.conf 读回，会自动复用）
-#   powershell -ExecutionPolicy Bypass -File scripts\deploy.ps1 -GgApk "C:\Users\...\宇航员修改器.zip"
+#   pwsh -File scripts\deploy.ps1 -GgApk "C:\Users\...\宇航员修改器.zip"
 #     -GgApk: 可选，自动安装 GG 本体（支持 .apk 或含 apk 的 .zip）
+#   ⚠ 必须 PowerShell 7+（pwsh）；Windows PowerShell 5.1 不做兼容，脚本开头直接拒绝。
 param(
     [string]$Serial = "",
     [switch]$SkipKo,
@@ -21,6 +22,17 @@ $Adb = "adb"
 $DeviceArg = if ($Serial) { @("-s", $Serial) } else { @() }
 $Port = 34127
 $DevDir = "/data/adb/GG-Ghost"
+
+# 0) 运行环境前置检查：PowerShell 7+ only。
+# 为什么不做 5.1 兼容：本脚本依赖 `& adb ... 2>&1` 捕获 stderr、多层引号
+# （Adb-Sh 把 `su -c "..."` 裹进 `sh -c '...'`）以及 $LASTEXITCODE 判错。
+# 5.1 会把原生命令的 stderr 包成 NativeCommandError 终止管道，表现为跑到
+# 「读设备 agentd.conf 取 key」时才报一个与真因无关的错（2026-11-27 实测），
+# 逐处兜底的兼容成本大于收益。详见 docs/engineering/TOOLCHAIN.md §8。
+if ($PSVersionTable.PSVersion.Major -lt 7) {
+    Write-Host ("deploy.ps1 需要 PowerShell 7+（pwsh），当前是 {0}。请改用: pwsh -File scripts\deploy.ps1" -f $PSVersionTable.PSVersion) -ForegroundColor Red
+    exit 2
+}
 
 function Adb-Sh {
     param([string]$Cmd)
