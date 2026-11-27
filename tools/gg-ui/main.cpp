@@ -155,6 +155,15 @@ struct App {
     bool        confirm_write_all = false;
     double      confirm_t = 0.0;
 
+    // ---- 可拖布局（S3）----
+    // 0 表示该栏被折叠。left_mem/detail_mem 记"折叠前多宽"，供 F1 / 双击分隔条复位。
+    float       left_w = 300.0f;
+    float       left_mem = 300.0f;
+    float       detail_w = 280.0f;
+    float       detail_mem = 280.0f;
+    float       log_h = 116.0f;
+    int         seen_target_pid = 0;    // 用于"attach 成功后自动收起左栏"
+
     std::vector<std::string> log;
 
     // ---- 模块 / 指针分析（独立窗口，不挤主布局）----
@@ -1498,6 +1507,108 @@ static bool same_line_or_wrap(float need_w) {
     return false;
 }
 
+/* ---- 可拖分隔条的尺寸持久化 ----
+ * 存 gg-ui.layout，与 gg-ui.ini 同目录的独立小文件。为什么不用
+ * ImGuiSettingsHandler 挂进同一个 ini：那要写 ReadLine/WriteAll 两个回调 +
+ * 注册，约 40 行，收益只是"少一个文件"；独立文件还能白拿一条好处 ——
+ * **旧 ini 里没有这些键，天然不存在"旧值覆盖新字段"的冲突**：
+ * 文件不存在就用默认值（300 / 280 / 116、左栏展开），升级零迁移。
+ * 读失败/值越界一律夹回合法区间，坏文件最坏也就是恢复默认。 */
+static const char* kLayoutPath = "gg-ui.layout";
+
+static void save_layout() {
+    FILE* f = fopen(kLayoutPath, "w");
+    if (!f) return;
+    fprintf(f, "left %.1f\n", g_app.left_w);
+    fprintf(f, "detail %.1f\n", g_app.detail_w);
+    fprintf(f, "log %.1f\n", g_app.log_h);
+    fclose(f);
+}
+
+static void load_layout() {
+    FILE* f = fopen(kLayoutPath, "r");
+    if (!f) return;     /* 首次运行 / 从旧版本升上来：保持默认 */
+    char key[32];
+    float v = 0;
+    while (fscanf(f, "%31s %f", key, &v) == 2) {
+        if (!strcmp(key, "left")) {
+            if (v > 800.0f) v = 800.0f;
+            if (v < 0.0f) v = 0.0f;
+            g_app.left_w = v;
+            if (v > 0) g_app.left_mem = v;
+        } else if (!strcmp(key, "detail")) {
+            if (v > 800.0f) v = 800.0f;
+            if (v < 0.0f) v = 0.0f;
+            g_app.detail_w = v;
+            if (v > 0) g_app.detail_mem = v;
+        } else if (!strcmp(key, "log")) {
+            if (v > 600.0f) v = 600.0f;
+            if (v < 0.0f) v = 0.0f;
+            g_app.log_h = v;
+        }
+    }
+    fclose(f);
+}
+
+/* 折叠/展开左栏：0 与"上次宽度"之间切换。F1 与顶栏按钮共用这一条路径。 */
+static void toggle_left_panel() {
+    if (g_app.left_w > 0.5f) g_app.left_mem = g_app.left_w;
+    g_app.left_w = (g_app.left_w > 0.5f) ? 0.0f : (g_app.left_mem > 60.0f ? g_app.left_mem : 300.0f);
+}
+
+/* 竖向分隔条：拖动改宽度。sign=+1 往右变宽（左栏），sign=-1 往右变窄（右栏）。 */
+static void splitter_v(const char* id, float* w, float h, float sign, float def_w, float max_w) {
+    const float t = 6.0f;
+    ImGui::InvisibleButton(id, ImVec2(t, h));
+    const bool active = ImGui::IsItemActive();
+    const bool hovered = ImGui::IsItemHovered();
+    if (hovered || active) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+    if (active) {
+        float v = *w + ImGui::GetIO().MouseDelta.x * sign;
+        if (v < 0.0f) v = 0.0f;
+        if (v > max_w) v = max_w;
+        *w = v;
+    }
+    /* 松手时吸附：0 = 折叠，否则不小于 140（3px 的栏位既没法看也没法点）。
+     * 只在松手时吸附，拖动过程中不会被"吸"回去。 */
+    if (ImGui::IsItemDeactivated()) {
+        if (*w < 140.0f) *w = 0.0f;
+        save_layout();
+    }
+    if (hovered && ImGui::IsMouseDoubleClicked(0)) { *w = def_w; save_layout(); }
+    const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+    const float cx = (a.x + b.x) * 0.5f;
+    const ImU32 col = active ? IM_COL32(240, 200, 80, 255)
+                             : (hovered ? IM_COL32(150, 150, 150, 255) : IM_COL32(64, 64, 70, 255));
+    ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(cx - 1.0f, a.y), ImVec2(cx + 1.0f, b.y), col);
+}
+
+/* 横向分隔条：拖动改日志区高度（往上拖变高）。拖到 0 = 收起日志，条本身常驻，
+ * 所以随时能再拖回来；双击复位。 */
+static void splitter_h(const char* id, float* h_var, float w, float def_h, float max_h) {
+    const float t = 6.0f;
+    ImGui::InvisibleButton(id, ImVec2(w, t));
+    const bool active = ImGui::IsItemActive();
+    const bool hovered = ImGui::IsItemHovered();
+    if (hovered || active) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
+    if (active) {
+        float v = *h_var - ImGui::GetIO().MouseDelta.y;
+        if (v < 0.0f) v = 0.0f;
+        if (v > max_h) v = max_h;
+        *h_var = v;
+    }
+    if (ImGui::IsItemDeactivated()) {
+        if (*h_var < 32.0f) *h_var = 0.0f;
+        save_layout();
+    }
+    if (hovered && ImGui::IsMouseDoubleClicked(0)) { *h_var = def_h; save_layout(); }
+    const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+    const float cy = (a.y + b.y) * 0.5f;
+    const ImU32 col = active ? IM_COL32(240, 200, 80, 255)
+                             : (hovered ? IM_COL32(150, 150, 150, 255) : IM_COL32(64, 64, 70, 255));
+    ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(a.x, cy - 1.0f), ImVec2(b.x, cy + 1.0f), col);
+}
+
 static void draw_top_bar() {
     ImGui::TextUnformatted("GG-UI");
     ImGui::SameLine();
@@ -1554,16 +1665,29 @@ static void draw_top_bar() {
         ImGui::TextDisabled("(已响应 %d 条)", g_app.ai_cmds_done);
     }
 
-    ImGui::SameLine(ImGui::GetWindowWidth() - 250);
+    /* 右对齐按钮组：起点由"这组按钮的实际宽度"算出来，不再写死 -250。
+     * 放不下就整组换到下一行 —— 窄窗下宁可多一行，也不压住左边的目标/状态文字。 */
+    {
+        const ImGuiStyle& st = ImGui::GetStyle();
+        const float bw = ImGui::CalcTextSize("模块").x + st.FramePadding.x * 2.0f +
+                         ImGui::CalcTextSize("指针").x + st.FramePadding.x * 2.0f +
+                         ImGui::CalcTextSize("进程 (F1)").x + st.FramePadding.x * 2.0f +
+                         ImGui::CalcTextSize("刷新进程列表").x + st.FramePadding.x * 2.0f +
+                         st.ItemSpacing.x * 3.0f;
+        const float right_x = ImGui::GetWindowWidth() - st.WindowPadding.x - bw;
+        if (ImGui::GetItemRectMax().x + st.ItemSpacing.x < right_x) ImGui::SameLine(right_x);
+    }
     if (ImGui::Button("模块")) g_app.show_modules = true;
     ImGui::SameLine();
     if (ImGui::Button("指针")) g_app.show_pointer = true;
     ImGui::SameLine();
+    /* F1 的真身：与顶栏按钮共用 toggle_left_panel()，不是只画个字样。
+     * 这是左栏拖到 0 之后的第一个回入口（第二个是常驻分隔条）。 */
+    if (ImGui::Button("进程 (F1)")) toggle_left_panel();
+    ImGui::SameLine();
     ImGui::BeginDisabled(g_runner.busy());
     if (ImGui::Button("刷新进程列表")) post_refresh_procs();
     ImGui::EndDisabled();
-    ImGui::SameLine();
-    ImGui::TextDisabled("F1");
 
     /* ---- 第 2 行：状态带 ----
      * 结果计数 / 翻页 / 显示上限 / 操作提示 全部集中到这里（原先散在结果表标题行，
@@ -1823,6 +1947,9 @@ static void draw_ui() {
     // 快捷键：窗口标题里写了 F2/F3，这里必须真的响应，否则是虚假承诺。
     if (ImGui::IsKeyPressed(ImGuiKey_F2)) g_app.show_modules = !g_app.show_modules;
     if (ImGui::IsKeyPressed(ImGuiKey_F3)) g_app.show_pointer = !g_app.show_pointer;
+    /* F1 = 收起/展开进程栏。与顶栏"进程 (F1)"按钮同一条路径，
+     * 保证左栏被拖到 0 之后至少有两条明确回入口。 */
+    if (ImGui::IsKeyPressed(ImGuiKey_F1)) { toggle_left_panel(); save_layout(); }
 
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(vp->WorkPos);
@@ -1842,46 +1969,88 @@ static void draw_ui() {
     draw_search_panel();
     ImGui::Separator();
 
-    const float log_h = 116.0f;
-    const float content_h = ImGui::GetContentRegionAvail().y - log_h - 8.0f;
-    /* 三栏宽度：**必须在画任何子窗之前**把可用总宽量下来。画完左列再 SameLine()
-     * 后取 GetContentRegionAvail() 会带上光标状态，实测会把中列算宽、把右列推到窗外。 */
-    const float avail_w = ImGui::GetContentRegionAvail().x;
+    /* attach 成功后自动收起进程栏：换完目标，这一栏在接下来的搜索/改值流程里
+     * 一直是死重，而收起后中列能多出 300px 给结果。人再点"进程 (F1)"就回来。 */
+    if (g_app.target_pid != g_app.seen_target_pid) {
+        g_app.seen_target_pid = g_app.target_pid;
+        if (g_app.target_pid && g_app.left_w > 0.5f) {
+            g_app.left_mem = g_app.left_w;
+            g_app.left_w = 0.0f;
+        }
+    }
+
     const float sp = ImGui::GetStyle().ItemSpacing.x;
-    float left_w = 300.0f;
-    float detail_w = 280.0f;
-    /* 窄窗保护：三栏放不下时先压窄左右两列，别让结果表的列宽被挤到不可读
-     * （地址 170 + 值 140 是固定宽，再窄 hex 列就没了）。分隔条留给 S3。 */
-    if (avail_w < 1200.0f) { left_w = 240.0f; detail_w = 240.0f; }
-    if (avail_w < 900.0f)  { left_w = 200.0f; detail_w = 220.0f; }
-    float mid_w = avail_w - left_w - detail_w - sp * 2.0f;
-    /* 负宽度在 ImGui 里是"剩余宽度再减"的语义，会画出鬼东西；给个下限兜住极端窗口。 */
-    if (mid_w < 240.0f) mid_w = 240.0f;
+    const float sph = 6.0f;                     /* 分隔条厚度 */
+    const float avail_w = ImGui::GetContentRegionAvail().x;
+    const float avail_h = ImGui::GetContentRegionAvail().y;
+    if (g_app.log_h > avail_h - 220.0f) g_app.log_h = (avail_h > 260.0f) ? avail_h - 220.0f : 0.0f;
 
-    ImGui::BeginChild("left", ImVec2(left_w, content_h), ImGuiChildFlags_None);
-    draw_proc_panel();
-    ImGui::EndChild();
+    /* 三栏宽度：**必须在画任何子窗之前**把可用总宽量下来（画完一栏再取
+     * GetContentRegionAvail() 会带上光标状态，实测把中列算宽、把右列推到窗外）。 */
+    float left_w = g_app.left_w;
+    float detail_w = g_app.detail_w;
+    /* 窗口放不下时只压缩"有效宽度"，不改用户存的值（下次窗口变宽自动还原）。
+     * 中列保底 240：地址 170 + 值 140 是固定宽，再窄 hex 列就没了。 */
+    {
+        float spare = avail_w - left_w - detail_w - sph * 2.0f - sp * 4.0f;
+        if (spare < 240.0f) {
+            float need = 240.0f - spare;
+            const float cut_d = detail_w < need ? detail_w : need;
+            detail_w -= cut_d;
+            need -= cut_d;
+            if (need > 0) left_w = (left_w > need) ? left_w - need : 0.0f;
+        }
+    }
 
-    ImGui::SameLine();
+    const ImVec2 p0 = ImGui::GetCursorPos();      /* 内容区左上角（窗口坐标） */
+    const float content_h = avail_h - g_app.log_h - sph - sp * 2.0f;
+    float x = p0.x;
 
-    ImGui::BeginChild("right", ImVec2(mid_w, content_h), ImGuiChildFlags_None);
+    if (left_w > 0.5f) {
+        ImGui::SetCursorPos(ImVec2(x, p0.y));
+        ImGui::BeginChild("left", ImVec2(left_w, content_h), ImGuiChildFlags_None);
+        draw_proc_panel();
+        ImGui::EndChild();
+        x += left_w + sp;
+    }
+
+    /* 中列宽度 = 总量 - 已占 - 后面还要占的分隔条与详情列 */
+    const float mid_w = avail_w - (x - p0.x) - (sph + sp) -
+                        (detail_w > 0.5f ? detail_w + sp : 0.0f);
+    ImGui::SetCursorPos(ImVec2(x, p0.y));
+    splitter_v("##sp_left", &g_app.left_w, content_h, +1.0f, g_app.left_mem, 800.0f);
+    x += sph + sp;
+
+    ImGui::SetCursorPos(ImVec2(x, p0.y));
+    ImGui::BeginChild("right", ImVec2(mid_w > 240.0f ? mid_w : 240.0f, content_h),
+                      ImGuiChildFlags_None);
     draw_results();
     ImGui::EndChild();
+    x += (mid_w > 240.0f ? mid_w : 240.0f) + sp;
 
-    ImGui::SameLine();
+    ImGui::SetCursorPos(ImVec2(x, p0.y));
+    splitter_v("##sp_detail", &g_app.detail_w, content_h, -1.0f, g_app.detail_mem, 800.0f);
+    x += sph + sp;
 
     /* 详情列画在结果表之后：hit_sel / 选中地址在 draw_results 里才更新，
      * 这样"选中"与按钮可用状态当帧就对得上（原先 draw_actions 在前，晚一帧）。 */
-    ImGui::BeginChild("detail", ImVec2(detail_w, content_h), ImGuiChildFlags_None);
-    draw_single_actions();
-    ImGui::Separator();
-    draw_batch_actions();
-    ImGui::Separator();
-    draw_result_tools();
-    ImGui::EndChild();
+    if (detail_w > 0.5f) {
+        ImGui::SetCursorPos(ImVec2(x, p0.y));
+        ImGui::BeginChild("detail", ImVec2(detail_w, content_h), ImGuiChildFlags_None);
+        draw_single_actions();
+        ImGui::Separator();
+        draw_batch_actions();
+        ImGui::Separator();
+        draw_result_tools();
+        ImGui::EndChild();
+    }
 
-    ImGui::Separator();
-    draw_log(log_h);
+    /* 日志区：分隔条常驻（拖到 0 也还在），双击复位。 */
+    float max_log = avail_h - 220.0f;
+    if (max_log < 0.0f) max_log = 0.0f;   /* 窗口极矮时别把上限算成负数 */
+    ImGui::SetCursorPos(ImVec2(p0.x, p0.y + content_h + sp));
+    splitter_h("##sp_log", &g_app.log_h, avail_w, 116.0f, max_log);
+    if (g_app.log_h > 0.5f) draw_log(g_app.log_h);
 
     ImGui::End();
 
@@ -2001,6 +2170,7 @@ int main(int argc, char** argv) {
     ImGuiIO& io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
     io.IniFilename = "gg-ui.ini";     // 窗口布局落盘，下次启动保持
+    load_layout();                    // 自绘分隔条的宽高（独立小文件，见 kLayoutPath）
     ImGui::StyleColorsDark();
     load_fonts();
     {
@@ -2079,6 +2249,8 @@ int main(int argc, char** argv) {
     /* 先停 worker：正在跑的任务等它跑完，没开始的丢弃（窗口马上要销毁，
      * apply 已无意义）。必须在 imgui/D3D 清理之前 —— 任务还引用着 g_app.sess。 */
     g_runner.shutdown();
+
+    save_layout();   /* 自绘分隔条的宽高：拖拽结束已存过一次，退出再存一次兜住"没拖过"的情况 */
 
     // 标记为已关闭而不是删文件：AI 那边 gg_context 仍能看到"人最后在搜什么"，
     // 只是 running=false（shared_ctx::ui_alive 会先看 closed）。
