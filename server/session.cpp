@@ -1192,7 +1192,20 @@ json tool_ghost_swipe(Session::CallCtx& c, const json& a) {
 
 // ---- 状态/内核 ----
 json tool_self_test(Session::CallCtx& c, const json&) { return c.send(GGCMD_SELF_TEST); }
-json tool_kernel_status(Session::CallCtx& c, const json&) { return c.send(GGCMD_KERNEL_STATUS); }
+/* 内核状态（可选 op="reconnect"）。
+ * reconnect = 驱动热重连：KO 重载/回滚后**不重启 agentd** 恢复通道。失败由
+ * agentd 回明确错误码（不会静默降级成"看起来正常"），PC 侧只做透传。
+ * 不传 op（或 null）时 params 保持空对象 —— 负载与旧版逐字节一致，
+ * 老客户端拿到的仍是"只读状态"。 */
+json tool_kernel_status(Session::CallCtx& c, const json& a) {
+    if (a.contains("op") && !a["op"].is_null()) {
+        const std::string op = a["op"].is_string() ? a["op"].get<std::string>() : std::string();
+        if (op != "reconnect")
+            return c.fail(GGERR_BAD_REQUEST, "op 目前只支持 reconnect");
+        c.params["op"] = op;
+    }
+    return c.send(GGCMD_KERNEL_STATUS);
+}
 json tool_status(Session::CallCtx& c, const json&) {
     return c.ok(c.s->local_status());
 }

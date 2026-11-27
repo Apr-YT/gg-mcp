@@ -477,8 +477,13 @@ static const std::vector<ToolDef>& build() {
              "kernel-driver，warn 字段会说明。",
              json::object(), json::array()),
         tool("gg_kernel_status",
-             "内核驱动通道状态：kernel-driver / 降级层 / 自检 / 统计",
-             json::object(), json::array()),
+             "内核驱动通道状态：kernel-driver / 降级层 / 自检 / 统计。"
+             "op=\"reconnect\" 触发驱动热重连：KO 重载/回滚后不重启 agentd 用它恢复通道；"
+             "失败会返回明确错误，不会静默降级。不传 op 只读状态",
+             json{
+                 {"op", prop("string", "reconnect=驱动热重连（可选）", "\"enum\":[\"reconnect\"]")},
+             },
+             json::array()),
 
         // ---- 硬件断点监视（CE 式"什么访问了这个地址"） ----
         tool("gg_watch_set",

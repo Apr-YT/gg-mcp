@@ -262,6 +262,33 @@ int main() {
         check(fake.count() == 0, "sr2) values + offset 不发到设备");
     }
 
+    /* 12) gg_kernel_status 的 op 透传（2026-11-27）：op="reconnect" 原样下发；
+     *     不传时必须与旧版负载逐字节一致（老客户端只读状态）；非法值本地拒，
+     *     不能静默忽略 —— 否则调用方会以为"重连过了"而其实只读到旧状态。 */
+    {
+        fake.clear();
+        json r = s.call_tool("gg_kernel_status", json{{"op", "reconnect"}});
+        check(!is_error(r), "ks) op=reconnect call accepted");
+        auto q = fake.last();
+        check(q.cmd == GGCMD_KERNEL_STATUS, "ks) cmd == GGCMD_KERNEL_STATUS");
+        check(q.params.value("op", std::string()) == "reconnect", "ks) op forwarded");
+
+        fake.clear();
+        s.call_tool("gg_kernel_status", json::object());
+        q = fake.last();
+        check(q.cmd == GGCMD_KERNEL_STATUS, "ks) cmd without op");
+        check(q.params.empty(), "ks) missing op -> empty payload (old client unchanged)");
+
+        fake.clear();
+        s.call_tool("gg_kernel_status", json{{"op", nullptr}});
+        check(fake.last().params.empty(), "ks) op=null -> empty payload");
+
+        fake.clear();
+        json bad = s.call_tool("gg_kernel_status", json{{"op", "reboot"}});
+        check(is_error(bad), "ks) op=\"reboot\" -> isError");
+        check(fake.count() == 0, "ks) invalid op sends nothing to device");
+    }
+
     fake.stop();
     if (g_fails) {
         std::printf("%d assertion(s) failed\n", g_fails);
