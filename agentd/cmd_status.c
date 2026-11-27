@@ -21,8 +21,30 @@
 #include <unistd.h>   /* getuid —— device_info 里判断是否 root */
 
 void h_kernel_status(int fd, uint32_t seq, cJSON *p) {
-    cJSON *r = cJSON_CreateObject();
     gg_driver_t *d = &g_eng.drv;
+    const cJSON *opj = cJSON_GetObjectItem(p, "op");
+    const char *op = (opj && cJSON_IsString(opj) && opj->valuestring) ? opj->valuestring : "";
+    int reconnected = 0;
+    /* op=reconnect：显式重建驱动通道（KO 卸载/重载/回滚之后不必重启 agentd）。
+     * 这条分支由 main.c 分发器踢出快速通道，执行到这里时已持 g_eng.mtx。
+     * 失败一律 send_err（带 last_error），不做"返回旧状态假装没事"的降级。 */
+    if (*op) {
+        if (strcmp(op, "reconnect") == 0) {
+            int rc = driver_reconnect(d);
+            if (rc != 0) {
+                send_err(fd, GGCMD_KERNEL_STATUS, seq,
+                         rc == -GGERR_NOT_FOUND ? GGERR_NOT_FOUND : GGERR_INTERNAL,
+                         d->last_error[0] ? d->last_error : "driver reconnect failed");
+                return;
+            }
+            reconnected = 1;
+        } else {
+            send_err(fd, GGCMD_KERNEL_STATUS, seq, GGERR_BAD_REQUEST,
+                     "unknown op (supported: reconnect)");
+            return;
+        }
+    }
+    cJSON *r = cJSON_CreateObject();
     /* X3: 本 handler 经快速通道（无锁）执行, 与锁内引擎操作（搜索/attach 等）
      * 并发 —— 整型字段原子读（ARM64 对齐原子读写零额外开销）,
      * 字符串快照容忍撕裂（仅内容短暂不完整, JSON 仍合法）。 */
@@ -70,6 +92,9 @@ void h_kernel_status(int fd, uint32_t seq, cJSON *p) {
     cJSON_AddNumberToObject(r, "watch_hits", (double)w_hits);
     /* 0=ptrace 1=QX驱动 2=rwproc33驱动（见 watch.h use_driver 注释） */
     cJSON_AddNumberToObject(r, "watch_mode", (double)w_mode);
+    /* 显式重连的结果：true 表示本次调用的 op=reconnect 成功，上面的
+     * state/ko_loaded/anon 信息全部来自**重连之后**重新建立的通道。 */
+    if (reconnected) cJSON_AddBoolToObject(r, "reconnected", 1);
     send_ok(fd, GGCMD_KERNEL_STATUS, seq, r);
     cJSON_Delete(r);
 }

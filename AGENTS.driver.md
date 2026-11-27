@@ -480,6 +480,15 @@
    - 真要回滚：临时把 `RWPROC_MEM_KEY`/`RWPROC_BP_KEY` 改回旧值（并重启 agentd），
      或者直接 `insmod proc_key=<旧 key>`；**旧 key 不许写回仓库或任何入库文件**，
      用完立刻换回新值。**别以为 `ko_rollback/` 是「随时可退」的安全网。**
+   - **换完/重载完 KO，agentd 手里的 proc/anon fd 全部指向已死 inode，命令会一直失败**。
+     两条出路：重启 agentd，或调 `gg_kernel_status{"op":"reconnect"}` 热重连
+     （内部 `driver_close()` → `rwproc_attach()` → 自检 → anon fd 存活校验；
+     失败回 `GGERR_NOT_FOUND/INTERNAL` 并带明确原因，不静默降级）。热重连不动
+     `session_pid`，目标进程还活着时重连后命令直接可用；但**已装载的 hwbp 属于旧模块
+     实例，重连后要重新 `gg_watch set`**。⚠️ PC 侧工具目前不转发 `op` 参数
+     （`server/session.cpp` 的 `tool_kernel_status` 发的是空参数），要么先补一行
+     `if (a.contains("op")) c.params["op"] = a["op"];`，要么用 wire 直连发
+     `{"p":{"op":"reconnect"}}`。
    - 旧 key 曾以明文散在 11 处已跟踪文件里（AGENTS.driver.md、`docs/archive/` 五处、
      `ko/rwProcMem33/docs-afei/` 三处、`tests/bptest.c`、`tests/integration/hwbp_smoke.c`），
      2026-11-27 全部改成 `<proc-key>` 占位或运行期读取（env / argv / 设备 conf），

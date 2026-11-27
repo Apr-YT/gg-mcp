@@ -203,6 +203,13 @@ int driver_touch_swipe(gg_driver_t *d, uint32_t x1, uint32_t y1,
 
 void driver_close(gg_driver_t *d);
 
+/* 显式重连（KO 卸载/重载/回滚后不需要重启 agentd）：
+ * driver_close() → rwproc_attach() → driver_self_test() → anon fd 存活检查。
+ * 返回 0 成功；负值 GGERR_* 且 last_error 有明确原因（不静默降级）。
+ * 必须在引擎锁内调用；旧会话 pid 保留（下次访问按 pid 惰性重开进程句柄），
+ * 已装载的 hwbp 随旧模块实例消失，需要重新 gg_watch set。 */
+int driver_reconnect(gg_driver_t *d);
+
 /* 状态描述串（供 KERNEL_STATUS 输出） */
 const char *driver_state_str(int state);
 

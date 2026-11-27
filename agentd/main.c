@@ -316,7 +316,15 @@ static void dispatch(int fd, gg_wire_header_t *h, const char *payload, int *auth
      * __atomic_load 读；last_error 快照容忍撕裂（内容短暂不完整, JSON 合法）。 */
     switch (h->cmd) {
     case GGCMD_PING:           h_ping(fd, seq, p); goto fast_done;
-    case GGCMD_KERNEL_STATUS:  h_kernel_status(fd, seq, p); goto fast_done;
+    case GGCMD_KERNEL_STATUS: {
+        /* op=reconnect 要拆/重建驱动 fd 与共享环，必须走锁内路径与搜索/读写互斥；
+         * 其余（含无 op）仍是无锁只读快照，保持探活不被长搜索挡住。 */
+        const cJSON *opj = cJSON_GetObjectItem(p, "op");
+        if (opj && cJSON_IsString(opj) && opj->valuestring &&
+            strcmp(opj->valuestring, "reconnect") == 0) break;
+        h_kernel_status(fd, seq, p);
+        goto fast_done;
+    }
     case GGCMD_LIST_PROCESSES: h_list_processes(fd, seq, p); goto fast_done;
     case GGCMD_DEVICE_INFO:    h_device_info(fd, seq, p); goto fast_done;
     default: break;

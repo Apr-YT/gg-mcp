@@ -487,7 +487,16 @@ static int rwproc_open_node(gg_driver_t *d, const char *key, int want_kind) {
 static int rwproc_init_device_info(gg_driver_t *d, int fd) {
     rwproc_init_info_t info;
     memset(&info, 0, sizeof(info));
-    info.pid = (int)getpid();
+    /* pid 必须是**调用线程**的 tid，不能是 getpid()：
+     * 驱动 OnCmdInitDeviceInfo → init_task_pid_offset(pid, tgid) 会拿 current
+     * 的 task_struct 里相邻的 (pid, tgid) 字段去和这两个值比对。agentd 的
+     * 命令都在每连接的 pthread 上执行，那里 current->pid == tid != tgid ——
+     * 传 getpid() 永远匹配不上，INIT 返回 -ENOENT。
+     * 表现（2026-11-27 真机）：进程启动时主线程 INIT 成功（tid==pid），之后
+     * 内核侧偏移已缓存所以健康通道重连也过；但"进程先起、KO 后加载"时重连跑在
+     * 连接线程且偏移未初始化 → 每次都 -ENOENT，只能重启 agentd。
+     * 传 gettid() 在主线程上与原行为完全等价（tid==pid），在 pthread 上才正确。 */
+    info.pid = (int)gettid();
     info.tgid = (int)getpid();
     char comm[17] = "";
     FILE *cf = fopen("/proc/self/comm", "r");
@@ -969,8 +978,7 @@ ssize_t driver_write(gg_driver_t *d, pid_t pid, uint64_t addr, const void *buf, 
     }
 }
 
-void driver_close(gg_driver_t *d) {
-    {
+void driver_close(gg_driver_t *d) {    {
         if (d->rwproc_handle) {
             rwproc_call(d, d->rwproc_mem_fd, RWPROC_CMD_CLOSE_PROCESS,
                         d->rwproc_handle, 0, 0, NULL, 0);
@@ -986,6 +994,70 @@ void driver_close(gg_driver_t *d) {
         d->rwproc_bp_anon_fd = -1;
         return;
     }
+}
+
+/* 显式重连：KO 卸载/重载/回滚之后，agentd 手里的 proc/anon fd 全指向已死 inode，
+ * 所有命令失败到进程重启为止。本函数按启动时同一顺序重建整条通道：
+ *   driver_close()      —— 幂等：关进程句柄、拆共享环、关两个 fd
+ *   rwproc_attach()     —— 开节点 + INIT_DEVICE_INFO + 升级 anon 通道 + 隐藏模块
+ *   driver_self_test()  —— 跨进程回环读，验证通道真的通
+ *   anon fd 存活检查    —— fcntl(F_GETFD)，确认匿名通道 fd 仍有效
+ * 每一步失败都置 state=ST_UNAVAILABLE 并写明确的 last_error —— 不允许"看起来还能用"。
+ *
+ * ⚠️ 必须持 g_eng.mtx 调用（会换 fd / 拆环 / 改 state，搜索线程不能并发用旧 fd）。
+ * ⚠️ 旧会话的进程句柄会随 driver_close 关闭，但 g_eng.session_pid 保留：下一次
+ *    driver_read 会按 pid 惰性重开句柄，所以目标进程还活着时重连后命令直接可用，
+ *    不必重新 attach。已装载的 hwbp 属于旧模块实例，重连后要重新 gg_watch set。 */
+int driver_reconnect(gg_driver_t *d) {
+    char old_err[sizeof(d->last_error)];
+    snprintf(old_err, sizeof(old_err), "%s", d->last_error);
+    log_msg("driver reconnect: closing old channel (state=%s, last_error=%s)",
+            driver_state_str(d->state), old_err[0] ? old_err : "-");
+
+    driver_close(d);
+    /* driver_close 只收 fd/环/handle；把"看起来还连着"的残留状态一并清掉，
+     * 否则重连失败后 kernel_status 仍会显示旧的 ko_loaded / 节点描述。 */
+    d->rwproc_pid = -1;
+    d->ko_loaded = 0;
+    d->state = ST_UNAVAILABLE;
+    d->ko_module[0] = 0;
+    d->ko_file[0] = 0;
+    d->ko_version[0] = 0;
+    d->last_error[0] = 0;
+
+    int rc = rwproc_attach(d);
+    if (rc != 0) {
+        d->state = ST_UNAVAILABLE;
+        d->ko_loaded = 0;
+        if (!d->last_error[0])
+            set_err(d, "reconnect: driver node not found (KO not loaded? load it first)");
+        log_msg("driver reconnect FAILED (attach): %s", d->last_error);
+        return rc;
+    }
+    /* 节点与 INIT 已过，再验通道（会置 state/ko_loaded） */
+    int st = driver_self_test(d);
+    if (st <= 0) {
+        d->state = ST_UNAVAILABLE;
+        d->ko_loaded = 0;
+        snprintf(d->last_error, sizeof(d->last_error),
+                 "reconnect: node opened but self-test failed (driver unresponsive)");
+        log_msg("driver reconnect FAILED (self-test): %s", d->last_error);
+        return -GGERR_INTERNAL;
+    }
+    /* 匿名通道：升级成功就必须真的可用；升级失败属回落 proc read（功能仍通），
+     * 只记日志不判死。 */
+    if (d->rwproc_anon_fd >= 0 && fcntl(d->rwproc_anon_fd, F_GETFD) < 0) {
+        d->state = ST_UNAVAILABLE;
+        d->ko_loaded = 0;
+        snprintf(d->last_error, sizeof(d->last_error),
+                 "reconnect: anon fd %d invalid after attach (%s)",
+                 d->rwproc_anon_fd, strerror(errno));
+        log_msg("driver reconnect FAILED (anon fd): %s", d->last_error);
+        return -GGERR_INTERNAL;
+    }
+    log_msg("driver reconnect OK: %s, self-test channel OK, anon fd mem=%d bp=%d",
+            d->ko_file, d->rwproc_anon_fd, d->rwproc_bp_anon_fd);
+    return 0;
 }
 
 const char *driver_state_str(int state) {
