@@ -789,6 +789,13 @@
      还在内存里 —— 该模块是 11-12 关开关那版编的，没有 `CMD_ANON_GET_FD`。
      隐藏模块 `rmmod` 按名找不到，必须重启后再 insmod。）
    - `run_itest.ps1` → `ITEST ALL PASS`（hwbp INST / GET_HIT_COUNT / UNINST 真实执行）。
+
+   ⚠ 上面这组读数来自 **B2 对齐之前**那一版（agentd 传 `ioctl(fd, 33, …)`、驱动只有
+   一条闸门）。对齐之后（驱动两条比较 + agentd 传 `rd`）**尚未上机**，需要重跑
+   `deploy.ps1` → `run_itest.ps1` → `run_hwbp_smoke.ps1`，重点看：
+   T19（proc 双 fd 关一个另一个存活）、T20–T22（匿名双 fd：两条通道独立、
+   A 清不掉 B、关 A 后 B 仍能命中）。T20–T22 是本轮新增用例，代码已编译通过，
+   但没有上机结果就不算验证。
    - `run_hwbp_smoke.ps1` → T01–T18 全 PASS（含 T15 `buf_size` 回绕、T16
      `SET_HOOK_PC` per-handle 作用域、T17 CLEAR_HIT_BUF、T18 双 fd）；
      **T19 未取得结果** —— 该轮跑到 T18 后设备从 adb 掉线，T19（关一个 fd 后另一个

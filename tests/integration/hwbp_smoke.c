@@ -30,6 +30,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -52,6 +53,7 @@
 #define CMD_GET_HIT_DETAIL      RWBP_CMD_GET_HWBP_HIT_DETAIL
 #define CMD_SET_HOOK_PC         RWBP_CMD_SET_HOOK_PC
 #define CMD_CLEAR_HIT_BUF       RWBP_CMD_CLEAR_HIT_BUF
+#define CMD_ANON_GET_FD         RWBP_CMD_ANON_GET_FD
 
 #define PARAM3(len, type) ((uint64_t)((len) & 0xFF) | ((uint64_t)(type) << 8))
 #define HIT_ITEM_SZ 312u             /* HWBP_HIT_ITEM: 3×u64 + my_user_pt_regs(36×u64) */
@@ -129,6 +131,57 @@ static int hit_counts(int fd, uint64_t bp, uint64_t *total, uint64_t *items)
     if (total) *total = c[0];
     if (items) *items = c[1];
     return (int)r;
+}
+
+/* 匿名通道版本：同一条命令走 ioctl。
+ * cmd 传「本次可用缓冲区总长度」（REQ_HDR_SZ + payload），与 proc 的 read(fd,buf,size)
+ * 同语义 —— 驱动侧用它做 `buf_size > size - 头` 的回绕安全比较。传死 33 会让
+ * 带 payload 的命令在驱动侧直接 -EINVAL。 */
+static ssize_t anon_call(int fd, int cmd, uint64_t p1, uint64_t p2, uint64_t p3,
+                         size_t buf_size, void *out, size_t out_cap)
+{
+    rwproc_request_t h;
+    size_t cap = (buf_size > out_cap) ? buf_size : out_cap;
+    size_t total = REQ_HDR_SZ + cap;
+    long r;
+    int e;
+
+    if (total > sizeof(g_buf)) return -EINVAL;
+
+    memset(&h, 0, sizeof(h));
+    h.cmd = (char)cmd;
+    h.param1 = p1; h.param2 = p2; h.param3 = p3;
+    h.buf_size = (uint64_t)buf_size;
+
+    memset(g_buf, 0, total);
+    memcpy(g_buf, &h, REQ_HDR_SZ);
+
+    errno = 0;
+    r = ioctl(fd, (unsigned long)total, g_buf);
+    e = errno;
+    g_last_errno = e;
+    if (r < 0) return -(ssize_t)e;
+    if (out && out_cap) memcpy(out, g_buf + REQ_HDR_SZ, out_cap);
+    return r;
+}
+
+static int anon_hit_counts(int fd, uint64_t bp, uint64_t *total, uint64_t *items)
+{
+    uint64_t c[2] = {0, 0};
+    ssize_t r = anon_call(fd, CMD_GET_HIT_COUNT, bp, 0, 0, 16, c, 16);
+    if (total) *total = c[0];
+    if (items) *items = c[1];
+    return (int)r;
+}
+
+/* 同 wait_hits，走匿名通道 */
+static void anon_wait_hits(int fd, uint64_t bp, uint64_t *total, uint64_t *items)
+{
+    for (int i = 0; i < 60; i++) {
+        anon_hit_counts(fd, bp, total, items);
+        if (*items > 0) break;
+        usleep(50000);
+    }
 }
 
 /* 靶子进程：断裂点绝不能装在"发命令的同一个 task"上 —— 实测（新旧 KO 都一样）
@@ -575,6 +628,73 @@ chain_done:
 
             bp_call(f2, CMD_UNINST_PROCESS_HWBP, bp2, 0, 0, 0, 0, NULL, 0);
             bp_call(f2, CMD_CLOSE_PROCESS, c2, 0, 0, 0, 0, NULL, 0);
+
+            /* ---------- T20-T22：匿名通道双 fd（owner 隔离 + release 回收）----------
+             * 这两条是「B1 是前置条件」的验收：owner 必须是每条通道唯一的令牌
+             * （anon_inode_getfile 造出的 filp），不能是 NULL/通配。
+             * 判据只有一句：两个通道各装断点，A 清不掉 B 的。 */
+            {
+                int f3 = open(g_node, O_RDONLY);
+                ssize_t a1 = bp_call(f2, CMD_ANON_GET_FD, 0, 0, 0, 0, 0, NULL, 0);
+                ssize_t a2 = (f3 >= 0) ? bp_call(f3, CMD_ANON_GET_FD, 0, 0, 0, 0, 0, NULL, 0) : -1;
+                char det[224];
+
+                snprintf(det, sizeof(det), "a1=%zd a2=%zd", a1, a2);
+                chk(20, "anon: two independent channels",
+                    a1 >= 0 && a2 >= 0 && a1 != a2, 0, det);
+
+                if (a1 >= 0 && a2 >= 0) {
+                    uint64_t h1 = 0, h2 = 0, bp1a = 0, bp2a = 0;
+                    anon_call((int)a1, CMD_OPEN_PROCESS, (uint64_t)g_child, 0, 0, 8, &h1, 8);
+                    anon_call((int)a2, CMD_OPEN_PROCESS, (uint64_t)g_child, 0, 0, 8, &h2, 8);
+                    anon_call((int)a1, CMD_INST_PROCESS_HWBP, h1,
+                              (uint64_t)(uintptr_t)&child_hit_fn,
+                              PARAM3(4, HW_BP_TYPE_X), 8, &bp1a, 8);
+                    anon_call((int)a2, CMD_INST_PROCESS_HWBP, h2,
+                              (uint64_t)(uintptr_t)&child_hit_fn2,
+                              PARAM3(4, HW_BP_TYPE_X), 8, &bp2a, 8);
+
+                    /* 越权：a1 去清 a2 的 hook_pc。param1=0 是"清除"，误成功也无害，
+                     * 不会把靶子的 PC 改到别处。 */
+                    ssize_t cross = anon_call((int)a1, CMD_SET_HOOK_PC, 0, bp2a, 0, 0, NULL, 0);
+
+                    poke_child('x');
+                    uint64_t t1 = 0, i1 = 0;
+                    anon_wait_hits((int)a1, bp1a, &t1, &i1);
+                    poke_child('y');
+                    uint64_t t2 = 0, i2 = 0;
+                    anon_wait_hits((int)a2, bp2a, &t2, &i2);
+
+                    /* a1 清自己全部：a2 的命中条目必须原样留着 */
+                    anon_call((int)a1, CMD_CLEAR_HIT_BUF, 0, 0, 0, 0, NULL, 0);
+                    uint64_t t1b = 0, i1b = 0, t2b = 0, i2b = 0;
+                    anon_hit_counts((int)a1, bp1a, &t1b, &i1b);
+                    anon_hit_counts((int)a2, bp2a, &t2b, &i2b);
+                    snprintf(det, sizeof(det),
+                             "cross=%lld i1=%llu i2=%llu after(a1:i1=%llu a2:i2=%llu)",
+                             (long long)cross, (unsigned long long)i1, (unsigned long long)i2,
+                             (unsigned long long)i1b, (unsigned long long)i2b);
+                    chk(21, "anon dual-fd: A cannot clear B",
+                        cross == -EINVAL && i1 > 0 && i2 > 0 && i1b == 0 && i2b > 0, 0, det);
+
+                    /* 关 a1：它的断点该被 release 回收，a2 的不能被误伤 */
+                    close((int)a1);
+                    poke_child('y');
+                    uint64_t t3 = 0, i3 = 0;
+                    anon_wait_hits((int)a2, bp2a, &t3, &i3);
+                    uint64_t t4 = 0, i4 = 0;
+                    anon_hit_counts((int)a2, bp2a, &t4, &i4);
+                    snprintf(det, sizeof(det), "after_close_a1: total=%llu items=%llu",
+                             (unsigned long long)t4, (unsigned long long)i4);
+                    chk(22, "anon release: other channel survives", i3 > 0, 0, det);
+
+                    anon_call((int)a2, CMD_UNINST_PROCESS_HWBP, bp2a, 0, 0, 0, NULL, 0);
+                    anon_call((int)a2, CMD_CLOSE_PROCESS, h2, 0, 0, 0, NULL, 0);
+                    close((int)a2);
+                }
+                if (f3 >= 0) close(f3);
+            }
+
             close(f2);
         }
     }
