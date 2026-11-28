@@ -363,10 +363,12 @@ static ssize_t rwproc_call_ex(gg_driver_t *d, int fd, char cmd,
         req->buf_size = data_size;
         if (data && data_size) memcpy(rwproc_buf + RWPROC_HDR_SZ, data, data_size);
         if (use_anon) {
-            /* 匿名 inode 通道：驱动侧 anon_channel_ioctl 要求 cmd >= sizeof(请求头)
-             * （用作布局校验），arg 指向同一块 [33B 头][payload]，语义与 proc 的
-             * read() 完全一致 —— 所以这里只是换了系统调用，报文布局不动。 */
-            r = ioctl(anon_fd, (unsigned long)RWPROC_HDR_SZ, rwproc_buf);
+            /* 匿名 inode 通道：arg 指向 [33B 头][payload]，语义与 proc 的 read()
+             * 完全一致 —— 只是换了系统调用，报文布局不动。
+             * cmd 必须传**本次请求可用的缓冲区总长度 rd**，不是固定的头长度：
+             * 驱动侧用它做 `buf_size > size - 头` 的回绕安全比较（与 proc 路径
+             * 同一条判据）。传死 33 会让带 payload 的命令在驱动侧直接 -EINVAL。 */
+            r = ioctl(anon_fd, (unsigned long)rd, rwproc_buf);
         } else {
             r = read(fd, rwproc_buf, rd);
         }
@@ -445,7 +447,16 @@ static ssize_t rwproc_call(gg_driver_t *d, int fd, char cmd,
  * （AGENTS 第 25 条就是这么误判的）。
  *
  * 返回 RWPROC_KIND_*；read 异常（含 -EFAULT）一律按内存模块处理 —— 断点模块
- * 在这条命令上不会失败，把异常归给内存模块只会让 bp 侧继续找下一个候选。 */
+ * 在这条命令上不会失败，把异常归给内存模块只会让 bp 侧继续找下一个候选。
+ *
+ * ★与匿名通道的 magic 无关，别"顺手同步"（2026-11-28 核对）：
+ *   本函数只在 /proc 节点 fd 上执行，而 /proc 路径的 read 不校验 magic
+ *   （magic 只存在于 anon_channel_ioctl）。驱动把断点模块的 magic 从 "AFEI"
+ *   改成 "NOVA" 不影响这里的判据与错误码 —— 节点类型错了仍然是
+ *   「cmd=3 返回 -1/-14」，不会变成 -EINVAL。
+ *   判据成立的前提是 hdr 全零：mem 的 cmd3 是 READ_PROCESS_MEMORY，空句柄
+ *   必然失败；就算将来 handle 有效，buf_size=0 时它也只会返回 0（回写 0 字节），
+ *   而 0 不满足 r>0。改这条命令的探测语义前先保住这两个前提。 */
 static int rwproc_node_kind(int fd) {
     unsigned char buf[RWPROC_HDR_SZ];
     memset(buf, 0, sizeof(buf));

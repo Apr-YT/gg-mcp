@@ -962,13 +962,19 @@ static ssize_t OnCmdAnonGetFd(struct ioctl_request *hdr, char __user* buf) {
  * 退化成"通配"，等于让任一客户端都能清/改别人装的断点。
  * 与 /proc 路径的 hwBreakpointProc_read() 保持同一语义：owner = 本次调用的 file。 */
 static long AnonDispatchThunk(struct anon_ioctl_request *req, char __user *buf,
-                              void *owner) {
+                              void *owner, size_t size) {
 	BUILD_BUG_ON(sizeof(struct anon_ioctl_request) != sizeof(struct ioctl_request));
 
-	/* 与 /proc 路径的闸门同值同错误码（hwBreakpointProc_read 里那道）。
-	 * buf_size 由用户态给，GET_HWBP_HIT_DETAIL 会直接拿它去 vmalloc；proc 路径
-	 * 有 HWBP_MAX_IO 上限，匿名路径原先没有 —— 换条通道就能绕过，必须补齐。 */
-	if (req->buf_size > HWBP_MAX_IO)
+	/* 与 /proc 路径逐条对齐（hwBreakpointProc_read 里那两道判断，顺序与比较方式
+	 * 完全一致，错误码同为 -EINVAL）：
+	 *   1) 绝对上限 HWBP_MAX_IO —— buf_size 由用户态给，GET_HWBP_HIT_DETAIL
+	 *      会直接拿它去 vmalloc；上限同时挡「一条命令申请几 GB」这类 DoS。
+	 *   2) 相对上限 size - 头 —— 必须用减法比较，写成 `size < 头 + buf_size`
+	 *      会在 size_t 上回绕（传 0xFFFFFFFFFFFFFFFF 就能骗过判断）。
+	 * size 是 ioctl 的 cmd，由用户态传「本次请求可用缓冲区总长度」；
+	 * anon_channel_ioctl 已保证 size >= sizeof(*req)，减法不下溢。
+	 * ★只加第 1 条是不够的：那是本通道原先的写法，等于换条通道就少一道闸门。 */
+	if (req->buf_size > HWBP_MAX_IO || req->buf_size > size - sizeof(*req))
 		return -EINVAL;
 
 	return (long)DispatchCommand((struct ioctl_request *)req, buf,

@@ -186,9 +186,15 @@ static int anon_channel_release(struct inode *inode, struct file *filp)
  *   所以 filp 天然「每条通道唯一」，不是通配句柄：两个客户端各开一个 fd，
  *   各自装的断点互不可见（CLEAR_HIT_BUF / SET_HOOK_PC 的越权判断靠它）。
  *   传 NULL 会把 2026-11-27 收紧的归属隔离重新放开，务必不要回退。
+ *
+ * ★size 参数（2026-11-28）：就是 ioctl 的 cmd，用户态传「本次请求可用的缓冲区
+ *   总长度」（含 33 字节头）。/proc 路径的 read(fd, buf, size) 也是这个语义，
+ *   分发层用它做 `buf_size > size - sizeof(req)` 的回绕安全比较，与 proc 路径
+ *   同一条判据。之前这里只传 sizeof(req)，第二条比较永远不成立 —— 通道一换
+ *   就少一道闸门，别退回固定 33。
  * ------------------------------------------------------------------------*/
 typedef long (*anon_dispatch_fn)(struct anon_ioctl_request *req,
-                                 char __user *buf, void *owner);
+                                 char __user *buf, void *owner, size_t size);
 
 static anon_dispatch_fn g_anon_dispatcher;
 
@@ -214,9 +220,9 @@ static long anon_channel_ioctl(struct file *filp, unsigned int cmd,
 		return -EINVAL;
 
 	/*
-	 * 约定：cmd 传入 sizeof(req)，arg 是用户态缓冲区基址。
-	 * 用户态布局 = [struct anon_ioctl_request][payload...]
-	 * （与 /proc 通道的 read() 写法完全一致，便于复用）
+	 * 约定：cmd 传入本次请求可用的缓冲区总长度（>= 请求头），arg 是用户态
+	 * 缓冲区基址。用户态布局 = [struct anon_ioctl_request][payload...]
+	 * （与 /proc 通道的 read(fd, buf, size) 完全一致，便于复用）。
 	 */
 	if (cmd < sizeof(req))
 		return -EINVAL;
@@ -232,7 +238,7 @@ static long anon_channel_ioctl(struct file *filp, unsigned int cmd,
 		return -ENOSYS;
 
 	/* filp 就是这条通道的身份：INST 时记成 owner_file，release 时拿它回收。 */
-	return g_anon_dispatcher(&req, ubuf + sizeof(req), filp);
+	return g_anon_dispatcher(&req, ubuf + sizeof(req), filp, (size_t)cmd);
 }
 
 /* 对应 AFEI same_anon_fops @.rodata+0xfc0 */

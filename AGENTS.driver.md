@@ -728,7 +728,7 @@
    | 改动 | 位置 | 为什么 |
    |---|---|---|
    | magic 改模块专属 `"NOVA"`（内存模块仍 `"AFEI"`） | `anon_channel.h` | 纵深防御：**外来 anon fd**（别的模块或内核对象的 `private_data`）误进本 fops 时，布局不符立刻 `-EINVAL`，不会把未知结构当 `anon_channel_ctx` 解引用。**它挡不住 24a0cfd 那类「命令发到别的模块的 fd」**——见下方「magic 的边界」 |
-   | `AnonDispatchThunk` 补 `buf_size > HWBP_MAX_IO → -EINVAL` | `hwBreakpointProc_module.c` | proc 路径早就有这道闸门（`hwBreakpointProc_read`）；匿名路径没有 ⇒ 换条通道就能让 `GET_HWBP_HIT_DETAIL` 拿用户给的 buf_size 直接 vmalloc |
+   | `AnonDispatchThunk` 的 buf_size 闸门与 proc 路径**逐条对齐** | `hwBreakpointProc_module.c` + `anon_channel.h` + `agentd/driver.c` | proc 是两条：`buf_size > HWBP_MAX_IO` 与 `buf_size > size - 头`（减法比较防 size_t 回绕），错误码同为 `-EINVAL`。匿名路径原先一条都没有。对齐需要两处：驱动把 ioctl 的 `cmd`（本次可用缓冲区总长）传进分发层；agentd 把 `ioctl(fd, 33, ...)` 改成 `ioctl(fd, rd, ...)`，`rd` 与 proc 的 `read(fd, buf, rd)` 是同一个值。传死 33 会让带 payload 的命令在驱动侧直接 `-EINVAL` |
    | 新增 release 回调 `AnonReleaseThunk → clean_hwbp_owner(filp)` | 两处 + `anon_channel_release` | anon fd 的 release 是 `anon_channel_release()`，不是 `hwBreakpointProc_release()`。不接回调 ⇒ 关 fd 不回收断点，agentd 崩溃/重连后 W 断点一直挂在目标线程上（直到卸载模块） |
    | owner 从 `NULL` 改成「这条通道的 filp」 | `anon_channel.h` + thunk | 每条通道各自 `anon_inode_getfile()`，filp 天然唯一。传 NULL 会把 2026-11-27 收紧的归属隔离退化成通配：A 能清/改 B 的断点 |
 
@@ -737,6 +737,16 @@
    碰不到 B 的；A 关 fd 只回收自己那条。**唯一例外**：`UNINST_PROCESS_HWBP` 按
    perf_event 指针删除、不校验 owner（历史行为，本轮未改）—— 要删别人的断点必须
    先知道那个内核指针。
+
+   **验收要分清哪一层**（2026-11-28 核对，别混为一谈）：
+
+   - **驱动层（两个独立 fd）**：A 清不掉 B 的 —— `SET_HOOK_PC` 越权返回 `-EINVAL`
+     （`hwbp_smoke` T16），关掉 A 的 fd 后 B 的断点仍能命中（T18/T19）。
+   - **agentd 层（两个 MCP 客户端）**：agentd 是单进程、只有**一个** bp 匿名 fd
+     （`d->rwproc_bp_anon_fd` 单值，`rwproc_attach` 里一次性升级）。所有 wire 客户端
+     共用这一个 fd，驱动看到的 owner 是同一个 —— **A 的 `CLEAR_HIT_BUF` 能清 B 的**。
+     要让这一层也成立，得给每个连接各取一次 `CMD_ANON_GET_FD`、把断点句柄按连接
+     记账，属架构改动，本轮未做。报告时不要拿驱动层的 T16/T18 去证明 agentd 层。
 
    ### magic 的边界（别把它当 24a0cfd 的修复）
 
@@ -759,11 +769,12 @@
    - 两套配置都编过、零 warning，都走 `scripts/build_hwbp_ko.sh`（设备 config +
      布局强校验 `OK: 12 项`）：开关关 → **61248B**；开关开 → **65080B**。
      产物 `build/ko_built/rwNova_6.12.69.ko` 不带 `.debug_*` 段。
-   - 反汇编核对：`AnonDispatchThunk` 有 `ldur x8,[x0,#0x19]`（buf_size，偏移 25）
-     + `cmp x8,#0x100000` + `b.ls` → `-EINVAL`（`mov x0,#-22`），之后
-     `bl DispatchCommand` 且 x2（owner）原样透传；`AnonReleaseThunk`（28 字节）
-     `bl clean_hwbp_owner`；`anon_channel_ioctl` 里 `mov w10,#0x5641` +
-     `movk w10,#0x4e4f,lsl16` = `0x4E4F5641`。
+   - 反汇编核对：`AnonDispatchThunk`（64 字节）两道闸门都在 ——
+     `ldur x9,[x0,#0x19]`（buf_size，偏移 25）+ `cmp x9,#0x100000` + `b.hi`，
+     `sub x10,x3,#0x21`（size 减 33 字节头）+ `cmp x9,x10` + `b.hi`，失败均
+     `mov x0,#-22`；之后 `bl DispatchCommand` 且 x2（owner）原样透传。
+     `AnonReleaseThunk`（28 字节）`bl clean_hwbp_owner`；
+     `anon_channel_ioctl` 里 `mov w10,#0x5641` + `movk w10,#0x4e4f,lsl16` = `0x4E4F5641`。
    - `check_ko_src_sync.py .` → `OK (180 source files identical)`；
      `tests/unit/run_tests.bat` 全绿（含 9 道结构护栏）。
 
