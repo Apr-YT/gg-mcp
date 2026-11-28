@@ -54,8 +54,24 @@ void log_msg(const char *fmt, ...);
  * 协议细节见 docs/engineering/PROTOCOL.md §2.3 与 DRIVER_MATRIX.md §6。
  */
 
+static int64_t drv_now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
 static void set_err(gg_driver_t *d, const char *msg) {
     snprintf(d->last_error, sizeof(d->last_error), "%s", msg ? msg : "");
+    d->last_error_at = drv_now_ms();
+}
+
+/* 成功路径清空错误：一次失败之后只要有任意成功调用，就说明当前通道是好的，
+ * 不该继续把旧错误挂在 kernel_status 里误导排查（2026-11-28 被一条陈旧
+ * cmd=5 ENOSPC 带偏过）。调用方如需跨成功保留错误，自行 save/restore
+ * （如 rwproc_attach 的 mem_err）。 */
+static void clear_err(gg_driver_t *d) {
+    d->last_error[0] = 0;
+    d->last_error_at = 0;
 }
 
 
@@ -362,6 +378,19 @@ static ssize_t rwproc_call_ex(gg_driver_t *d, int fd, char cmd,
                      "rwproc %s(cmd=%d) failed: %s", use_anon ? "ioctl" : "read",
                      (int)cmd, strerror(errno));
         }
+        d->last_error_at = drv_now_ms();
+        /* 诊断日志：失败罕见，打 fd 归属便于定位 cmd=N 是哪个模块、哪条命令
+         * （2026-11-28 查 cmd=5 ENOSPC 时加，留作常驻诊断）。 */
+        {
+            const char *k = "?";
+            if (fd == d->rwproc_mem_fd) k = "mem-proc";
+            else if (fd == d->rwproc_anon_fd) k = "mem-anon";
+            else if (fd == d->rwproc_bp_fd) k = "bp-proc";
+            else if (fd == d->rwproc_bp_anon_fd) k = "bp-anon";
+            log_msg("rwproc call failed: fd=%d(%s) cmd=%d %s errno=%d (%s) ring=%d",
+                    fd, k, (int)cmd, use_anon ? "ioctl" : "read",
+                    errno, strerror(errno), use_ring ? 1 : 0);
+        }
         pthread_mutex_unlock(&rwproc_mtx);
         return -1;
     }
@@ -388,6 +417,7 @@ static ssize_t rwproc_call_ex(gg_driver_t *d, int fd, char cmd,
         if (n) memcpy(out, res_src, n);
     }
     pthread_mutex_unlock(&rwproc_mtx);
+    clear_err(d);   /* 成功：清掉可能残留的陈旧错误，避免 kernel_status 误报 */
     return r;
 }
 

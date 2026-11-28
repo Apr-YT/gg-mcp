@@ -157,6 +157,14 @@ typedef struct gg_driver {
     _Atomic uint64_t stat_reads;
     _Atomic uint64_t stat_writes;
     char  last_error[256];   /* X3: 快速通道读取容忍撕裂（仅内容短暂不完整, JSON 仍合法） */
+    /* last_error 写入时刻（CLOCK_MONOTONIC 毫秒）；0 = 无错误/已清空。
+     * 成功调用会清空 last_error（见 driver.c clear_err），避免陈旧错误继续在
+     * kernel_status 里挂一条吓人的 error —— 这是"错误是否还成立"的权威判据。
+     * 本时间戳目前**只写不读**（cmd_status.c 仍只透传 last_error 文本），留作
+     * 后续判"这条错误有多旧"的依据；要看新鲜度时先注意：仍有少量历史调用点
+     * 直接 snprintf 写 last_error 而不更新时间戳（如 rwproc_attach 恢复 mem_err），
+     * 那种情况下消息非空但时间戳为 0，不等于"没有错误"。 */
+    int64_t last_error_at;
 } gg_driver_t;
 
 extern int g_ring_enabled;
