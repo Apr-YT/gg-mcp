@@ -230,6 +230,11 @@
    想再进一步只能接受"agentd 不能重启"（删节点 = 断了重连入口），或者
    让驱动主动往指定 pid 塞 fd（`task_work_add`，但 pid 要在 insmod 时传）。
 
+   **修正（2026-11-28）**：上面「断点模块仍走 proc read」只在一段时间内成立
+   （2026-11-12 断点模块的开关被关掉之后）。2026-11-28 起断点模块的匿名通道
+   重新打开（根因见第 65 条），两个模块又都走 ioctl；agentd 的分流判据是
+   「按 fd 归属分别取 mem / bp 的匿名 fd」，不是原来的单一 `rwproc_anon_fd`。
+
 32. **fd 表才是最大的暴露面；两个模块现在都走匿名通道**（2026-10-23 定案）。
 
    ### fd 表比节点本身更容易被命中
@@ -246,6 +251,11 @@
    | rwNova（断点） | ioctl | `anon_inode:dmabuf` |
 
    拿不到匿名 fd 时才退回 proc read（`pmfd<0` 式兜底，不影响功能）。
+
+   **修正（2026-11-28）**：上表在 2026-11-12 ~ 11-28 之间**不成立**（断点模块
+   被关掉、退回 proc read，fd 表里留下 `N -> /proc/<key>/<key>`）。11-28 起因
+   第 65 条重新打开，表格恢复成立；`check_stealth.sh` 第 6 项的期望值同步从
+   「>=1 个匿名 fd」改成「>=2 个」（内存 + 断点各一个）。
 
    ### 三个改动点（按踩坑顺序）
 
@@ -675,4 +685,131 @@
    - `*.mod.c` 是 modpost 生成物，已从 `ko/` 删除；`check_ko_src_sync.py` 与
      `sync_ko_src.py` 都加 `GENERATED_SUFFIXES = (".mod.c", ".mod.o")` 排除。
      现在护栏输出 `OK (180 source files identical)`。
+
+65. **断点模块匿名通道已启用；「AnonDispatchThunk × cfi_bypass」是误诊（2026-11-28）**
+
+   背景：`ver_control.h` 的 `CONFIG_USE_ANON_CHANNEL` 从 2026-11-12 起一直关着，
+   注释把原因记成「AnonDispatchThunk 的间接调用与 cfi_bypass 的 text patch 相互
+   作用（内存模块同一套代码正常，差异未查清）」。代价是断点模块的 `/proc` fd
+   常驻 agentd fd 表 —— `check_stealth.sh` 唯一的 FAIL。本轮查清：**那条因果链
+   不成立**，症状是 agentd 的 bug，2026-10-23 就已经定案并修好了。
+
+   ### 证据链（按可复现性排序）
+
+   1. **`-1` 不是命令返回值。** `getCpuNumBrps()` 是
+      `((read_cpuid(ID_AA64DFR0_EL1) >> 12) & 0xf) + 1`（`arm64_register_helper.h`），
+      纯位运算，值域 1..16。日志里的 `GET_NUM_BRPS=-1` 是 `ioctl()` 的 **-1**
+      （errno 才是真原因），所以问题必然在「请求没到那个 case」。
+   2. **同一症状已定案并修复**：commit `24a0cfd`（2026-10-23 01:51）标题就是
+      `fix(agentd): 断点模块命令被发到内存模块的匿名 fd（-14 EFAULT）`，
+      message 里有同一条 `hwbp probe: GET_NUM_BRPS=-1` 和
+      `rwproc ioctl(cmd=3) failed: Bad address`。
+      根因：`rwproc_call_ex` 里取 fd 写死成 `anon_fd = use_anon ? d->rwproc_anon_fd : -1`
+      —— 断点模块的 cmd=3 被发到**内存模块**的匿名 fd，内存模块按自己的命令枚举
+      把它当 `READ_PROCESS_MEMORY`，空句柄返回 `-EFAULT`。
+   3. **修好之后开着匿名通道上机通过**：同 commit 验证记录 `gg_watch_set →
+      active=true / bps=16 / threads=16`、fd 表里两个模块都是 `anon_inode:*`、
+      没有任何 `/proc/<key>/<key>` 链接、`ITEST ALL PASS`。物证：那一轮的
+      `build/ko_good_20261023/rwNova_6.12.69.ko`（断点模块）里有
+      `AnonDispatchThunk` / `anon_channel_ioctl` / `U anon_inode_getfile`。
+   4. **「关掉开关就恢复」证明不了驱动有问题**：关掉后断点模块根本没有匿名 fd，
+      命令退回它自己的 proc 节点走 `read()`。这条二分被同一个 agentd bug 完整解释。
+   5. **二进制层直接反证「CFI 相互作用」**：`anon_channel_ioctl` 里那个间接调用点
+      带 kCFI 内联校验 —— `ldur w16,[x8,#-4]` 取 callee 入口前 4 字节的 type id，
+      与调用点的期望值比较，不等才走 `brk #0x8228`（内核 BRK handler →
+      `__cfi_slowpath`，也就是 cfi_bypass patch 的那个函数）。实测两者**相等**：
+      10-23 那份是两个参数 → `0xb6d2c64e`；本轮改成三参数 → `0xf81ce53e`，
+      入口前 4 字节与期望值逐字节相同 ⇒ `b.eq` 直接 `blr`，**失败路径根本不执行**。
+      另外内存模块的同一函数是逐字节相同的序列、同一个 type id，而它一直开着
+      匿名通道在线上跑。
+
+   ### 本轮改动（都在 `hwBreakpointProc_module`）
+
+   | 改动 | 位置 | 为什么 |
+   |---|---|---|
+   | magic 改模块专属 `"NOVA"`（内存模块仍 `"AFEI"`） | `anon_channel.h` | 纵深防御：**外来 anon fd**（别的模块或内核对象的 `private_data`）误进本 fops 时，布局不符立刻 `-EINVAL`，不会把未知结构当 `anon_channel_ctx` 解引用。**它挡不住 24a0cfd 那类「命令发到别的模块的 fd」**——见下方「magic 的边界」 |
+   | `AnonDispatchThunk` 补 `buf_size > HWBP_MAX_IO → -EINVAL` | `hwBreakpointProc_module.c` | proc 路径早就有这道闸门（`hwBreakpointProc_read`）；匿名路径没有 ⇒ 换条通道就能让 `GET_HWBP_HIT_DETAIL` 拿用户给的 buf_size 直接 vmalloc |
+   | 新增 release 回调 `AnonReleaseThunk → clean_hwbp_owner(filp)` | 两处 + `anon_channel_release` | anon fd 的 release 是 `anon_channel_release()`，不是 `hwBreakpointProc_release()`。不接回调 ⇒ 关 fd 不回收断点，agentd 崩溃/重连后 W 断点一直挂在目标线程上（直到卸载模块） |
+   | owner 从 `NULL` 改成「这条通道的 filp」 | `anon_channel.h` + thunk | 每条通道各自 `anon_inode_getfile()`，filp 天然唯一。传 NULL 会把 2026-11-27 收紧的归属隔离退化成通配：A 能清/改 B 的断点 |
+
+   **归属隔离的自问自答**（改完必须能说清）：两个客户端各开一条匿名 fd、各装断点，
+   则 A 的 `CLEAR_HIT_BUF` / `SET_HOOK_PC` 只作用于 `owner_file == A_filp` 的条目，
+   碰不到 B 的；A 关 fd 只回收自己那条。**唯一例外**：`UNINST_PROCESS_HWBP` 按
+   perf_event 指针删除、不校验 owner（历史行为，本轮未改）—— 要删别人的断点必须
+   先知道那个内核指针。
+
+   ### magic 的边界（别把它当 24a0cfd 的修复）
+
+   `anon_channel_ioctl` 校验的是 `filp->private_data->magic`，而 ctx 由 **fd 的属主
+   模块**创建。所以：
+
+   - 内存模块的匿名 fd 里存的必然是内存模块自己的 magic，断点模块的 cmd=3 发过去
+     **必然通过 magic 校验**，随后被内存模块按它自己的命令枚举执行 —— 原样复现
+     24a0cfd 的 `-EFAULT`。magic 在这条路上完全不参与。
+   - 唯一被 magic 拦下的是「外来文件描述符」：某个非本模块造的 anon inode 被送进
+     本 fops，此时 `private_data` 不是 `anon_channel_ctx`，magic 不匹配 → `-EINVAL`。
+     这是防误用/防解引用的纵深防御，不解决"发错 fd"。
+
+   发错 fd 的防线只有一条，在用户态：`rwproc_call_ex` 按 fd 号判定归属
+   （mem-proc / mem-anon / bp-proc / bp-anon），不再用单独的"当前 anon fd"变量
+   （24a0cfd 改的就是这里）。
+
+   ### 静态验证（已做，可复现）
+
+   - 两套配置都编过、零 warning，都走 `scripts/build_hwbp_ko.sh`（设备 config +
+     布局强校验 `OK: 12 项`）：开关关 → **61248B**；开关开 → **65080B**。
+     产物 `build/ko_built/rwNova_6.12.69.ko` 不带 `.debug_*` 段。
+   - 反汇编核对：`AnonDispatchThunk` 有 `ldur x8,[x0,#0x19]`（buf_size，偏移 25）
+     + `cmp x8,#0x100000` + `b.ls` → `-EINVAL`（`mov x0,#-22`），之后
+     `bl DispatchCommand` 且 x2（owner）原样透传；`AnonReleaseThunk`（28 字节）
+     `bl clean_hwbp_owner`；`anon_channel_ioctl` 里 `mov w10,#0x5641` +
+     `movk w10,#0x4e4f,lsl16` = `0x4E4F5641`。
+   - `check_ko_src_sync.py .` → `OK (180 source files identical)`；
+     `tests/unit/run_tests.bat` 全绿（含 9 道结构护栏）。
+
+   ### 上机实测（2026-11-28，Redmi myron / 6.12.69 / GET_NUM_BRPS=6）
+
+   - `deploy.ps1` insmod 两个模块成功（`rwNova33` 43144B、`rwNova` 65080B，
+     SELinux 临时 Permissive 后恢复 Enforcing）。
+   - agentd 起来后两条通道都升级成功：`mem anon channel ready: fd=6`、
+     `bp anon channel ready: fd=4`、`anon fd map: mem=6 bp=4`，
+     `driver self-test: channel OK`、`hwbp probe: GET_NUM_BRPS=6 (expect 6)`。
+     （升级前那条 `bp anon channel unavailable ... cmd=15 EINVAL` 是**旧模块**
+     还在内存里 —— 该模块是 11-12 关开关那版编的，没有 `CMD_ANON_GET_FD`。
+     隐藏模块 `rmmod` 按名找不到，必须重启后再 insmod。）
+   - `run_itest.ps1` → `ITEST ALL PASS`（hwbp INST / GET_HIT_COUNT / UNINST 真实执行）。
+   - `run_hwbp_smoke.ps1` → T01–T18 全 PASS（含 T15 `buf_size` 回绕、T16
+     `SET_HOOK_PC` per-handle 作用域、T17 CLEAR_HIT_BUF、T18 双 fd）；
+     **T19 未取得结果** —— 该轮跑到 T18 后设备从 adb 掉线，T19（关一个 fd 后另一个
+     仍存活）与后续用例待重跑，不能算已验证。
+
+   ### 上机验证清单（逐条读数为准）
+
+   1. **B1 的核心证据（断点回收是否生效）**：装 W 断点 → `kill -9` agentd →
+      **重启** agentd → 对同一 pid 重新 INST。预期一次成功。
+      泄漏的表现是 `-ENOSPC`（agentd 日志里的 `cmd=5`）：旧的 perf_event 仍挂在目标
+      线程上、硬件槽位仍被占，本机 6 个槽位，连做几轮就满。
+      **不要用"目标进程是否解冻"判**：`SUSPEND/RESUME_PROCESS_HWBP` 只改
+      `suspended` 标志决定是否记录命中，从不冻结线程 —— 进程一直是在跑的，
+      "冻死"这个现象在本模块里不会出现（写这条时把 suspend 当成了 SIGSTOP）。
+   2. 两个 fd 各装断点互不干扰：fd1 装 A、fd2 装 B → fd1 发 `CLEAR_HIT_BUF(param1=0)`
+      → B 的 `GET_HIT_COUNT` 不变；`SET_HOOK_PC` 同理只改自己那条。
+      （`hwbp_smoke` 的 T16/T18 已覆盖 proc 通道的同款语义。）
+   3. 发错模块的 fd：把断点模块的 cmd=3 发到内存模块的匿名 fd，**预期仍是
+      `-1 / errno=EFAULT`**（内存模块把它当 `READ_PROCESS_MEMORY`）——
+      这条用例的作用是确认 magic **没有**兜住它，从而证明防线必须在 agentd 侧。
+      若这里真拿到 `-EINVAL`，说明 fd 归属判断已经错了（拿到了不属于该命令的 fd）。
+   4. `check_stealth.sh`：期望匿名 fd `>=2`、「agentd fd 表无 proc 节点链接」转 PASS
+      （总 PASS 数应从 24 升到 26）。
+   5. ITEST ALL PASS（含 hwbp INST / GET_HIT_COUNT / UNINST 真实执行）。
+
+   ### 给别人留的判据
+
+   - 再看「某条命令返回 -1」时，先分清楚是**命令返回值**还是**syscall 返回值**
+     （看 errno）。本条的两次误判都出在这一步。
+   - `rwproc_node_kind()` 的判据**不需要改**：它在 proc fd 上、升级成匿名 fd 之前
+     执行，magic 变更影响不到它。
+   - 别把「magic 不同」当成跨模块命令的最后一道关：每个 fd 校验的是自己属主模块的
+     magic，发错 fd 只有 agentd 侧的归属分流能挡（见「magic 的边界」）。
+
 

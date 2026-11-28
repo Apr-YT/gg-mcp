@@ -66,10 +66,12 @@ if [ -n "$pid" ]; then
 
     n=$(ls -l "/proc/$pid/fd" 2>/dev/null | grep -cE 'anon_inode:\[eventpoll\]|anon_inode:dmabuf')
     # 6.12 上驱动把 anon inode 命名成 [eventpoll]（AGENTS 43），老名 dmabuf 也认。
-    # 断点模块的 anon 通道按 ver_control.h 说明长期关闭（AnonDispatchThunk×cfi 未查清），
-    # 正常只有内存模块 1 个；bp 的 proc fd 常驻是已知暴露面，由上面那条判。
-    [ "$n" -ge 1 ] && ok "匿名 fd 数 $n（内存模块已升级）" \
-                   || bad "匿名 fd 数 0，期望 >=1（内存模块没升级或已回退 proc）"
+    # 2026-11-28 起**两个模块**都走匿名通道：断点模块的 CONFIG_USE_ANON_CHANNEL
+    # 已打开（见 ko/rwProcMem33/hwBreakpointProcModule/.../ver_control.h 与
+    # AGENTS.driver.md 第 65 条）。期望 >=2：内存模块 + 断点模块各一个；
+    # 只有 1 个说明断点模块那条没升级成功、回落到了 proc read。
+    [ "$n" -ge 2 ] && ok "匿名 fd 数 $n（内存+断点两个模块都已升级）" \
+                   || bad "匿名 fd 数 $n，期望 >=2（内存+断点；少的那条回落 proc 了）"
 
     n=$(ls -l "/proc/$pid/fd" 2>/dev/null | grep -c 'anon_inode:rwproc')
     [ "$n" -eq 0 ] && ok "无 anon_inode:rwproc 指纹" \

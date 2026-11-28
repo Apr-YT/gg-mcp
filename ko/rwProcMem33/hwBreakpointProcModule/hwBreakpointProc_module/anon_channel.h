@@ -94,7 +94,31 @@ struct anon_channel_ctx {
 	void *priv;             /* 对应 AFEI 的 4 字节小对象 */
 };
 
-#define ANON_CHANNEL_MAGIC 0x41464549u   /* "AFEI" */
+/* ★模块专属 magic（2026-11-28）：本模块用 "NOVA"，内存模块仍是 "AFEI"。
+ *
+ * ★先说清它**挡不住什么**（这一条容易读错）：magic 挡不住「命令发到别的模块的
+ *   匿名 fd」这一类。ctx 由 fd 的属主模块自己创建、自己校验自己的 magic ——
+ *   一个内存模块的 fd 里存的必然是内存模块的 magic，断点模块的 cmd=3 发过去
+ *   在 magic 这一步必然通过，然后被内存模块按它自己的命令表当成
+ *   READ_PROCESS_MEMORY 执行（这正是 commit 24a0cfd 修的那个 -EFAULT）。
+ *   那类 bug 的防护在用户态：agentd 的 rwproc_call_ex 按 fd 号分流 mem/bp，
+ *   而不是另开一个"取哪个匿名 fd"的变量（见 agentd/driver.c 的注释）。
+ *
+ * ★它实际挡的是**外来 anon fd**：别的模块或内核对象造出来的匿名 inode 文件
+ *   被误送进本 fops 时，private_data 布局与 anon_channel_ctx 不符，在 magic
+ *   这一步就 -EINVAL，不会把未知结构当 ctx 解引用。属纵深防御，不是上面那类
+ *   bug 的修复。
+ *
+ * ★内存模块那份拷贝保持 "AFEI" 不动：它已上机在跑，改它要连带重编重部署，
+ *   而两者不等就够了。★本文件与内存模块的同名文件自此**有意分叉**（magic、
+ *   owner 传递、release 回调），同步改动要人工对齐，不能再整体覆盖。 */
+#define ANON_CHANNEL_MAGIC 0x4E4F5641u   /* "NOVA"（断点模块专属） */
+
+/* release 回调：由调用模块注入，用来回收「装在这条通道上」的资源。
+ * 参数是发起 close 的那个 file —— 与 INST 时记下的 owner 是同一个指针。
+ * 注入后 anon_channel_release() 会先回调它、再释放 ctx。 */
+typedef void (*anon_release_fn)(void *owner);
+static anon_release_fn g_anon_release;
 
 /* --------------------------------------------------------------------------
  * open：分配会话上下文
@@ -122,14 +146,22 @@ static int anon_channel_open(struct inode *inode, struct file *filp)
 }
 
 /* --------------------------------------------------------------------------
- * release：释放会话上下文
+ * release：先让模块回收通道上的资源，再释放会话上下文
  * 对应 AFEI same_anon_release @0x490
+ *
+ * ★顺序不可颠倒：回收逻辑拿 filp 当归属键（clean_hwbp_owner(filp)），
+ *   而 ctx 被 kfree 之后 filp->private_data 已经悬空。
+ * ★这条回调是「关 fd 即回收断点」的唯一实现点 —— anon fd 的 release 是本
+ *   函数，不是 hwBreakpointProc_release()，不回调就等于断点泄漏到卸载模块。
  * ------------------------------------------------------------------------*/
 static int anon_channel_release(struct inode *inode, struct file *filp)
 {
 	struct anon_channel_ctx *ctx = filp->private_data;
 
 	(void)inode;
+
+	if (g_anon_release)
+		g_anon_release(filp);
 
 	if (ctx) {
 		if (ctx->priv)
@@ -145,17 +177,29 @@ static int anon_channel_release(struct inode *inode, struct file *filp)
  * 对应 AFEI same_anon_ioctl @0x254
  *
  * ★这里刻意**不**实现具体业务，只做分发转接 ——
- *   实际业务由 rwProcMem_module.c 的 DispatchCommand 处理，
+ *   实际业务由 hwBreakpointProc_module.c 的 DispatchCommand 处理，
  *   保证 /proc 通道与匿名通道走同一套命令实现，不重复代码。
  *   由 anon_channel_set_dispatcher() 在 init 时注入。
+ *
+ * ★owner 参数（2026-11-28）：传发起本次 ioctl 的 filp，**不再是 NULL**。
+ *   每条通道由 anon_channel_install_fd() 各自 anon_inode_getfile() 造出来，
+ *   所以 filp 天然「每条通道唯一」，不是通配句柄：两个客户端各开一个 fd，
+ *   各自装的断点互不可见（CLEAR_HIT_BUF / SET_HOOK_PC 的越权判断靠它）。
+ *   传 NULL 会把 2026-11-27 收紧的归属隔离重新放开，务必不要回退。
  * ------------------------------------------------------------------------*/
-typedef long (*anon_dispatch_fn)(struct anon_ioctl_request *req, char __user *buf);
+typedef long (*anon_dispatch_fn)(struct anon_ioctl_request *req,
+                                 char __user *buf, void *owner);
 
 static anon_dispatch_fn g_anon_dispatcher;
 
 static void anon_channel_set_dispatcher(anon_dispatch_fn fn)
 {
 	g_anon_dispatcher = fn;
+}
+
+static void anon_channel_set_release(anon_release_fn fn)
+{
+	g_anon_release = fn;
 }
 
 static long anon_channel_ioctl(struct file *filp, unsigned int cmd,
@@ -187,7 +231,8 @@ static long anon_channel_ioctl(struct file *filp, unsigned int cmd,
 	if (!g_anon_dispatcher)
 		return -ENOSYS;
 
-	return g_anon_dispatcher(&req, ubuf + sizeof(req));
+	/* filp 就是这条通道的身份：INST 时记成 owner_file，release 时拿它回收。 */
+	return g_anon_dispatcher(&req, ubuf + sizeof(req), filp);
 }
 
 /* 对应 AFEI same_anon_fops @.rodata+0xfc0 */

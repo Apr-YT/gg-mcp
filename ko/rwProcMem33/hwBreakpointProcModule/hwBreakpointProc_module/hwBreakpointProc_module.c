@@ -807,8 +807,8 @@ static ssize_t OnCmdGetHwbpHitDetail(struct ioctl_request *hdr, char __user* buf
  * （老客户端只传 param1，行为与改动前一致）。
  * param2 != 0 时只改那一个断点。没有 bp 标识就无法划分作用域 —— 这是原来
  * 「一个断点设 PC、全部断点跟着跳」的根因。
- * 带 owner 的调用（/proc 通道）只允许改自己装的断点；匿名通道 owner 为 NULL，
- * 视作已有特权通道，不做归属校验。 */
+ * 带 owner 的调用只允许改自己装的断点（/proc 通道传节点 filp，匿名通道传
+ * 匿名 fd 的 filp；两者都是「每条通道唯一」的句柄，不是通配）。 */
 static ssize_t OnCmdSetHookPc(struct ioctl_request *hdr, char __user* buf, struct file *owner) {
 	uint64_t pc = hdr->param1;
 	struct perf_event *target = (struct perf_event *)hdr->param2;
@@ -842,7 +842,7 @@ static ssize_t OnCmdSetHookPc(struct ioctl_request *hdr, char __user* buf, struc
  *
  * param1 = 0            → 清本 fd 装的全部断点
  * param1 = perf_event   → 只清那一条
- * 带 owner 时只清自己的（匿名通道 owner 为 NULL，不做归属校验）。
+ * 带 owner 时只清自己的（/proc 与匿名通道都带 owner，各自只看自己那条通道）。
  * hit_total_count 不清：那是累计语义，清掉会让计数看起来「倒退」。 */
 static ssize_t OnCmdClearHitBuf(struct ioctl_request *hdr, char __user *buf, struct file *owner) {
 	struct perf_event *target = (struct perf_event *)hdr->param1;
@@ -930,8 +930,11 @@ static ssize_t OnCmdUnhideKernelModule(struct ioctl_request *hdr, char __user* b
 
 /* 前置声明：匿名通道桥接要调它，本体在文件更下方。
  * owner 是「这次调用的发起 fd」，用来给装上的断点打归属标记；
- * 匿名通道没有 file 上下文，传 NULL。 */
+ * /proc 通道传节点的 filp，匿名通道传匿名 fd 的 filp（见 AnonDispatchThunk）。 */
 static inline ssize_t DispatchCommand(struct ioctl_request *hdr, char __user* buf, struct file *owner);
+
+/* 前置声明：anon fd 关闭时按 owner 回收断点，本体在 release 附近（文件下方）。 */
+static void clean_hwbp_owner(struct file *owner);
 
 #ifdef CONFIG_USE_ANON_CHANNEL
 /* 在当前进程上下文里装一个匿名通道 fd（与 rwProcMem_module.c 的同名逻辑一致）。
@@ -952,10 +955,32 @@ static ssize_t OnCmdAnonGetFd(struct ioctl_request *hdr, char __user* buf) {
 	return fd;
 }
 
-/* 匿名通道 -> 统一分发。布局与 /proc 通道的 read() 完全一致。 */
-static long AnonDispatchThunk(struct anon_ioctl_request *req, char __user *buf) {
+/* 匿名通道 -> 统一分发。布局与 /proc 通道的 read() 完全一致。
+ *
+ * owner 不再是 NULL（2026-11-28）：它是发起本次 ioctl 的匿名 fd 的 filp。
+ * 每条通道各自 anon_inode_getfile()，filp 天然唯一 —— 传 NULL 会把归属隔离
+ * 退化成"通配"，等于让任一客户端都能清/改别人装的断点。
+ * 与 /proc 路径的 hwBreakpointProc_read() 保持同一语义：owner = 本次调用的 file。 */
+static long AnonDispatchThunk(struct anon_ioctl_request *req, char __user *buf,
+                              void *owner) {
 	BUILD_BUG_ON(sizeof(struct anon_ioctl_request) != sizeof(struct ioctl_request));
-	return (long)DispatchCommand((struct ioctl_request *)req, buf, NULL);
+
+	/* 与 /proc 路径的闸门同值同错误码（hwBreakpointProc_read 里那道）。
+	 * buf_size 由用户态给，GET_HWBP_HIT_DETAIL 会直接拿它去 vmalloc；proc 路径
+	 * 有 HWBP_MAX_IO 上限，匿名路径原先没有 —— 换条通道就能绕过，必须补齐。 */
+	if (req->buf_size > HWBP_MAX_IO)
+		return -EINVAL;
+
+	return (long)DispatchCommand((struct ioctl_request *)req, buf,
+	                             (struct file *)owner);
+}
+
+/* anon fd 关闭 -> 回收挂在这条通道上的断点。
+ * 与 hwBreakpointProc_release() 对 /proc fd 做的事完全一致：按 owner_file
+ * 匹配，只摘自己装的。不接这个回调，agentd 崩溃/重连时匿名通道装的 W 断点
+ * 会一直挂在目标线程上，直到卸载模块。 */
+static void AnonReleaseThunk(void *owner) {
+	clean_hwbp_owner((struct file *)owner);
 }
 #endif
 
@@ -1098,8 +1123,9 @@ static void clean_hwbp_owner(struct file *owner) {
 
 static int hwBreakpointProc_release(struct inode *inode, struct file *filp) {
 	/* 原来无条件 clean_hwbp()：一个客户端关 fd，别人装的断点全被摘。
-	 * 现在按 owner_file 只回收自己装的那些；匿名通道（owner NULL）装的
-	 * 断点不会被任何 release 误伤，只能显式 UNINST 或模块卸载时清。 */
+	 * 现在按 owner_file 只回收自己装的那些。匿名通道的 fd 走的是
+	 * anon_channel_release()，它会在释放 ctx 前回调 AnonReleaseThunk()，
+	 * 最终同样落到这里 —— 两条通道的回收语义一致，谁都不会误伤别人。 */
 	(void)inode;
 	clean_hwbp_owner(filp);
 	return 0;
@@ -1207,8 +1233,11 @@ static int hwBreakpointProc_dev_init(void) {
 
 	/* ── 【对标 AFEI】收尾：默认隐身 ──────────────────────────────────── */
 #ifdef CONFIG_USE_ANON_CHANNEL
-	/* 只注入分发函数，不创建 fd —— fd 必须由用户态触发（见 OnCmdAnonGetFd） */
+	/* 只注入分发函数，不创建 fd —— fd 必须由用户态触发（见 OnCmdAnonGetFd）。
+	 * release 回调同样必须注入：anon fd 的 release 是 anon_channel_release()，
+	 * 不是本文件的 hwBreakpointProc_release()，不接就等于关 fd 不回收断点。 */
 	anon_channel_set_dispatcher(AnonDispatchThunk);
+	anon_channel_set_release(AnonReleaseThunk);
 #endif
 
 #ifdef CONFIG_HIDE_BY_DEFAULT
