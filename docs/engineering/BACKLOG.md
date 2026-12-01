@@ -91,6 +91,24 @@ P2-6 定义的中断语义（-5 / 半帧字节数）同样只能靠单测覆盖�
 护栏：`scripts/check_ko_src_sync.py` 的 `[ggtouch] WARN` 与
 `tests/unit/check_kernel_cmd_sync.py` 的已知分叉登记（已写清后果）。
 
+**开工前置评估（2026-12-01）**：
+
+- vermagic 硬要求：`6.12.69-android16-6-4k SMP preempt mod_unload modversions aarch64`
+  （`CONFIG_LOCALVERSION="-4k"`、`CONFIG_ARM64_4K_PAGES=y`、`CONFIG_MODVERSIONS=y`）。
+  设备 `/proc/config.gz` 已提取存到 `D:\Kiln\tmp\ggmcp-kernel-20261201\config.gz`。
+- 好消息：现有 `rwNova33_6.12.69.ko` 的 `__versions` 段**长度为 0**，说明加载时
+  符号版本检查并不拦这种模块 —— 只要能编出 vermagic 匹配的 .ko，就不必复刻
+  厂商内核的 Module.symvers。
+- 坏消息：仍需 `6.12.69-android16-6` 的 GKI 源码树（out-of-tree 模块编译必须有
+  KDIR）。实测网络：WSL Ubuntu 里 HTTPS 到 github / android.googlesource 均超时，
+  Windows 侧同样超时（SSH 到 GitHub 通但 mirror 仓库 2GB+ 不适合走 SSH 慢速克隆）。
+- 工具链：WSL 有 gcc / make / bc / flex / bison，clang 18.1.3；NDK r30 是 clang 21。
+  设备内核用 clang 19.0.1 编的，vermagic 不含编译器版本，18/21 理论上都能编，
+  但没实测过。
+
+**结论**：卡在源码获取这一步。要么先配好能访问内核源码的网络/代理，要么本机
+备一份 `android16-6.12` 源码树。在那之前不写补丁代码 —— 写了也编不了、验不了。
+
 ## P0 历史批次（已全部闭环）
 
 2026-10-23 那批 P0 六条（UI 分页、批量写入、`hwbp_proc.c` 死文件标注、
