@@ -235,7 +235,9 @@ char *freeze_serialize(const gg_freeze_t *f) {
                         (int)e->size, e->active ? 1 : 0, vhex);
     }
     if (off <= 0 || (size_t)off >= cap - 4) { free(s); return NULL; }
-    off += snprintf(s + off, cap - (size_t)off, "]}");
+    /* 收尾的 "]}": 返回值不再使用（直接 return s），所以不加回 off ——
+     * clang 分析器对此报 deadcode.DeadStores，虽然无害但会掩盖真正的死赋值。 */
+    snprintf(s + off, cap - (size_t)off, "]}");
     return s;
 }
 
