@@ -12,9 +12,10 @@ KO 驱动」整条链。适合部署后冒烟、CI 之外的现场排查、以�
   python scripts/device_probe.py --key-file <wire.key> ping
   python scripts/device_probe.py --key-file <wire.key> info
   python scripts/device_probe.py --key-file <wire.key> ls --filter system
-  ... attach <pid> / read <addr> [--len N] / search <value> [--type dword]
-  ... results [--limit N] / disasm <addr> / ptrscan <addr> [--lookback N]
-  ... chain <addr> [--depth N] / freeze <addr> <value> / unfreeze [addr]
+  ... attach <pid> / read <addr> [--len N] / dump <addr> --len N [--out F]
+  ... results [--limit N] / disasm <addr> / resolve <addr> / ptrscan <addr> [--lookback N]
+  ... chain <addr> [--depth N] / freeze <addr> <value> / unfreeze [addr] / watch set|poll|clear
+  ... 全局 --attach <pid> 会在子命令前先 attach（会话是 per-connection 的）
 
 前置：设备上 agentd 在跑，且 `adb forward tcp:34127 tcp:34127` 已建立。
 密钥：设备 /data/adb/GG-Ghost/wire.key（root 读）；不传则不带 key（agentd 无鉴权时才通）。
@@ -101,6 +102,7 @@ def main():
     ap.add_argument("--port", type=int, default=34127)
     ap.add_argument("--timeout", type=float, default=120.0)
     ap.add_argument("--key-file", default=None)
+    ap.add_argument("--attach", type=int, default=None, help="先 attach 该 pid 再做子命令")
     sub = ap.add_subparsers(dest="op", required=True)
 
     sub.add_parser("ping")
@@ -112,6 +114,9 @@ def main():
     p.add_argument("--region", default="anonymous")
     p = sub.add_parser("results"); p.add_argument("--limit", type=int, default=5)
     p = sub.add_parser("disasm"); p.add_argument("addr"); p.add_argument("--len", type=int, default=32)
+    p = sub.add_parser("resolve"); p.add_argument("addr")
+    p = sub.add_parser("dump"); p.add_argument("addr"); p.add_argument("--len", type=int, default=256)
+    p.add_argument("--out", default=None)
     p = sub.add_parser("ptrscan"); p.add_argument("addr"); p.add_argument("--lookback", type=int, default=0)
     p = sub.add_parser("chain"); p.add_argument("addr"); p.add_argument("--depth", type=int, default=4)
     p = sub.add_parser("freeze"); p.add_argument("addr"); p.add_argument("value"); p.add_argument("--type", default="dword")
@@ -127,6 +132,8 @@ def main():
         key = open(a.key_file, encoding="utf-8").read().strip()
     if key:
         emit("AUTH", c.call("AUTH", {"key": key, "frag": 1}))
+    if a.attach:
+        emit("ATTACH", c.call("ATTACH", {"pid": a.attach}))
 
     if a.op == "ping":
         emit("PING", c.call("PING"))
@@ -146,6 +153,32 @@ def main():
         emit("GET_RESULTS", c.call("GET_RESULTS", {"offset": 0, "limit": a.limit}))
     elif a.op == "disasm":
         emit("DISASSEMBLE", c.call("DISASSEMBLE", {"addr": a.addr, "length": a.len}))
+    elif a.op == "resolve":
+        emit("RESOLVE_SYMBOL", c.call("RESOLVE_SYMBOL", {"addr": a.addr}))
+    elif a.op == "dump":
+        # 分块读：单帧上限 1MiB，驱动单次读也有上限；4096 一块最省事
+        done = 0
+        chunks = []
+        base = int(a.addr, 0)
+        while done < a.len:
+            n = min(4096, a.len - done)
+            body = c.call("READ_BYTES", {"addr": "0x%x" % (base + done), "len": n})
+            root = body.get("r", body)
+            hx = root.get("hex") or ""
+            got = root.get("bytes") or 0
+            if got == 0:
+                sys.stdout.write("read stopped at +0x%x: %s\n" % (done, json.dumps(root, ensure_ascii=False)[:160]))
+                break
+            chunks.append(bytes.fromhex(hx))
+            done += got
+        data = b"".join(chunks)
+        sys.stdout.write("DUMP               read 0x%x bytes from %s\n" % (len(data), a.addr))
+        if a.out:
+            with open(a.out, "wb") as f:
+                f.write(data)
+            sys.stdout.write("                   written to %s\n" % a.out)
+        elif data:
+            sys.stdout.write("                   head: %s\n" % data[:32].hex())
     elif a.op == "ptrscan":
         emit("POINTER_SCAN", c.call("POINTER_SCAN", {"addr": a.addr, "lookback": a.lookback}))
     elif a.op == "chain":
