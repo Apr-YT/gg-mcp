@@ -729,9 +729,30 @@ static ssize_t rwproc_write_mem(gg_driver_t *d, pid_t pid, uint64_t addr,
 }
 
 /* ---------- GG-TOUCH 内核虚拟触摸（rwProcMem_module CMD_GGTOUCH_*) ---------- */
-/* 仅 rwproc33 型后端支持。display 坐标由驱动内 disp→raw 换算并注入 input 子系统。 */
+/* 仅 rwproc33 型后端支持。display 坐标由驱动内 disp→raw 换算并注入 input 子系统。
+ *
+ * 【默认关闭，2026-12-01】驱动侧从未实现 CMD_GGTOUCH_TAP/SWIPE：
+ * 设备 134d2f8 上的 rwNova33_6.12.69.ko 与仓库 build/ko 那份 SHA256 完全一致，
+ * 两边 .ko 都搜不到 input 子系统符号；而 15 号命令在驱动头文件里是
+ * CMD_UNHIDE_KERNEL_MODULE（恢复模块在链表/sysfs 的可见性）。所以现在把 15
+ * 发出去 = 拿触摸参数触发 UNHIDE，副作用与意图相反。在驱动补丁真正落地并通过
+ * 真机验证之前，这两个函数直接拒绝，任何调用方都不会误触发。
+ *
+ * 放开条件：ko/ 源码里 15/16 已是 GGTOUCH_TAP/SWIPE（不再是 UNHIDE 占位），
+ * 且真机上 gg_ghost_tap 能产生真实触摸事件；之后再定义 GGTOUCH_DRIVER_AVAILABLE=1
+ * （构建参数或直接改这里）。见 BACKLOG P0-1。 */
+#ifndef GGTOUCH_DRIVER_AVAILABLE
+#define GGTOUCH_DRIVER_AVAILABLE 0
+#endif
 
 int driver_touch_tap(gg_driver_t *d, uint32_t x, uint32_t y, uint32_t hold_ms) {
+#if !GGTOUCH_DRIVER_AVAILABLE
+    (void)x; (void)y; (void)hold_ms;
+    set_err(d, "GG-TOUCH unavailable: kernel driver does not implement GGTOUCH_TAP "
+               "(cmd 15 is CMD_UNHIDE_KERNEL_MODULE); refused to avoid triggering "
+               "UNHIDE (BACKLOG P0-1)");
+    return -1;
+#else
     if (d->rwproc_mem_fd < 0) {
         set_err(d, "kernel driver not available (touch)");
         return -1;
@@ -746,10 +767,17 @@ int driver_touch_tap(gg_driver_t *d, uint32_t x, uint32_t y, uint32_t hold_ms) {
         return -1;
     }
     return 0;
+#endif
 }
 
 int driver_touch_swipe(gg_driver_t *d, uint32_t x1, uint32_t y1,
                        uint32_t x2, uint32_t y2, uint32_t ms) {
+#if !GGTOUCH_DRIVER_AVAILABLE
+    (void)x1; (void)y1; (void)x2; (void)y2; (void)ms;
+    set_err(d, "GG-TOUCH unavailable: kernel driver does not implement GGTOUCH_SWIPE "
+               "(cmd 16 does not exist in the driver); refused (BACKLOG P0-1)");
+    return -1;
+#else
     if (d->rwproc_mem_fd < 0) {
         set_err(d, "kernel driver not available (touch)");
         return -1;
@@ -764,6 +792,7 @@ int driver_touch_swipe(gg_driver_t *d, uint32_t x1, uint32_t y1,
         return -1;
     }
     return 0;
+#endif
 }
 
 /* ---------- rwproc33 硬件断点（hwBreakpointProc_module） ---------- */

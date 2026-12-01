@@ -27,11 +27,30 @@
 `gg_ghost_tap` 不是"功能不可用"，而是**把触摸参数当成 UNHIDE 参数发出去**，
 把隐藏模块暴露出来 —— 副作用与意图相反。
 
-**处理（二选一）**：
+**处理进度**：
 
-- 实现驱动侧补丁（`ko/` 源码加 input 设备 + 两个命令），需真机验证；
-- 或先把 `gg_ghost_tap/swipe` 在 agentd 侧显式拒绝（返回 `GGERR_DEGRADED` +
-  明确消息），避免误触发 UNHIDE，等驱动实现后再放开。
+- [x] 止血（2026-12-01）：`agentd/driver.c` 的 `driver_touch_tap` / `driver_touch_swipe`
+  加 `GGTOUCH_DRIVER_AVAILABLE` 开关，**默认 0**，直接返回错误并把原因写进
+  `last_error`，不再把 15 号命令发出去；`cmd_touch.c` 原样透传成
+  `GGERR_DEGRADED` 消息。放开条件写在函数上方注释里。
+- [ ] 实现驱动侧补丁（见下面的规格），再用 `GGTOUCH_DRIVER_AVAILABLE=1` 放开。
+
+**驱动补丁实现规格（未实现，上机时照做）**：
+
+1. 命令号先解决撞车：15 现在被 `CMD_UNHIDE_KERNEL_MODULE` 占着，补丁要用
+   15/16 就得把 UNHIDE 挪走（建议挪到 20 以后），否则永远是一条命令两种语义。
+2. 注册 input 设备：模块 init 里 `input_allocate_device` + `input_register_device`，
+   设备名 `gg-ghost`；需要 `ABS_X`/`ABS_Y` + `BTN_TOUCH`（单点）或
+   `ABS_MT_POSITION_X/Y` + `ABS_MT_SLOT`/`TRACKING_ID`（多点）。
+3. 坐标换算：入参是 display 坐标，驱动内换算成 raw（用设备的触摸范围配置）。
+4. tap：`input_report_key(BTN_TOUCH,1)` → `input_sync` → 等 `hold_ms` → 抬起。
+   **不能在 proc 写回调里 sleep**，要用 workqueue 或定时器排队。
+5. swipe：按 `ms` 分段插值，每段 `input_report_abs` + `input_sync`，同样不能在
+   回调里忙等。
+6. 并发：proc 节点写入是单次调用，但两次 tap 可能并发，需要锁。
+7. 验证顺序（缺一不可）：`getevent -pl` 能看到 `gg-ghost` 设备 →
+   `dumpsys input` 里出现 → 真实点击能被应用收到 → 再放开宏。
+   内核模块加载失败会 panic，先用能在本地复现的路径逐条验证。
 
 护栏：`scripts/check_ko_src_sync.py` 的 `[ggtouch] WARN` 与
 `tests/unit/check_kernel_cmd_sync.py` 的已知分叉登记（已写清后果）。
