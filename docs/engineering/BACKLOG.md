@@ -29,6 +29,7 @@
 | WRITE（PTE 已可写页） | 写回原值返回 `{"bytes":4}`；COW 只读 PTE 页写不进（P1-4） |
 | FREEZE / UNFREEZE | 冻结 0xdeadbeef 后 1s 读回 `efbeadde`，解冻后保持该值 |
 | SEARCH_UNKNOWN_INIT + REFINE | 4,677,632 元素 / 0.03s；`refine(changed)` 剩 1,569，结果物化正确 |
+| SEARCH type=bytes（AOB） | `7f454c46` 在 agentd 全映射命中 13 处（各 .so 的 ELF 头） |
 
 发现的问题：写入对 COW 页返回 0 字节（P1-4，范围已钉死为「PTE 已可写页正常」）。
 
