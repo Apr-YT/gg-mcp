@@ -34,6 +34,7 @@
 | POINTER_CHAIN | `0x7525c37fd0` → `0x7525c37000`（mapped, at_base）→ 读得 0，`stopped=null_pointer` |
 | DISASSEMBLE | 设备端 Capstone 在 ELF entry (`base+0xe82d0`) 解出 `bti j` / `mov x29,#0` / `mov x30,#0` |
 | WATCH set/poll/clear | system_server 16 线程断点设置成功（`bps=16`），poll 0 命中，clear 回收 |
+| MCP stdio 全链路 | `initialize` + `gg_kernel_status` + `gg_list_processes` 经 gg-ghost-mcp.exe 正常返回 |
 
 发现的问题：写入对 COW 页返回 0 字节（P1-4，范围已钉死为「PTE 已可写页正常」）。
 
