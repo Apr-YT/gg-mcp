@@ -57,6 +57,17 @@ jobs:
         shell: cmd
         run: tests\unit\run_tests.bat
 
+      # 2026-12-01 起 lint 进 CI：此前只在本地手动跑，cppcheck 的告警
+      # （例如 freeze.c 的未初始化读、search.c 的 double→uint64 溢出）
+      # 没有任何 pipeline 拦得住。
+      - name: Install cppcheck
+        shell: pwsh
+        run: choco install cppcheck --no-progress -y
+
+      - name: Lint (whitespace/tab + cppcheck)
+        shell: cmd
+        run: scripts\lint.bat
+
   # Job 3: agentd cross-compile check (NDK r30), mirrors scripts/build_ndk.bat
   build-agentd:
     runs-on: windows-latest
