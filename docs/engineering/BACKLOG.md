@@ -141,11 +141,19 @@ rw 匿名页（`0x7525c37000`）写回原值，返回 `{"bytes":4}` 成功。说
 「PTE 已可写」的页上完全正常**，写不进的只有 COW/只读 PTE 页。这是能力边界而不是
 写功能损坏 —— 游戏里改「目标进程自己刚写过」的数值通常不受影响。
 
-修法（**未做，风险明确**）：给 `driver_write` 加 force 参数并在 `gg_write` 暴露（默认 0）。
-force 路径会 `change_pte_write_status(pte, true)` 改 PTE。但本仓库已有记录
-「force 读在这台内核上会 panic」（`cmd_mem.c` L357 与 AGENTS 27），force 写是否同样
-危险**未验证**。动它必须单独在可承受重启的设备上做，别和搜索/冻结混批。
-在那之前，写操作只在 PTE 已可写的页上有效。
+修法（**2026-12-01 已实现 + 真机验证**）：`agentd` 加了 `driver_write_force()`，
+`h_write` 接受 `force` 字段（默认 0，与旧行为完全一致；冻结线程仍走非 force 路径）。
+
+真机实测（134d2f8）：
+
+- COW 页 `0x20dcd24`：非 force 写 `short write: 0 of 4`；`force=1` 写返回
+  `{"bytes":4}` 成功，**设备未 panic、agentd 未重启**。
+- agentd 自身可写页写 `0xcafebabe`，读回 `bebafeca`（小端），确认真的落盘，
+  再 force 写回原值复原。
+
+结论：force 写在这台内核上可用。**但样本只有两次**，且「force 读会 panic」的历史
+记录仍在 —— force 只该由显式请求触发，不要设成默认值。PC 端 schema 暂未暴露 `force`
+（保持接口不变），需要时再加。
 
 ## P2
 

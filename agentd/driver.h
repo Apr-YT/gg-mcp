@@ -213,6 +213,16 @@ ssize_t driver_read(gg_driver_t *d, pid_t pid, uint64_t addr, void *buf, size_t 
 ssize_t driver_read_ex(gg_driver_t *d, pid_t pid, uint64_t addr, void *buf,
                        size_t len, int force);
 ssize_t driver_write(gg_driver_t *d, pid_t pid, uint64_t addr, const void *buf, size_t len);
+/* 带 force 的写：force=1 允许驱动翻转只读 PTE（COW 页 / 受限页）。
+ *
+ * 为什么单独一个函数而不是给 driver_write 加参数：冻线程（freeze.c）每 100ms
+ * 调一次写，它必须永远走非 force 路径 —— 冻结本来就只写目标自己写过的页，
+ * force 只该由显式请求（gg_write 的 force 参数）触发。
+ *
+ * 风险：本仓库记录过「force 读在这台内核上会 panic」，force 写（改 PTE 为可写）
+ * 是否同样危险未验证。只在可承受重启的设备上、单独一次调用里用。 */
+ssize_t driver_write_force(gg_driver_t *d, pid_t pid, uint64_t addr, const void *buf, size_t len,
+                           int force);
 
 /* GG-TOUCH 内核虚拟触摸注入。
  * display 坐标（横屏 2608x1200 逻辑像素）, 驱动内部换算 raw 并注入 input 子系统。

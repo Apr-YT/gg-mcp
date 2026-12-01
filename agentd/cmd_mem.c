@@ -113,7 +113,12 @@ void h_write(int fd, uint32_t seq, cJSON *p) {
     uint64_t addr = strtoull(as, NULL, 0);
     uint8_t buf[8];
     encode_value_local(type, value, buf);
-    ssize_t w = driver_write(&g_eng.drv, g_eng.session_pid, addr, buf, (size_t)sz);
+    /* force：允许驱动翻转只读 PTE（COW 页/受限页）。默认 0 —— 与旧行为一致。
+     * 为什么要它：VMA 可写、页也驻留，但 PTE 是 fork 后未写的只读 COW 页时，
+     * 非 force 写会由驱动 break 出 0 字节（2026-12-01 真机复现）。 */
+    cJSON *jf = cJSON_GetObjectItem(p, "force");
+    int force = (jf && (cJSON_IsTrue(jf) || (cJSON_IsNumber(jf) && jf->valueint != 0))) ? 1 : 0;
+    ssize_t w = driver_write_force(&g_eng.drv, g_eng.session_pid, addr, buf, (size_t)sz, force);
     if (w < 0) { send_err(fd, GGCMD_WRITE, seq, GGERR_PERM, g_eng.drv.last_error); return; }
     /* 短写必须报错：只判 <0 会把"只落进 2/4 字节"回报成成功，调用方以为改完了 */
     if (w != (ssize_t)sz) {

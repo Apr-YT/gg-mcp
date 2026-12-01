@@ -721,11 +721,11 @@ static ssize_t rwproc_read_mem(gg_driver_t *d, pid_t pid, uint64_t addr,
 }
 
 static ssize_t rwproc_write_mem(gg_driver_t *d, pid_t pid, uint64_t addr,
-                                const void *buf, size_t len) {
+                                const void *buf, size_t len, int force) {
     if (len > RWPROC_MAX_IO) len = RWPROC_MAX_IO;
     if (rwproc_open_process(d, pid, NULL) != 0) return -1;
     return rwproc_call(d, d->rwproc_mem_fd, RWPROC_CMD_WRITE_PROCESS_MEMORY,
-                       d->rwproc_handle, addr, 0 /* is_force */, buf, len);
+                       d->rwproc_handle, addr, force ? 1 : 0, buf, len);
 }
 
 /* ---------- GG-TOUCH 内核虚拟触摸（rwProcMem_module CMD_GGTOUCH_*) ---------- */
@@ -1043,13 +1043,29 @@ ssize_t driver_read_ex(gg_driver_t *d, pid_t pid, uint64_t addr, void *buf,
 }
 
 ssize_t driver_write(gg_driver_t *d, pid_t pid, uint64_t addr, const void *buf, size_t len) {
-    /* 专用 KO 驱动: 内核通信唯一通道, 失败即报错, 不落用户态（同 driver_read） */
+    /* 专用 KO 驱动: 内核通信唯一通道, 失败即报错, 不落用户态（同 driver_read）
+     * 注意：这里必须直接调 rwproc_write_mem()，check_kernel_only 的护栏按
+     * 函数体文本核对这条约束；改成转调 driver_write_force() 会被判违规。 */
     {
         if (d->rwproc_mem_fd < 0) {
             set_err(d, "rwproc node not open (attach failed?)");
             return -1;
         }
-        ssize_t r = rwproc_write_mem(d, pid, addr, buf, len);
+        ssize_t r = rwproc_write_mem(d, pid, addr, buf, len, 0 /* is_force */);
+        if (r >= 0) { atomic_fetch_add_explicit(&d->stat_writes, 1, memory_order_relaxed); return r; }
+        return -1;
+    }
+}
+
+ssize_t driver_write_force(gg_driver_t *d, pid_t pid, uint64_t addr, const void *buf, size_t len,
+                           int force) {
+    /* 与 driver_write 同一条内核通道，唯一区别是允许驱动翻转只读 PTE */
+    {
+        if (d->rwproc_mem_fd < 0) {
+            set_err(d, "rwproc node not open (attach failed?)");
+            return -1;
+        }
+        ssize_t r = rwproc_write_mem(d, pid, addr, buf, len, force ? 1 : 0);
         if (r >= 0) { atomic_fetch_add_explicit(&d->stat_writes, 1, memory_order_relaxed); return r; }
         return -1;
     }
