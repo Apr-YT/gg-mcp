@@ -121,8 +121,13 @@ void session_drop(const char *reason) {
 int session_guard(void) {
     if (g_eng.session_pid <= 0) return 0;
     uint64_t st = process_starttime(g_eng.session_pid);
-    int gone   = (st == 0);
-    int reused = (!gone && g_eng.session_starttime != 0 &&
+    /* starttime 读不到 ≠ 进程不存在：pid 1 这类目标在部分权限/内核组合下
+     * /proc/<pid>/stat 不可读，st 恒为 0。判"退出"前必须先确认 /proc/<pid>
+     * 还在，否则 attach(pid 1) 会被自愈立刻清掉 —— 2026-12-01 真机日志：
+     * "session self-heal: pid 1 exited (starttime now=0 expected=0)"，
+     * 随后 gg_module_base 直接报 no session。 */
+    int gone   = (st == 0) && !process_exists(g_eng.session_pid);
+    int reused = (st != 0 && g_eng.session_starttime != 0 &&
                   st != g_eng.session_starttime);
     if (!gone && !reused) return 1;
 
