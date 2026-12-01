@@ -43,7 +43,23 @@ static void *freeze_loop(void *arg) {
          * 才发现）。starttime 在同一个 pid 上对新进程必然不同，是唯一可靠判据。
          * 每轮都查（100ms 一次，一次 open+read，代价远低于写错进程的后果）。 */
         uint64_t st = process_starttime(f->pid);
-        if (st == 0 || (f->pid_starttime != 0 && st != f->pid_starttime)) {
+        if (st == 0) {
+            /* 读不到 starttime（pid 1 这类目标在部分权限/内核组合下
+             * /proc/<pid>/stat 不可读）。冻结是**写**操作：身份无法确认就不能
+             * 继续写 —— 写错进程的代价远高于停掉冻结。但 last_err 必须如实
+             * 区分「进程没了」与「确认不了」，否则现场会按"进程不存在"去排查，
+             * 而进程其实活得好好的（与 session_guard 那处同一类问题）。 */
+            int gone = !process_exists(f->pid);
+            pthread_mutex_lock((pthread_mutex_t *)f->mtx);
+            for (size_t i = 0; i < f->count; i++) {
+                f->entries[i].active = 0;
+                f->entries[i].last_err = gone ? ESRCH : EBUSY;
+            }
+            atomic_store(&f->running, 0);
+            pthread_mutex_unlock((pthread_mutex_t *)f->mtx);
+            break;
+        }
+        if (f->pid_starttime != 0 && st != f->pid_starttime) {
             pthread_mutex_lock((pthread_mutex_t *)f->mtx);
             for (size_t i = 0; i < f->count; i++) {
                 f->entries[i].active = 0;
@@ -231,7 +247,10 @@ int64_t freeze_deserialize(gg_freeze_t *f, const char *json_text) {
     cJSON *je = cJSON_GetObjectItem(j, "entries");
     if (!cJSON_IsNumber(jc) || !cJSON_IsArray(je)) { cJSON_Delete(j); return -1; }
     size_t n = (size_t)jc->valuedouble;
-    if (n == 0 || n != cJSON_GetArraySize(je) || n > GG_FREEZE_MAX) {
+    /* cJSON_GetArraySize 返回 int：直接和 size_t 比会触发 -Wsign-compare。
+     * 负数只可能来自 API 异常，按非法处理。 */
+    int asz = cJSON_GetArraySize(je);
+    if (n == 0 || asz < 0 || n != (size_t)asz || n > GG_FREEZE_MAX) {
         cJSON_Delete(j); return -1;
     }
     /* 先离线校验全部条目，全或无：任一条非法就放弃，不动原表 ——

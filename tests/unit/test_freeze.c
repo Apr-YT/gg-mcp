@@ -17,6 +17,13 @@ ssize_t driver_write(gg_driver_t *d, pid_t pid, uint64_t addr,
     return -1;
 }
 
+/* freeze_loop 现在用 process_exists 区分「进程真没了」与「starttime 读不到」；
+ * 本测试不启动线程，只需满足链接。返回 1 = 进程还在。 */
+int process_exists(pid_t pid) {
+    (void)pid;
+    return 1;
+}
+
 /* freeze_loop 现在每轮比对 process_starttime 防 pid 复用；本测试不起线程，
  * 只需满足链接。返回 0 表示"进程不存在"——正好是本测试里 pid 的实际情况。 */
 uint64_t process_starttime(pid_t pid) {
