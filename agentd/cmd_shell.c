@@ -119,6 +119,16 @@ static int shell_execvp(char **argv, char *out, size_t outsz, int *rc) {
 void h_shell(int fd, uint32_t seq, cJSON *p) {
     if (!g_eng.shell_enabled) { send_err(fd, GGCMD_SHELL, seq, GGERR_SHELL_DISABLED, "shell disabled by config"); return; }
     if (g_eng.safe_mode) { send_err(fd, GGCMD_SHELL, seq, GGERR_SAFE_MODE, "safe mode: shell denied"); return; }
+    /* watch 活跃时禁止 shell：watch.c 的 watch_loop 用 waitpid(-1, __WALL) 收所有
+     * 子进程，会把 shell_execvp fork 出来的子进程退出状态抢走 —— 命令确实执行了，
+     * 但下面的 waitpid(pid, ...) 拿到 ECHILD，表现为「执行了却报超时/空输出」。
+     * 这种失败是静默的，所以显式拒绝，让调用方先 clear watch。 */
+    if (g_watch.active) {
+        send_err(fd, GGCMD_SHELL, seq, GGERR_BUSY,
+                 "watch is active: hardware-breakpoint loop reaps child processes; "
+                 "gg_watch clear before using shell");
+        return;
+    }
     const char *cmd = cJSON_GetObjectItem(p, "cmd") ? cJSON_GetObjectItem(p, "cmd")->valuestring : NULL;
     if (!cmd || !*cmd) { send_err(fd, GGCMD_SHELL, seq, GGERR_BAD_REQUEST, "cmd required"); return; }
 
