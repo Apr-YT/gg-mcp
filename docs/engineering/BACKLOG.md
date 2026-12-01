@@ -8,6 +8,27 @@
 >
 > 优先级：**P0** 收益明确且改动小；**P1** 收益明确但成本中等；**P2** 需要架构级权衡。
 
+## 最近一次真机验证（2026-12-01，设备 134d2f8 / 25102RKBEC / Android 17 / 6.12.69）
+
+环境：`install_ko.sh` 加载 rwNova33 + rwNova 成功（SELinux 临时 permissive 后已恢复），
+`start_agentd.sh start` 拉起 `gdm`，`driver self-test OK`，监听 127.0.0.1:34127。
+
+已验证通过（走 wire 协议实测）：
+
+| 项 | 结果 |
+|---|---|
+| PING / AUTH（含 `frag:1` 协商、ENC 滚动 XOR） | `{"pong":true,"agentd":"1.0.0"}` / `{"authed":true,"frag":1}` |
+| KERNEL_STATUS | `state=1 kernel-driver, ko_loaded=true, ko_version=rwProcMem33` |
+| DEVICE_INFO | arm64 / root / kernel-driver |
+| LIST_PROCESSES | 正常返回 pid/name/comm/uid |
+| ATTACH | pid 1 与 system_server 均成功 |
+| MODULE_BASE | `system/lib64/bootstrap/libc.so` base=0x7f896d9000 |
+| SEARCH dword 12345 @system_server anonymous | count=165，truncated=false，degraded=false |
+| GET_RESULTS + READ_BYTES 回读 | `39300000` = 0x3039 = 12345，与命中值一致 |
+| 驱动页表直读 | attach agentd 自身读 gdm 头 16B = `7f454c4602010100...`（ELF64） |
+
+发现的问题（见下列待办）：写入对 COW 页返回 0 字节。
+
 ## P0
 
 ### 1. GG-TOUCH 驱动源码未入库（2026-12-01 登记，未闭环）
@@ -55,7 +76,7 @@
 护栏：`scripts/check_ko_src_sync.py` 的 `[ggtouch] WARN` 与
 `tests/unit/check_kernel_cmd_sync.py` 的已知分叉登记（已写清后果）。
 
-## P0 — 历史条目（已清空）
+## P0 历史批次（已全部闭环）
 
 2026-10-23 那批 P0 六条（UI 分页、批量写入、`hwbp_proc.c` 死文件标注、
 `rwproc_call_ex` out 长度契约、`search_range` 值宽度、wire 断线重连）已全部闭环，
@@ -89,9 +110,26 @@ module="libUE4.so"` → 用 `gg_pointer_chain` 从锚点重走 `expr` 确认可�
 硬性验收仍要在真机上按 `TOOLCHAIN.md` §7 重跑一次才算数，但"产物不在"这一条
 不再成立。
 
+### 4. 写入对 COW 页返回 0 字节（2026-12-01 真机发现）
+
+现象：`gg_write` 往 system_server 的匿名可写区（VMA 有 `VM_WRITE`、页也驻留）写 4 字节，
+驱动返回 0 字节，agentd 报 `short write: 0 of 4 bytes`；同一地址 `READ_BYTES`
+能读回 `39300000`。也就是 **VMA 可写、页驻留，但 PTE 是只读的 COW 页**。
+
+根因（读源码确认）：`rwProcMem_module.c` 的 `OnCmdWriteProcessMemory` 在
+`is_force_write == false` 时要求 `is_pte_can_write(pte)`，COW 页只读就 `break`，
+`write_size` 停在 0；而 `agentd/driver.c` 的 `rwproc_write_mem` 固定传
+`is_force = 0`，`h_write` 也没暴露 force。
+
+修法（**未做，风险明确**）：给 `driver_write` 加 force 参数并在 `gg_write` 暴露（默认 0）。
+force 路径会 `change_pte_write_status(pte, true)` 改 PTE。但本仓库已有记录
+「force 读在这台内核上会 panic」（`cmd_mem.c` L357 与 AGENTS 27），force 写是否同样
+危险**未验证**。动它必须单独在可承受重启的设备上做，别和搜索/冻结混批。
+在那之前，写操作只在 PTE 已可写的页上有效。
+
 ## P2
 
-### 4. 驱动主动塞 fd（彻底消除 proc 节点）
+### 5. 驱动主动塞 fd（彻底消除 proc 节点）
 
 现状：proc 节点必须保留（`fd_install` 只能由用户态触发，节点是唯一入口 + 重连入口），
 key 也因此不能随机化。
@@ -100,7 +138,7 @@ key 也因此不能随机化。
 代价：agentd 重启后 pid 变了就失效，必须重新 insmod（且隐藏模块 rmmod 不了，只能装不同
 模块名的副本）。**这是换一种运维约束，不是纯收益。**
 
-### 5. 失败语义：半帧 — **2026-12-01 闭环**
+### 6. 失败语义：半帧 — **2026-12-01 闭环**
 
 已定义并落地（`server/device/wire.cpp` 的 `read_full_frame` + `call`）：
 
