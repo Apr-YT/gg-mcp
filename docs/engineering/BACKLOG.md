@@ -40,10 +40,14 @@
 
 工具：以上验证全部用 scripts/device_probe.py 完成（不经 MCP 直连 wire），子命令 ping / info / ls / attach / read / search / results / disasm / ptrscan / chain / freeze / unfreeze / watch；前置只有 agentd 在跑 + adb forward tcp:34127。
 
-**一个不该被误读的结论**：`GET_RESULTS` 单页硬上限 10000 条（`cmd_search.c` 的
-`if (limit > 10000) limit = 10000`），实测 10000 条响应 510,028 字节，远低于单帧
-1MiB。所以 `GGWF_MORE` 分片在正常调用下**触发不到** —— 它是防御性路径，
-P2-6 定义的中断语义（-5 / 半帧字节数）同样只能靠单测覆盖，真机复现不了。
+**分片可达性（2026-12-01 修正，先前结论错了）**：`GET_RESULTS` 单页硬上限
+10000 条（`cmd_search.c` 的 `if (limit > 10000) limit = 10000`），响应 510,028 字节，
+确实够不到单帧 1MiB；但 **`TARGET_INFO` 够得到** —— system_server 有 10,193 个映射，
+响应超过 1MiB，agentd 直接走 `GGWF_MORE` 分片。实测对照：不处理分片的客户端在第
+1,048,568 字节处 JSON 解析失败（"Unterminated string"），而 PC 端 `read_full_frame`
+正常拼装。
+
+所以分片不是死路径，P2-6 的中断语义是活代码；触发它只需要一个 maps 很大的进程。
 
 ## P0
 
@@ -224,3 +228,16 @@ key 也因此不能随机化。
 | `gg_filter_results`（29230 条） | 23ms | 真机实测 |
 | `gg_result_count(summary)`（21481 条） | 29.5ms | 真机实测 |
 | `gg_screen_diff`（全屏 81×37） | 133~186ms | 首帧 1.07s 是 screencap 冷启动 |
+
+**2026-12-01 复测（新基线，条件不同不可直接对比）**：目标 system_server（10,193 个映射），agentd 13458，同一台 134d2f8。
+
+| 场景 | 数值 | 条件 |
+|---|---|---|
+| 精确全量搜索 region=all | 498ms（min 316ms） | dword 0xCAFEBABE 未见值，扫完不截断 |
+| 精确全量搜索 region=writable | 291ms（min 225ms） | 同上 |
+| 精确搜索命中截断（value 0） | 19.5ms | 到 100000 上限即停，不代表全量 |
+| 模糊首次扫描 | 211ms | dword，匿名区 |
+| get_results 10000 条 | 69ms | 本次 10000 条 |
+| 读 4KB / 64KB | 2.3ms / 20.8ms | 单次，USB 转发 |
+| pointer_scan 单目标 | 280ms | cap 5000 |
+| TARGET_INFO（10193 regions） | 超过 1MiB，走分片 | 分片可达性的证据 |

@@ -89,6 +89,25 @@ class Client:
                 continue
             if seq != self.seq:
                 continue
+            if rflags & MORE:
+                # 分片：同 seq / cmd / RESP，最后一片不带 MORE。
+                # 不处理的话大响应（如 TARGET_INFO：system_server 有 10193 个映射，
+                # 响应 >1MiB）会在 JSON 解析处报 "Unterminated string"。
+                parts = bytearray(payload)
+                while True:
+                    m2, v2, c2, s2, f2, l2 = struct.unpack(HDR, self._recv_exact(20))
+                    if m2 != MAGIC or v2 != VER:
+                        raise RuntimeError("bad fragment header")
+                    piece = self._recv_exact(l2)
+                    if f2 & ENC:
+                        piece = bytes(xor_payload(bytearray(piece)))
+                    if s2 != seq or c2 != rcmd or not (f2 & RESP):
+                        raise RuntimeError("fragment out of order (seq %d/%d cmd %d/%d)"
+                                           % (s2, seq, c2, rcmd))
+                    parts += piece
+                    if not (f2 & MORE):
+                        break
+                payload = bytes(parts)
             return json.loads(payload.decode("utf-8", "replace"))
 
 
