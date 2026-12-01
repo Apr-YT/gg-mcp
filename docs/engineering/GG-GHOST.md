@@ -9,15 +9,19 @@
 >
 > 版本：v1.0.0 ｜ 原日期：2026-08-18 ｜ 目标设备：REDMI myron（KernelSU），内核 6.12.69-android16-6-4k
 
-**驱动侧源码缺口（2026-12-01 复核，未闭环）**：本文 §3.1 描述的 rwproc33 触摸补丁
-**不在本仓库**。`ko/rwProcMem33/` 快照与 `build/rwProcMem33/` 工作副本里没有任何
-`input_register_device` / `input_event` 调用，`build/ko/*.ko` 里也搜不到 `gg-ghost`
-设备名 —— 只有设备上那份 .ko 带这些实现。agentd 侧（`RWPROC_CMD_GGTOUCH_TAP=15` /
-`SWIPE=16` 与 handler）是完整的，缺的只是内核侧。
+**驱动侧源码缺口（2026-12-01 实测，未闭环）**：本文 §3.1 描述的 rwproc33 触摸补丁
+**在本仓库和设备上都不存在**。设备 `134d2f8` 的 `/data/adb/GG-Ghost/ko/rwNova33_6.12.69.ko`
+与仓库 `build/ko/` 同名文件 SHA256 完全一致（`9EAF1622...`），两边 .ko 都搜不到
+`gg-ghost` / `input_event` / `GGTOUCH`；`ko/rwProcMem33/` 快照与 `build/rwProcMem33/`
+工作副本也没有任何 `input_register_device` 调用。设备上 agentd 未运行、34127 未监听、
+模块未加载。
 
-后果：按仓库源码重编 `rwNova33.ko` 会让 `gg_ghost_tap` / `gg_ghost_swipe` 失效，
-而现场报错看起来像"驱动不支持"，排查会跑偏。护栏：`scripts/check_ko_src_sync.py`
-每次运行会打印 `[ggtouch] WARN`；处理方案见 `BACKLOG.md` P0-1。
+**命令号撞车**：`RWPROC_CMD_GGTOUCH_TAP = 15`，而驱动头文件第 15 项是
+`CMD_UNHIDE_KERNEL_MODULE`。现在调 `gg_ghost_tap` 会把触摸参数当成 UNHIDE 参数发出去，
+**恢复隐藏模块的可见性** —— 副作用与意图相反。修复前不要调用 `gg_ghost_*`。
+
+护栏：`scripts/check_ko_src_sync.py` 打印 `[ggtouch] WARN`；
+`tests/unit/check_kernel_cmd_sync.py` 的已知分叉登记写明后果。处理方案见 `BACKLOG.md` P0-1。
 
 ---
 

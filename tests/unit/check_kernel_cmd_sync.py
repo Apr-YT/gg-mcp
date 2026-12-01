@@ -52,11 +52,14 @@ MODULES = (
 KNOWN_DIVERGENCES = {
     ("mem", 15): (
         "CMD_UNHIDE_KERNEL_MODULE", "RWPROC_CMD_GGTOUCH_TAP",
-        "ko/ 快照基线不含 GG-TOUCH 触摸补丁（驱动改动见 docs/engineering/GG-GHOST.md §3.1），"
-        "设备端实际驱动把 15 当 GGTOUCH_TAP 用；快照里同号是逃生舱 UNHIDE"),
+        "2026-12-01 实测：设备 /data/adb/GG-Ghost/ko/rwNova33_6.12.69.ko 与仓库 "
+        "build/ko 同名文件 SHA256 完全一致（9EAF1622...），两边 .ko 都搜不到 "
+        "gg-ghost / input_event / GGTOUCH —— 内核侧从未有过触摸实现。"
+        "后果：gg_ghost_tap 把 15 发出去 = 触发 UNHIDE（恢复模块可见性），"
+        "功能不对且副作用相反。修复前不要调用 gg_ghost_*。见 BACKLOG P0-1"),
     ("mem", 16): (
         None, "RWPROC_CMD_GGTOUCH_SWIPE",
-        "同上：ko/ 快照基线没有触摸补丁，驱动侧不存在 16 号命令"),
+        "同上：驱动侧不存在 16 号命令，调用只会拿到未知命令错误"),
 }
 
 SCAN_EXT = (".c", ".h", ".cpp")

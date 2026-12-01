@@ -12,19 +12,29 @@
 
 ### 1. GG-TOUCH 驱动源码未入库（2026-12-01 登记，未闭环）
 
-现象：agentd 侧完整（`RWPROC_CMD_GGTOUCH_TAP=15` / `SWIPE=16` + `agentd/cmd_touch.c`
-+ `agentd/driver.c`），但 `ko/rwProcMem33/` 快照、`build/rwProcMem33/` 工作副本、
-`build/ko/*.ko` 里都没有 input 子系统实现（无 `input_register_device` /
-`input_event`，二进制里也搜不到 `gg-ghost` 设备名）。真机 .ko 有这份补丁，仓库没有。
+**实测结论（2026-12-01，设备 134d2f8）**：
 
-后果：按仓库源码重编 `rwNova33.ko` → `gg_ghost_tap/swipe` 直接报驱动错误，且现场
-看不出是"补丁没进源码"，容易误判成驱动版本不兼容或权限问题。
+- 设备 `/data/adb/GG-Ghost/ko/rwNova33_6.12.69.ko` 43,144 B，SHA256 与仓库
+  `build/ko/`、`build/ko_built/` 同名文件**完全一致**（`9EAF1622...`）——
+  仓库那份就是设备上跑的那份，不存在"设备版更新"。
+- 两个 .ko（含 `rwNova_6.12.69.ko` 65,080 B）按字节搜 `gg-ghost` /
+  `input_event` / `GGTOUCH` 全部 0 命中；`ko/` 快照与 `build/rwProcMem33/`
+  工作副本也没有任何 `input_register_device` 调用。
+- 设备上 agentd 未运行、34127 端口未监听、模块未加载（`lsmod` 无 rwNova）。
 
-处理（二选一）：
-- 从设备取回可用 .ko，与仓库 .ko 做符号/字符串对照，反推补丁范围后补回 `ko/` 源码；
-- 或先把该 .ko 二进制入库留档 —— `build/` 整体不入版本库，机器重装即丢。
+**命令号撞车（更严重）**：`RWPROC_CMD_GGTOUCH_TAP = 15`，而驱动头文件第 15 项是
+`CMD_UNHIDE_KERNEL_MODULE`（恢复模块在链表/sysfs 的可见性）。所以现在调
+`gg_ghost_tap` 不是"功能不可用"，而是**把触摸参数当成 UNHIDE 参数发出去**，
+把隐藏模块暴露出来 —— 副作用与意图相反。
 
-护栏：`scripts/check_ko_src_sync.py` 已加 `[ggtouch] WARN`，不阻塞构建。
+**处理（二选一）**：
+
+- 实现驱动侧补丁（`ko/` 源码加 input 设备 + 两个命令），需真机验证；
+- 或先把 `gg_ghost_tap/swipe` 在 agentd 侧显式拒绝（返回 `GGERR_DEGRADED` +
+  明确消息），避免误触发 UNHIDE，等驱动实现后再放开。
+
+护栏：`scripts/check_ko_src_sync.py` 的 `[ggtouch] WARN` 与
+`tests/unit/check_kernel_cmd_sync.py` 的已知分叉登记（已写清后果）。
 
 ## P0 — 历史条目（已清空）
 
