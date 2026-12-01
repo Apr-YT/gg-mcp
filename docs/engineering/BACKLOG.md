@@ -35,10 +35,21 @@
 | DISASSEMBLE | 设备端 Capstone 在 ELF entry (`base+0xe82d0`) 解出 `bti j` / `mov x29,#0` / `mov x30,#0` |
 | WATCH set/poll/clear | system_server 16 线程断点设置成功（`bps=16`），poll 0 命中，clear 回收 |
 | MCP stdio 全链路 | `initialize` + `gg_kernel_status` + `gg_list_processes` 经 gg-ghost-mcp.exe 正常返回 |
+| 真实游戏靶场（Shattered Pixel Dungeon） | unknown-init 67,108,864 元素/0.28s → refine 669→62 → 取址读 `1041ba08` → 写 `13371337` 生效 |
 
 发现的问题：写入对 COW 页返回 0 字节（P1-4，范围已钉死为「PTE 已可写页正常」）。
 
 工具：以上验证全部用 scripts/device_probe.py 完成（不经 MCP 直连 wire），子命令 ping / info / ls / attach / read / search / results / disasm / ptrscan / chain / freeze / unfreeze / watch；前置只有 agentd 在跑 + adb forward tcp:34127。
+
+**真实游戏上的两个观察（2026-12-01，Shattered Pixel Dungeon v4.0.3）**：
+
+- **模糊快照上限会漏扫大部分内存**：游戏进程约 900MB，`UNKNOWN_INIT` 只覆盖
+  67,108,864 个 dword（~256MB），响应里明确报
+  `skipped_bytes: 839962624 / skipped_from: 0x15aaf000`。也就是说大内存游戏上
+  "模糊搜索搜不到"可能只是"没扫到"，靠 `GG_FUZZY_MAX_BYTES` 调大或分区域搜。
+- **`device_probe.py --attach` 会清空结果集**：`attach` 走 `results_clear`，
+  所以每次新连接都拿不到上一次的搜索结果。要连续做
+  「init → refine → 取结果」必须在同一连接内完成。
 
 **分片可达性（2026-12-01 修正，先前结论错了）**：`GET_RESULTS` 单页硬上限
 10000 条（`cmd_search.c` 的 `if (limit > 10000) limit = 10000`），响应 510,028 字节，
