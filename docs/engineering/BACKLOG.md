@@ -49,6 +49,22 @@
 
 所以分片不是死路径，P2-6 的中断语义是活代码；触发它只需要一个 maps 很大的进程。
 
+各命令响应体积实测（attached system_server，2026-12-01）：
+
+| 命令 | 响应字节 | 帧数 |
+|---|---|---|
+| DEVICE_INFO | 94 | 1 |
+| KERNEL_STATUS | 353 | 1 |
+| RESULT_COUNT | 45 | 1 |
+| LIST_PROCESSES | 78,886 | 1 |
+| MODULE_LIST | 188,161 | 1 |
+| HEX_DUMP 请求 256KB | 524,313 | 1 |
+| HEX_DUMP 请求 512KB/1MB/2MB | 524,313 | 1（都被单次读上限钳到 256KB） |
+| TARGET_INFO | 1,060,703 | **2** |
+
+只有 TARGET_INFO 会分片：HEX_DUMP 被 256KB 钳住、GET_RESULTS 被 10000 条钳住，
+都够不到 1MiB。
+
 ## P0
 
 ### 1. GG-TOUCH 驱动源码未入库（2026-12-01 登记，未闭环）
