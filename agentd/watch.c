@@ -213,35 +213,36 @@ int watch_start(gg_watch_t *w, gg_driver_t *drv, pid_t pid, uint64_t addr,
         if (set_watchpoint(tids[i], addr) == 0) watched++;
         else if (!first_errno) first_errno = errno;
     }
+    /* 3) 全部恢复 */
+    for (int i = 0; i < n; i++) ptrace(PTRACE_CONT, tids[i], 0, 0);
+
     if (watched == 0) {
+        /* 一个监视点都没设上就必须回滚。继续走下去会创建 watch_loop、
+         * active=1，调用方看到"正在监视"而 poll 永远 0 命中 —— 会被误读成
+         * "没有任何代码访问这个地址"，这比直接报错更误导。 */
+        for (int i = 0; i < n; i++) ptrace(PTRACE_DETACH, tids[i], 0, 0);
+        free(tids);
         snprintf(w->last_error, sizeof(w->last_error),
                  "NT_ARM_HW_WATCH set failed on all threads (errno=%d %s); "
                  "kernel may lack hw-breakpoint support",
                  first_errno, first_errno ? strerror(first_errno) : "?");
+        return -1;
     }
-    /* 3) 全部恢复 */
-    for (int i = 0; i < n; i++) ptrace(PTRACE_CONT, tids[i], 0, 0);
 
     w->tids = tids;
-    w->ntids = n;
+    w->ntids = watched;   /* 真正设上监视点的线程数，不是枚举到的线程数 */
     w->active = 1;
     if (pthread_create(&w->th, NULL, watch_loop, w) != 0) {
         for (int i = 0; i < n; i++) ptrace(PTRACE_DETACH, tids[i], 0, 0);
         w->active = 0;
         free(tids);
         w->tids = NULL;
+        w->ntids = 0;
         snprintf(w->last_error, sizeof(w->last_error), "pthread_create failed");
         return -1;
     }
-    if (watched == 0) {
-        snprintf(w->last_error, sizeof(w->last_error),
-                 "NT_ARM_HW_WATCH set failed on all threads (errno=%d %s); "
-                 "kernel may lack hw-breakpoint support", first_errno,
-                 first_errno ? strerror(first_errno) : "?");
-    } else {
-        snprintf(w->last_error, sizeof(w->last_error), "watching pid %d addr 0x%llx threads=%d watched=%d",
-                 (int)pid, (unsigned long long)addr, n, watched);
-    }
+    snprintf(w->last_error, sizeof(w->last_error), "watching pid %d addr 0x%llx threads=%d watched=%d",
+             (int)pid, (unsigned long long)addr, n, watched);
     return 0;
 }
 
@@ -405,6 +406,7 @@ int watch_poll(gg_watch_t *w, gg_driver_t *drv, gg_watch_hit_t *out, int cap) {
 int watch_inject(gg_watch_t *w, gg_driver_t *drv, pid_t pid,
                  uint64_t pc, uint64_t fp, uint64_t sp, uint64_t lr,
                  uint64_t addr, gg_watch_hit_t *out) {
+    (void)w;   /* 调试注入不需要活动监视状态：只走 enrich 管道造一条命中 */
     memset(out, 0, sizeof(*out));
     out->tid = (pid_t)pid;
     out->pc = pc;
