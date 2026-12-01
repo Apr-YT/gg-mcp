@@ -26,8 +26,11 @@
 | SEARCH dword 12345 @system_server anonymous | count=165，truncated=false，degraded=false |
 | GET_RESULTS + READ_BYTES 回读 | `39300000` = 0x3039 = 12345，与命中值一致 |
 | 驱动页表直读 | attach agentd 自身读 gdm 头 16B = `7f454c4602010100...`（ELF64） |
+| WRITE（PTE 已可写页） | 写回原值返回 `{"bytes":4}`；COW 只读 PTE 页写不进（P1-4） |
+| FREEZE / UNFREEZE | 冻结 0xdeadbeef 后 1s 读回 `efbeadde`，解冻后保持该值 |
+| SEARCH_UNKNOWN_INIT + REFINE | 4,677,632 元素 / 0.03s；`refine(changed)` 剩 1,569，结果物化正确 |
 
-发现的问题（见下列待办）：写入对 COW 页返回 0 字节。
+发现的问题：写入对 COW 页返回 0 字节（P1-4，范围已钉死为「PTE 已可写页正常」）。
 
 ## P0
 
@@ -120,6 +123,11 @@ module="libUE4.so"` → 用 `gg_pointer_chain` 从锚点重走 `expr` 确认可�
 `is_force_write == false` 时要求 `is_pte_can_write(pte)`，COW 页只读就 `break`，
 `write_size` 停在 0；而 `agentd/driver.c` 的 `rwproc_write_mem` 固定传
 `is_force = 0`，`h_write` 也没暴露 force。
+
+**补充实测（范围钉死）**：对 agentd 自身 207 个映射逐个试读，找到第一个驻留的
+rw 匿名页（`0x7525c37000`）写回原值，返回 `{"bytes":4}` 成功。说明**非 force 写在
+「PTE 已可写」的页上完全正常**，写不进的只有 COW/只读 PTE 页。这是能力边界而不是
+写功能损坏 —— 游戏里改「目标进程自己刚写过」的数值通常不受影响。
 
 修法（**未做，风险明确**）：给 `driver_write` 加 force 参数并在 `gg_write` 暴露（默认 0）。
 force 路径会 `change_pte_write_status(pte, true)` 改 PTE。但本仓库已有记录
