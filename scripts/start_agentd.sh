@@ -49,7 +49,11 @@ is_running() {
     [ -f "$PIDFILE" ] || return 1
     local pid; pid=$(cat "$PIDFILE" 2>/dev/null)
     [ -n "$pid" ] || return 1
-    kill -0 "$pid" 2>/dev/null
+    kill -0 "$pid" 2>/dev/null || return 1
+    # pid 会被系统复用：只认 comm 等于本二进制的那个进程。否则残留的 pid 文件
+    # 会把"已被别的进程占用的 pid"当成 agentd —— start 打印"已在运行"直接退出，
+    # 而设备上根本没有 agentd，端口也不通（2026-12-01 实测：pid 14866 就是这样）。
+    [ "$(cat "/proc/$pid/comm" 2>/dev/null)" = "$(basename "$BIN")" ]
 }
 
 # Magisk service.d 自启动: autostart 把本脚本 cp 进 service.d, Magisk 执行时 $1 为空,
