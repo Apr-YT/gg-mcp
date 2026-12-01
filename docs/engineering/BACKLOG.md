@@ -37,6 +37,8 @@
 
 发现的问题：写入对 COW 页返回 0 字节（P1-4，范围已钉死为「PTE 已可写页正常」）。
 
+工具：以上验证全部用 scripts/device_probe.py 完成（不经 MCP 直连 wire），子命令 ping / info / ls / attach / read / search / results / disasm / ptrscan / chain / freeze / unfreeze / watch；前置只有 agentd 在跑 + adb forward tcp:34127。
+
 ## P0
 
 ### 1. GG-TOUCH 驱动源码未入库（2026-12-01 登记，未闭环）
