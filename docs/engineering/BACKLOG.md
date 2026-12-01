@@ -50,6 +50,12 @@
 - **`device_probe.py --attach` 会清空结果集**：`attach` 走 `results_clear`，
   所以每次新连接都拿不到上一次的搜索结果。要连续做
   「init → refine → 取结果」必须在同一连接内完成。
+- **触摸注入进不去 UI 时，键盘事件可以**：Shattered PD 是 libGDX，`input tap`
+  在「选英雄」确认按钮上无效（`sendevent` 直写 `/dev/input/event6` 也不行），
+  但 `input keyevent 66`（ENTER）能直接确认并进入游戏。跨引擎调试时先试键盘。
+- **批量改值会遇到只读页**：`SET_RESULTS all=true` 对 214 个 `20;20` 命中写 1，
+  返回 `written: 57 / skipped: 157` —— 一大半页的 PTE 不可写（见 P1-4），
+  真实游戏上「改一批」的成功率天然受限，不是命令坏了。
 
 **分片可达性（2026-12-01 修正，先前结论错了）**：`GET_RESULTS` 单页硬上限
 10000 条（`cmd_search.c` 的 `if (limit > 10000) limit = 10000`），响应 510,028 字节，
