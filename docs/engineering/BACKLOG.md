@@ -123,6 +123,11 @@
 护栏：`scripts/check_ko_src_sync.py` 的 `[ggtouch] WARN` 与
 `tests/unit/check_kernel_cmd_sync.py` 的已知分叉登记（已写清后果）。
 
+**实际影响（2026-12-01 靶场实测）**：想跑「自动点击进游戏 → attach 搜值 → 改值」这条
+演练链时，`input tap` 与 `sendevent` 直接写 `/dev/input/event6` 都能让部分按钮生效
+（`进入地牢`、选头像），但「选英雄」的确认按钮对注入触摸无响应。没有 GG-TOUCH 这类
+内核级注入，UI 自动化不可靠 —— 靶场演练只能停在「手动点一次进游戏」这一步。
+
 **开工前置评估（2026-12-01）**：
 
 - vermagic 硬要求：`6.12.69-android16-6-4k SMP preempt mod_unload modversions aarch64`
