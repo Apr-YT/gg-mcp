@@ -30,6 +30,10 @@
 | FREEZE / UNFREEZE | 冻结 0xdeadbeef 后 1s 读回 `efbeadde`，解冻后保持该值 |
 | SEARCH_UNKNOWN_INIT + REFINE | 4,677,632 元素 / 0.03s；`refine(changed)` 剩 1,569，结果物化正确 |
 | SEARCH type=bytes（AOB） | `7f454c46` 在 agentd 全映射命中 13 处（各 .so 的 ELF 头） |
+| POINTER_SCAN | 对 heap 页 `0x7525c37000` 精确扫描命中多个 container；`lookback=1MiB` 命中更多 |
+| POINTER_CHAIN | `0x7525c37fd0` → `0x7525c37000`（mapped, at_base）→ 读得 0，`stopped=null_pointer` |
+| DISASSEMBLE | 设备端 Capstone 在 ELF entry (`base+0xe82d0`) 解出 `bti j` / `mov x29,#0` / `mov x30,#0` |
+| WATCH set/poll/clear | system_server 16 线程断点设置成功（`bps=16`），poll 0 命中，clear 回收 |
 
 发现的问题：写入对 COW 页返回 0 字节（P1-4，范围已钉死为「PTE 已可写页正常」）。
 
