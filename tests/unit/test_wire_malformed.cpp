@@ -11,6 +11,9 @@
 //   C4 seq 正确但 cmd 不符 → **必须报错**（旧实现静默接受并把别人的响应体返回）
 //   C5 200 个错 seq 帧后给正确响应 → 仍能取到自己的响应（seq 杂散帧只是跳过）
 //   C6 事件帧轰炸后关闭 → 明确失败，不会把事件帧当响应
+//   C7 分片 seq 错位 → 协议错误（分片必须同 seq/cmd/RESP）
+//   C8 首片带 MORE 后断连 → 分片中断专属码，last_error 写明已重组字节数
+//   C9 累计分片超 8MiB → 在拼装边界处拒绝
 //
 // 断言只看 call() 的返回码 + last_outcome + last_error，这是上层判断
 // 「能否安全重放 / 是否协议错位」的唯一依据。
@@ -323,6 +326,58 @@ int main() {
         check(r.rc != 0, "C6) event flood without response -> failure");
         check(r.outcome == static_cast<int>(gg::CallOutcome::OutcomeUnknown),
               "C6) event flood -> OutcomeUnknown after peer closes");
+    }
+
+    // ---- C7: 分片 seq 错位 ----
+    // 期望：分片必须同 seq / cmd / RESP，错位是协议错误，不是"再等一片"。
+    {
+        CaseResult r = run_case(
+            "C7 fragment seq mismatch",
+            [](tsock_t c, gg_wire_header_t req) {
+                if (!send_response(c, req.cmd, req.seq, "aa", GGWF_RESP | GGWF_MORE)) return;
+                send_response(c, req.cmd, req.seq + 7, "bb", GGWF_RESP);
+            },
+            2000);
+        check(r.rc == GGERR_INTERNAL, "C7) fragmented seq mismatch -> GGERR_INTERNAL");
+        check(r.outcome == static_cast<int>(gg::CallOutcome::ProtocolError),
+              "C7) fragmented seq mismatch -> ProtocolError");
+    }
+
+    // ---- C8: 首片带 MORE 后对端关闭（BACKLOG P2-5 的"半帧"）----
+    // 期望：分片中断走 -5 专属码 → GGERR_NO_DEVICE + OutcomeUnknown，且
+    // last_error 写明已经重放到第几个字节。上层据此判断"命令已执行过，不能重放"，
+    // 而不是把它当普通的连接断开。不得把半截 payload 交给调用方。
+    {
+        CaseResult r = run_case(
+            "C8 half frame",
+            [](tsock_t c, gg_wire_header_t req) {
+                send_response(c, req.cmd, req.seq, "abcd", GGWF_RESP | GGWF_MORE);
+            },
+            2000);
+        check(r.rc == GGERR_NO_DEVICE, "C8) fragmented read broken -> GGERR_NO_DEVICE");
+        check(r.outcome == static_cast<int>(gg::CallOutcome::OutcomeUnknown),
+              "C8) fragmented read broken -> OutcomeUnknown (no replay)");
+        check(r.err.find("fragmented response broke at 4 bytes") != std::string::npos,
+              "C8) last_error names the reassembled byte count");
+        check(r.out == "null", "C8) no partial payload handed to the caller");
+    }
+
+    // ---- C9: 累计分片超 GGWM_MAX_REASSEMBLED（8MiB）----
+    // 期望：在拼装边界处拒绝，内存不跟着对端的节奏无限涨。
+    {
+        CaseResult r = run_case(
+            "C9 fragment cap",
+            [](tsock_t c, gg_wire_header_t req) {
+                std::string chunk(1u << 20, 'x');
+                for (int i = 0; i < 9; i++) {
+                    uint32_t flags = GGWF_RESP | ((i == 8) ? 0u : GGWF_MORE);
+                    if (!send_response(c, req.cmd, req.seq, chunk, flags)) return;
+                }
+            },
+            20000);
+        check(r.rc == GGERR_INTERNAL, "C9) reassembly cap exceeded -> GGERR_INTERNAL");
+        check(r.outcome == static_cast<int>(gg::CallOutcome::ProtocolError),
+              "C9) reassembly cap exceeded -> ProtocolError");
     }
 
     if (fails == 0) {

@@ -204,8 +204,13 @@ char *freeze_serialize(const gg_freeze_t *f) {
     pthread_mutex_unlock((pthread_mutex_t *)f->mtx);
     for (size_t i = 0; i < n && off > 0 && (size_t)off < cap - 96; i++) {
         const gg_freeze_entry_t *e = &snap[i];
-        char vhex[19];
-        for (size_t b = 0; b < e->size; b++)
+        /* vhex 必须清零：size=0 的条目是合法的（freeze_add 接受 0 长度），
+         * 此时下面的循环一次都不执行，未初始化的栈内容会被 "%s" 读出去 ——
+         * 既是 UB，也会把栈残渣写进存档。同理 e->size 超过 value[8] 时只能
+         * 按 8 截断，否则 vhex 越界写（size 是 uint8_t，损坏时可达 255）。 */
+        char vhex[19] = {0};
+        size_t nbytes = e->size <= sizeof(e->value) ? (size_t)e->size : sizeof(e->value);
+        for (size_t b = 0; b < nbytes; b++)
             snprintf(vhex + b * 2, 3, "%02x", e->value[b]);
         off += snprintf(s + off, cap - (size_t)off,
                         "%s{\"addr\":\"0x%llx\",\"size\":%d,\"active\":%d,"

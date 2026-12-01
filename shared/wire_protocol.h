@@ -46,6 +46,14 @@ static inline int gg_payload_fits(size_t len) {
  *   - 每片 ≤ GGWM_MAX_PAYLOAD，接收端拼起来不得超过 GGWM_MAX_REASSEMBLED
  *   - **能力协商**：客户端在 AUTH 请求里带 "frag":1 表示能重组，agentd 才分片；
  *     不带就仍按单帧上限处理（超限回 GGERR_CAP）。这样旧客户端行为完全不变。
+ *
+ * 中断语义（"半帧"，2026-12-01 定义）：分片重组到一半失败时，**对端已经执行过
+ * 本命令并发出过前 N 字节**，因此与"没收到任何响应"必须分开处理——
+ *   - 客户端不重放、不报成超时，对外回 GGERR_NO_DEVICE 并把
+ *     CallOutcome 记为 OutcomeUnknown；
+ *   - last_error 写明已重组的字节数（"fragmented response broke at N bytes"）；
+ *   - 半截 payload 一律不交给上层（拼装只在完整时提交）。
+ * 驱动侧仍按"命令已执行"对待，重复请求会造成副作用（如 gg_write 写两次）。
  */
 #define GGWM_MAX_REASSEMBLED (8u << 20)   /* 重组后的上限 8MiB，防对端无限分片 */
 

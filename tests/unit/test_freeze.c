@@ -132,6 +132,25 @@ int main(void) {
         }
     }
 
+    /* 9) size=0 条目序列化：输出必须是确定的空 hex，不能把栈残渣写进存档。
+     * 该条目能被产出、但 deserialize 会按 "size 必须在 1..8" 整体拒绝 ——
+     * 属于有意的不对称：调用方不该用 0 长度冻结做持久化。 */
+    {
+        freeze_clear(&f);
+        CHECK(freeze_add(&f, 0x8888, NULL, 0) == 0, "9) size=0 条目加入");
+        char *s = freeze_serialize(&f);
+        CHECK(s != NULL, "9) size=0 表 serialize 成功");
+        if (s) {
+            CHECK(strstr(s, "\"size\":0") != NULL, "9) 输出含 size:0");
+            CHECK(strstr(s, "\"value\":\"0x\"") != NULL,
+                  "9) size=0 的 value 是空 hex（不是未初始化栈内容）");
+            gg_freeze_t f3;
+            CHECK(freeze_init(&f3, NULL) == 0, "9) 第三张表 init");
+            CHECK(freeze_deserialize(&f3, s) == -1, "9) size=0 的存档被 deserialize 拒绝");
+            free(s);
+        }
+    }
+
     if (failures == 0) {
         printf("\nALL FREEZE TESTS PASSED\n");
         return 0;

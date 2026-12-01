@@ -9,6 +9,16 @@
 >
 > 版本：v1.0.0 ｜ 原日期：2026-08-18 ｜ 目标设备：REDMI myron（KernelSU），内核 6.12.69-android16-6-4k
 
+**驱动侧源码缺口（2026-12-01 复核，未闭环）**：本文 §3.1 描述的 rwproc33 触摸补丁
+**不在本仓库**。`ko/rwProcMem33/` 快照与 `build/rwProcMem33/` 工作副本里没有任何
+`input_register_device` / `input_event` 调用，`build/ko/*.ko` 里也搜不到 `gg-ghost`
+设备名 —— 只有设备上那份 .ko 带这些实现。agentd 侧（`RWPROC_CMD_GGTOUCH_TAP=15` /
+`SWIPE=16` 与 handler）是完整的，缺的只是内核侧。
+
+后果：按仓库源码重编 `rwNova33.ko` 会让 `gg_ghost_tap` / `gg_ghost_swipe` 失效，
+而现场报错看起来像"驱动不支持"，排查会跑偏。护栏：`scripts/check_ko_src_sync.py`
+每次运行会打印 `[ggtouch] WARN`；处理方案见 `BACKLOG.md` P0-1。
+
 ---
 
 ## 1. 项目概述

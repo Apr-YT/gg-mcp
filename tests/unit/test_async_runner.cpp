@@ -117,8 +117,19 @@ int main() {
             for (int i = 0; i < 5; i++)
                 r.post("queued", [&] { ++ran; }, [&] { ++applied; });
             std::this_thread::sleep_for(std::chrono::milliseconds(50));
-            release = true;                 // 放掉正在跑的
+            /* 竞态点（2026-12-01 复现）：原写法先 release=true 再 shutdown()，
+             * worker 跑完 "running" 回环时若抢在主线程置 stopping_ 之前拿到锁，
+             * 就会把一个 "queued" 取走开始跑 —— 那一条已"开始"，按不取消语义
+             * 应该跑完，于是 strict 的 ran==1 在机器负载高时偶发失败。
+             * 现在由旁路线程等 shutdown 真正置位（它的标志就是 pending_ 被
+             * 清空）再放行 run()，保证"未开始的 job 一定没开始"。 */
+            std::thread releaser([&] {
+                while (r.queued() != 0)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                release = true;                 // 放掉正在跑的
+            });
             r.shutdown();                   // 等它跑完，丢弃 5 个排队的
+            releaser.join();
             CHECK(ran.load() == 1, "e) only the running job ran; queued dropped");
             CHECK(r.drain_completed() <= 1, "e) at most the finished one completes");
             CHECK(!r.post("late", [] {}, [] {}), "f) post after shutdown rejected");

@@ -863,10 +863,14 @@ int64_t search_range(gg_driver_t *d, pid_t pid, gg_results_t *r,
         if (vmax < 0) {
             ilo = 1; ihi = 0;                       /* 空区间：必然 0 命中 */
         } else {
+            /* 上/下界都先与 2^64 比大小再转换。2^64 是 double 能表示的、最小的
+             * "转成 uint64 即溢出"的值；不能写成
+             *   vmax >= 18446744073709551615.0 ? 18446744073709551615.0 : vmax
+             * ——该常量在 double 里会被舍入成 2^64，转换仍是 UB
+             * （cppcheck: floatConversionOverflow）。 */
             double lo = vmin < 0 ? 0 : vmin;
-            double hi = vmax >= 18446744073709551616.0 ? 18446744073709551615.0 : vmax;
-            ilo = (uint64_t)lo;
-            ihi = (uint64_t)hi;
+            ilo = (lo >= 18446744073709551616.0) ? UINT64_MAX : (uint64_t)lo;
+            ihi = (vmax >= 18446744073709551616.0) ? UINT64_MAX : (uint64_t)vmax;
         }
     }
 

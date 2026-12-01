@@ -509,7 +509,9 @@ int AgentClient::read_frame(int fd, gg_wire_header_t* h, std::string* payload, C
 // 分片只在客户端 AUTH 时声明 "frag":1 后才会出现（见 wire_protocol.h），
 // 所以旧 agentd 永不触发这条路径。拼接上限 GGWM_MAX_REASSEMBLED 是必要的：
 // 对端（或中间人）可以一直发 MORE 帧，不能无限吃内存。
-int AgentClient::read_full_frame(int fd, gg_wire_header_t* h, std::string* payload, Clock::time_point deadline) {
+int AgentClient::read_full_frame(int fd, gg_wire_header_t* h, std::string* payload, Clock::time_point deadline,
+                               size_t* partial_bytes) {
+    if (partial_bytes) *partial_bytes = 0;
     int rr = read_frame(fd, h, payload, deadline);
     if (rr != 0) return rr;
     if (!(h->flags & GGWF_MORE)) return 0;
@@ -522,16 +524,22 @@ int AgentClient::read_full_frame(int fd, gg_wire_header_t* h, std::string* paylo
         std::string part;
         rr = read_frame(fd, &part_h, &part, deadline);
         if (rr != 0) {
+            /* 分片读失败：对端已经发过前 full.size() 字节，请求**确实执行了**。
+             * 用 -5 单独标记，call() 才能把它与"还没收到任何字节"区分开；
+             * 顺带把进度带出去，否则上层看日志只能知道"断了"。 */
             GG_LOG(1, "[wire] fragmented read broke at %zu bytes (rc=%d)\n", full.size(), rr);
-            return rr;
+            if (partial_bytes) *partial_bytes = full.size();
+            return -5;
         }
         if (part_h.seq != seq || (part_h.flags & GGWF_RESP) == 0 || part_h.cmd != h->cmd) {
             GG_LOG(1, "[wire] fragmented read: unexpected frame (seq %u vs %u, cmd %u vs %u)\n",
                     part_h.seq, seq, (unsigned)part_h.cmd, (unsigned)h->cmd);
+            if (partial_bytes) *partial_bytes = full.size();
             return -3;
         }
         if (full.size() + part.size() > (size_t)GGWM_MAX_REASSEMBLED) {
             GG_LOG(1, "[wire] fragmented read: exceeds %u bytes\n", (unsigned)GGWM_MAX_REASSEMBLED);
+            if (partial_bytes) *partial_bytes = full.size();
             return -3;
         }
         full += part;
@@ -618,7 +626,8 @@ int AgentClient::call(uint16_t cmd, const json& params, json* out) {
     gg_wire_header_t h{};
     std::string resp;
     for (;;) {
-        int rr = read_full_frame(fd_, &h, &resp, deadline);
+        size_t part_bytes = 0;
+        int rr = read_full_frame(fd_, &h, &resp, deadline, &part_bytes);
         if (rr < 0) {
             /* 平台错误码先取到局部变量：#ifdef 不能放进宏参数，
              * 否则 cppcheck 报 directiveAsMacroParameter 且读代码的人要跨条件编译看。 */
@@ -634,8 +643,21 @@ int AgentClient::call(uint16_t cmd, const json& params, json* out) {
             fd_ = -1;
             if (rr == -3) {
                 last_outcome = CallOutcome::ProtocolError;
-                last_error = "malformed frame from agentd (magic/ver/len)";
+                /* 分片阶段与普通帧的非法原因不同：前者是 seq/cmd/累计上限，
+                 * 后者是 magic/ver/长度。合成一句话会让日志丢掉现场。 */
+                last_error = part_bytes > 0
+                                 ? "malformed fragment from agentd (seq/cmd/reassembly cap); reassembled " +
+                                       std::to_string(part_bytes) + " bytes"
+                                 : "malformed frame from agentd (magic/ver/len)";
                 return GGERR_INTERNAL;
+            }
+            if (rr == -5) {
+                /* 分片重组被 IO 打断：对端已经执行过本命令并发出过前 part_bytes 字节，
+                 * 与"一个字节都没收到"不同 —— 这里绝不重放，也绝不报成超时。 */
+                last_outcome = CallOutcome::OutcomeUnknown;
+                last_error = "fragmented response broke at " + std::to_string(part_bytes) +
+                             " bytes (peer already ran the command; replay would duplicate side effects)";
+                return GGERR_NO_DEVICE;
             }
             if (rr == -2) {
                 last_outcome = CallOutcome::ResponseTimeout;

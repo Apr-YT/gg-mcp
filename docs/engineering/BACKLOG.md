@@ -8,7 +8,25 @@
 >
 > 优先级：**P0** 收益明确且改动小；**P1** 收益明确但成本中等；**P2** 需要架构级权衡。
 
-## P0 — 当前无
+## P0
+
+### 1. GG-TOUCH 驱动源码未入库（2026-12-01 登记，未闭环）
+
+现象：agentd 侧完整（`RWPROC_CMD_GGTOUCH_TAP=15` / `SWIPE=16` + `agentd/cmd_touch.c`
++ `agentd/driver.c`），但 `ko/rwProcMem33/` 快照、`build/rwProcMem33/` 工作副本、
+`build/ko/*.ko` 里都没有 input 子系统实现（无 `input_register_device` /
+`input_event`，二进制里也搜不到 `gg-ghost` 设备名）。真机 .ko 有这份补丁，仓库没有。
+
+后果：按仓库源码重编 `rwNova33.ko` → `gg_ghost_tap/swipe` 直接报驱动错误，且现场
+看不出是"补丁没进源码"，容易误判成驱动版本不兼容或权限问题。
+
+处理（二选一）：
+- 从设备取回可用 .ko，与仓库 .ko 做符号/字符串对照，反推补丁范围后补回 `ko/` 源码；
+- 或先把该 .ko 二进制入库留档 —— `build/` 整体不入版本库，机器重装即丢。
+
+护栏：`scripts/check_ko_src_sync.py` 已加 `[ggtouch] WARN`，不阻塞构建。
+
+## P0 — 历史条目（已清空）
 
 2026-10-23 那批 P0 六条（UI 分页、批量写入、`hwbp_proc.c` 死文件标注、
 `rwproc_call_ex` out 长度契约、`search_range` 值宽度、wire 断线重连）已全部闭环，
@@ -34,10 +52,13 @@
 设备接上后按 `POINTER_PATH.md` §四 走一遍：UE4 游戏 → 搜稳定 dword → `depth=2,
 module="libUE4.so"` → 用 `gg_pointer_chain` 从锚点重走 `expr` 确认可复现。
 
-### 3. 断点模块产物缺失
+### 3. 断点模块产物缺失 — **已不成立（2026-12-01 复核）**
 
-`build/ko/` 当前只有 `rwNova33_6.12.69.ko`，断点模块 `rwNova_6.12.69.ko` 不在。
-需要按 `TOOLCHAIN.md` §7 重编一次并重新部署，否则硬件断点相关验收项无法在本机重跑。
+`build/ko/` 现在有两个产物：`rwNova33_6.12.69.ko`（43,144 B）与断点模块
+`rwNova_6.12.69.ko`（61,248 B），均为 2026-11-27 23:31 产出；更早一份
+`build/ko_built/rwNova_6.12.69.ko` 是 65,080 B（11-28 14:23）。
+硬性验收仍要在真机上按 `TOOLCHAIN.md` §7 重跑一次才算数，但"产物不在"这一条
+不再成立。
 
 ## P2
 
@@ -50,10 +71,17 @@ key 也因此不能随机化。
 代价：agentd 重启后 pid 变了就失效，必须重新 insmod（且隐藏模块 rmmod 不了，只能装不同
 模块名的副本）。**这是换一种运维约束，不是纯收益。**
 
-### 5. 失败语义：半帧
+### 5. 失败语义：半帧 — **2026-12-01 闭环**
 
-分片重组上限 8MiB，但"重组到一半断连"的语义没定义清楚（丢哪一片、是否回 `GGERR_CAP`、
-客户端能否知道已重放到哪一步）。动分片前先补这一节。
+已定义并落地（`server/device/wire.cpp` 的 `read_full_frame` + `call`）：
+
+- 分片中途 IO 失败返回专属码 `-5`，不再并回普通的 `-1/-2`；
+- 对外回 `GGERR_NO_DEVICE`，`CallOutcome` 记 `OutcomeUnknown`（**不重放**）；
+- `last_error` 带已重组字节数（`fragmented response broke at N bytes`）；
+- 半截 payload 不交给上层；分片 seq/cmd 错位与累计超 8MiB 仍归 `ProtocolError`，
+  但错误消息区分"分片非法"与"整帧非法"。
+
+回归用例见 `tests/unit/test_wire_malformed.cpp` C7/C8/C9。
 
 ## 明确不做（附理由）
 

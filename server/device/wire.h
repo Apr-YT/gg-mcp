@@ -69,8 +69,18 @@ private:
     int auth_locked(Clock::time_point deadline);   // 连接后握手（GGCMD_AUTH）
     // 返回值：0 成功；-1 IO 错误/对端关闭；-2 截止时间到期；-3 协议帧非法
     int read_frame(int fd, gg_wire_header_t* h, std::string* payload, Clock::time_point deadline);
-    /* 读一个完整响应：自动拼装 GGWF_MORE 分片。非分片帧行为与 read_frame 一致。 */
-    int read_full_frame(int fd, gg_wire_header_t* h, std::string* payload, Clock::time_point deadline);
+    /* 读一个完整响应：自动拼装 GGWF_MORE 分片。非分片帧行为与 read_frame 一致。
+     *
+     * 分片中途失败的语义（BACKLOG P2-5 的"半帧"）：
+     *   -5  分片重组被 IO 错误/超时打断。此时**对端已经执行并发出过前 N 字节**，
+     *       与"一个字节都没收到"不是一回事，重放会让 gg_write 做两次，所以单独
+     *       成码，不能并回 -1/-2。
+     *   -3  分片本身非法（seq/cmd 错位、累计超 GGWM_MAX_REASSEMBLED），连接状态
+     *       已不可信。
+     * partial_bytes 非空时写入已成功拼装进 payload 的字节数（失败路径也写），
+     * 供 call() 把"重放到哪一步"写进 last_error。 */
+    int read_full_frame(int fd, gg_wire_header_t* h, std::string* payload, Clock::time_point deadline,
+                        size_t* partial_bytes = nullptr);
     int write_frame(int fd, uint16_t cmd, uint32_t seq, const std::string& payload, Clock::time_point deadline);
 
     Config cfg_;
