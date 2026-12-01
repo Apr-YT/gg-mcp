@@ -25,6 +25,7 @@
 | 改完算不算完成、怎么验 | [ACCEPTANCE.md](engineering/ACCEPTANCE.md) |
 | 下一步做什么 | [BACKLOG.md](engineering/BACKLOG.md) |
 | 换机器怎么把 agentd 编出来 | [TOOLCHAIN.md](engineering/TOOLCHAIN.md) |
+| 怎么直接从设备扒内存数据（不走 MCP） | [DEVICE_PROBE.md](engineering/DEVICE_PROBE.md) |
 | 触摸注入怎么接的 | [GG-GHOST.md](engineering/GG-GHOST.md) |
 | PC 搜索界面怎么用/怎么改 | [GG_UI.md](engineering/GG_UI.md) |
 | 指针链怎么搜、有什么限制 | [POINTER_PATH.md](engineering/POINTER_PATH.md) |
