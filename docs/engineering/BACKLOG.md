@@ -39,6 +39,11 @@
 
 工具：以上验证全部用 scripts/device_probe.py 完成（不经 MCP 直连 wire），子命令 ping / info / ls / attach / read / search / results / disasm / ptrscan / chain / freeze / unfreeze / watch；前置只有 agentd 在跑 + adb forward tcp:34127。
 
+**一个不该被误读的结论**：`GET_RESULTS` 单页硬上限 10000 条（`cmd_search.c` 的
+`if (limit > 10000) limit = 10000`），实测 10000 条响应 510,028 字节，远低于单帧
+1MiB。所以 `GGWF_MORE` 分片在正常调用下**触发不到** —— 它是防御性路径，
+P2-6 定义的中断语义（-5 / 半帧字节数）同样只能靠单测覆盖，真机复现不了。
+
 ## P0
 
 ### 1. GG-TOUCH 驱动源码未入库（2026-12-01 登记，未闭环）
