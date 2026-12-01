@@ -725,6 +725,35 @@ int main(void) {
         results_clear(&r);
     }
 
+    /* 17) results_batch_range：分页窗口的纯函数边界
+     * 调用方直接用它的 start/n 去索引结果数组，越界或算错就是读越界/漏一页。 */
+    {
+        size_t s0 = 12345, s1 = 0;
+
+        /* 常规：offset 在范围内 */
+        size_t n = results_batch_range(10, 0, 3, &s0);
+        check(n == 3 && s0 == 0, "17a) offset=0 limit=3 -> start0 n3");
+        n = results_batch_range(10, 8, 5, &s0);
+        check(n == 2 && s0 == 8, "17b) offset=8 limit=5 -> start8 n2（limit 超剩余）");
+
+        /* limit=0 表示不限制 */
+        n = results_batch_range(10, 4, 0, &s0);
+        check(n == 6 && s0 == 4, "17c) limit=0 -> 不限，取到末尾");
+
+        /* offset 正好等于/超过 total：空窗口，start 必须被钳到 total */
+        n = results_batch_range(10, 10, 5, &s0);
+        check(n == 0 && s0 == 10, "17d) offset==total -> n0 start=total");
+        n = results_batch_range(10, 100, 5, &s0);
+        check(n == 0 && s0 == 10, "17e) offset>total -> n0 start 钳到 total");
+
+        /* total=0 与 start=NULL */
+        n = results_batch_range(0, 0, 5, &s0);
+        check(n == 0 && s0 == 0, "17f) total=0 -> n0");
+        n = results_batch_range(10, 2, 4, NULL);
+        check(n == 4, "17g) start=NULL 不崩");
+        (void)s1;
+    }
+
     printf(fails ? "\n== FAILED: %d ==\n" : "\n== ALL PASS ==\n", fails);
     return fails ? 1 : 0;
 }
