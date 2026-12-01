@@ -96,6 +96,11 @@ gg_proc_entry_t *process_list(size_t *out_count, const char *filter) {
     return arr;
 }
 
+/* sscanf 的 %255s 宽度是硬编码，而目标是 p[GG_MOD_NAME_MAX]。
+ * 现在两者正好都是 256；哪天有人把 GG_MOD_NAME_MAX 改小，这里会静默写爆栈
+ * （sscanf 不会因为缓冲小就停）。用编译期断言把这个耦合钉死。 */
+_Static_assert(GG_MOD_NAME_MAX >= 256, "parse_maps_line: %255s width must not exceed p[]");
+
 int parse_maps_line(const char *line, gg_map_region_t *r) {
     unsigned long long s, e, off, inode;
     char perms[8], dev[16], p[GG_MOD_NAME_MAX] = "";
