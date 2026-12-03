@@ -1,4 +1,4 @@
-﻿#ifndef PROC_MAPS_AUTO_OFFSET_H_
+#ifndef PROC_MAPS_AUTO_OFFSET_H_
 #define PROC_MAPS_AUTO_OFFSET_H_
 #include <linux/err.h>
 #include "api_proxy.h"
@@ -205,7 +205,7 @@ static int init_map_count_offset(void) {
 }
 
 #if MY_LINUX_VERSION_CODE >= KERNEL_VERSION(6,1,75)
-static int init_vm_file_offset(void) {
+static int __maybe_unused init_vm_file_offset(void) {
 	int is_found_vm_file_offset = 0;
 	struct vm_area_struct *vma;
 	struct task_struct * mytask = x_get_current();
@@ -297,7 +297,7 @@ static int init_vm_file_offset(void) {
 }
 #else
 
-static int init_vm_file_offset(void) {
+static int __maybe_unused init_vm_file_offset(void) {
 	int is_found_vm_file_offset = 0;
 	struct vm_area_struct *vma;
 	struct task_struct * mytask = x_get_current();
@@ -387,22 +387,18 @@ static int init_vm_file_offset(void) {
 #endif
 
 static inline struct file * get_vm_file(struct vm_area_struct *vma) {
-	struct file * vm_file;
-	ssize_t accurate_offset;
-	if (g_init_vm_file_offset_success == false) {
-		if (init_vm_file_offset() != 0) {
-			return NULL;
-		}
-	}
-
-	accurate_offset = (ssize_t)((size_t)&vma->vm_file - (size_t)vma + g_vm_file_offset);
-	printk_debug(KERN_INFO "get_vm_file accurate_offset:%zd\n", accurate_offset);
-	//这里故意屏蔽，因为vm_file已经接近vm_area_struct结构体尾部了
-	//if (accurate_offset >= sizeof(struct vm_area_struct) - sizeof(struct file *))
-	//{
-	//	return NULL;
-	//}
-	vm_file = (struct file*) *(size_t*)((size_t)vma + (size_t)accurate_offset);
-	return vm_file;
+	/* ── 6.12 定型：直接取编译期字段，不再做运行时偏移探测 ──────────────────
+	 * 原实现用 g_vm_file_offset（-80..+80 逐字节试探 + 双值比对）反推 vm_file
+	 * 位置，目的是适配"拿不到目标内核头文件"的场景。这里是**同源构建**
+	 * （构建树 .config 与设备一致，ko_layout_assert.h 已用 _Static_assert 把
+	 * vm_file=88 / vm_pgoff=80 / vm_mm=16 / sizeof=256 与设备 BTF 钉死），
+	 * 探测纯属多余，而且会出事：探查过程中只要有一次误判（读到两个偶然相等
+	 * 的 size_t），g_vm_file_offset 就被写成错误修正量，之后 get_vm_file()
+	 * 返回野指针，d_path(&vm_file->f_path) 直接 oops —— 2026-12-03 实测三次
+	 * 整机重启（pstore 无残留，pureason=0x20011，watchdog 兜底重启）。
+	 *
+	 * 编译期偏移已被断言证明与设备一致，直接用是最安全的读法。
+	 * ────────────────────────────────────────────────────────────────────────*/
+	return vma->vm_file;
 }
 #endif /* PROC_MAPS_AUTO_OFFSET_H_ */

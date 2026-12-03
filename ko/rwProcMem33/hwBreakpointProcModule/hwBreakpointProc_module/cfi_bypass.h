@@ -348,7 +348,15 @@ static int disable_kprobe_blacklist(void)
 	 * 它们是否导出取决于内核配置；用 rw_sym_lookup 解析。
 	 */
 	unsigned long start = rw_sym_lookup("__start_kprobe_blacklist");
-	unsigned long end   = rw_sym_lookup("__end_kprobe_blacklist");
+	/*
+	 * 结束符号名随内核链接脚本变：
+	 *   6.12 (android16-6) 导出 __stop_kprobe_blacklist
+	 *   更老的版本用 __end_kprobe_blacklist
+	 * 实测 myron(6.12.69) 只有 __stop_*，只找 __end_* 会拿到 0 并放弃 bypass。
+	 */
+	unsigned long end   = rw_sym_lookup("__stop_kprobe_blacklist");
+	if (!end)
+		end = rw_sym_lookup("__end_kprobe_blacklist");
 
 	if (!start || !end || end <= start) {
 		/* AFEI 原版此处日志为 "kprobe_blacklist not found" */

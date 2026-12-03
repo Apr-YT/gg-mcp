@@ -14,6 +14,7 @@
   它们与设备内核是同一套源码编出来的。
 """
 import glob
+import json
 import os
 import struct
 import sys
@@ -106,6 +107,20 @@ def build_map(ko_dir):
     return m
 
 
+# 设备 CRC 全表兜底：厂商会裁掉一部分导出符号，导致没有任何设备模块引用它们
+# （实测 pfn_to_online_page / get_random_u64 就属此类），此时从 ko 建出的映射
+# 覆盖不到，模块加载会报 "disagrees about version of symbol"。该表来自设备内核本身。
+KCRCTAB_DEFAULT = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)),
+    '..', 'build', 'rwProcMem33', 'assets', 'kcrctab_6.12.69.json')
+
+
+def load_kcrctab(path):
+    with open(path, 'r', encoding='utf-8') as f:
+        raw = json.load(f)
+    return {k: int(v) & 0xffffffff for k, v in raw.items()}
+
+
 def patch(target, m):
     data = open(target, 'rb').read()
     sites = crc_sites(data)
@@ -143,5 +158,13 @@ if __name__ == '__main__':
         raise SystemExit(__doc__)
     ko_dir, targets = sys.argv[1], sys.argv[2:]
     mapping = build_map(ko_dir)
+    tab_path = os.environ.get('KCRCTAB', KCRCTAB_DEFAULT)
+    if os.path.exists(tab_path):
+        tab = load_kcrctab(tab_path)
+        filler = {k: v for k, v in tab.items() if k not in mapping}
+        mapping.update(filler)
+        print(f"kcrctab: {len(tab)} 条 ({os.path.basename(tab_path)}), 补充 {len(filler)} 条")
+    else:
+        print(f"kcrctab: 缺 {tab_path}，仅用设备模块映射")
     for t in targets:
         patch(t, mapping)

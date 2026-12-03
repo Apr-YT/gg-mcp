@@ -44,4 +44,24 @@ GG_LAYOUT_ASSERT("task_struct.thread_node",    offsetof(struct task_struct, thre
 GG_LAYOUT_ASSERT("task_struct.thread",         offsetof(struct task_struct, thread),         3488UL);
 GG_LAYOUT_ASSERT("task_struct.sched_class",    offsetof(struct task_struct, sched_class),    1048UL);
 
+/* ── vm_area_struct（2026-12-03 新增）─────────────────────────────────────
+ * 病根：proc_maps.h 的 get_vm_file() 不用编译期偏移，而是在 -80..+80 之间
+ * 运行时扫一个"修正量"猜 vm_file 位置。猜错时它返回一个野指针，d_path() 立刻
+ * oops —— 实测三次整机重启（设备 CapEff=0，无法从用户态读 /proc/<pid>/maps
+ * 交叉验证，只能靠这里钉死）。
+ *
+ * 真值来源：myron 设备 /sys/kernel/btf/vmlinux，pahole -C vm_area_struct：
+ *     vm_start 0 / vm_end 8 / vm_mm 16 / vm_page_prot 24 / vm_flags 32
+ *     vm_pgoff 80 / vm_file 88 / sizeof 256，且**没有 vm_next**（6.12 已改
+ *     maple tree，只有 mm_mt）。
+ * 断言通过后即可让 get_vm_file() 直接用编译期偏移，不再探测。 */
+GG_LAYOUT_ASSERT("sizeof(struct vm_area_struct)",
+                 sizeof(struct vm_area_struct), 256UL);
+GG_LAYOUT_ASSERT("vm_area_struct.vm_mm",
+                 offsetof(struct vm_area_struct, vm_mm), 16UL);
+GG_LAYOUT_ASSERT("vm_area_struct.vm_pgoff",
+                 offsetof(struct vm_area_struct, vm_pgoff), 80UL);
+GG_LAYOUT_ASSERT("vm_area_struct.vm_file",
+                 offsetof(struct vm_area_struct, vm_file), 88UL);
+
 #endif /* GG_KO_LAYOUT_ASSERT_H */
