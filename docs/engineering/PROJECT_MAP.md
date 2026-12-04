@@ -8,14 +8,14 @@
 PC 上的 MCP 服务器 + 安卓 root 端 agentd + 两个内核模块，让 AI agent 通过标准 MCP
 读写游戏进程内存。**只走 KO 通道**：没有用户态回退，没有 KPM，没有 hook 链路。
 
-## 2. 进程边界与代码量（21,077 行，不含测试与第三方）
+## 2. 进程边界与代码量（29,761 行，不含测试与第三方）
 
 | 层 | 产物 | 语言 | 位置 | 文件 | 行数 |
 |---|---|---|---:|---:|---:|
-| PC 侧 | `gg-ghost-mcp.exe` | C++17 | Windows | 14 | 4,201 |
+| PC 侧 | `gg-ghost-mcp.exe` | C++17 | Windows | 14 | 4,163 |
 | PC 界面 | `gg-ui.exe` | C++17 + imgui | Windows | 2 | 2,538 |
-| 设备侧 | `gg-agentd` | C（NDK arm64） | Android root | 32 | 11,319 |
-| 协议 | `wire_protocol.h` | 纯 C | 双端共用 | 1 | 288 |
+| 设备侧 | `gg-agentd` | C（NDK arm64） | Android root | 32 | 10,981 |
+| 协议 | `wire_protocol.h` | 纯 C | 双端共用 | 1 | 255 |
 | 内核侧 | `rw-driver.ko` / `brk-driver.ko` | C | Android kernel | 38 | 11,824 |
 
 设备端占一半以上，是真正的重心；PC 侧是协议面与参数收敛层。
@@ -44,12 +44,12 @@ MCP client ──JSON-RPC──▶ gg-ghost-mcp ──20B 头 + JSON──▶ ad
 
 ## 4. 模块职责
 
-### PC 侧 `server/`（14 文件 / 4,201 行）
+### PC 侧 `server/`（14 文件 / 4,163 行）
 
 | 文件 | 行数 | 职责 |
 |---|---:|---|
-| `session.cpp` | 1506 | 全部工具 handler（表驱动 `kTools[]`）+ 参数规范化 + `save_to` 落盘收敛 |
-| `device/wire.cpp` | 732 | 帧收发、七态失败语义、截止时间、分片重组、adb forward |
+| `session.cpp` | 1478 | 全部工具 handler（表驱动 `kTools[]`）+ 参数规范化 + `save_to` 落盘收敛 |
+| `device/wire.cpp` | 722 | 帧收发、七态失败语义、截止时间、分片重组、adb forward |
 | `mcp/schema.cpp` | 664 | 工具 schema，与 handler 的单一对齐点 |
 | `main.cpp` | 235 | 入口、配置校验、stdio/HTTP 双传输 |
 | `annotations.cpp` | 182 | 标注库（纯本地，不经设备） |
@@ -59,32 +59,32 @@ MCP client ──JSON-RPC──▶ gg-ghost-mcp ──20B 头 + JSON──▶ ad
 | `proxy-server.cpp` | 61 | 独立代理进程，与主链路无关 |
 | 头文件 5 个 | 354 | `session.h` / `wire.h` / `annotations.h` / `protocol.h` / `schema.h` |
 
-### 设备侧 `agentd/`（32 文件 / 11,319 行）
+### 设备侧 `agentd/`（32 文件 / 10,981 行）
 
 | 文件 | 行数 | 职责 |
 |---|---:|---|
-| `search.c` | 2067 | 精确/区间/AoB/模糊搜索，位图 + 快照 + 两套 undo 栈 + 过滤 + 指针扫描 |
-| `driver.c` | 1145 | 唯一内核通道：节点发现与类型校验、33B 头、匿名 fd、hwbp、触摸、自检 |
-| `cmd_analyze.c` | 784 | disasm / watch / aob_resolve / module_base / calc_offset / pointer_* |
-| `main.c` | 778 | dispatch（四道闸门）+ 连接生命周期 + 参数解析 |
-| `cmd_search.c` | 715 | 搜索域 handler + 结果集 save/load/refresh + 过滤 |
-| `cmd_mem.c` | 587 | 读写 / 冻结 / 暂停恢复 / dump-restore 的 handler 薄壳 |
-| `watch.c` | 566 | 硬件断点监视（perf_event 路径 + ptrace 兜底）+ 命中 enrich |
+| `search.c` | 2014 | 精确/区间/AoB/模糊搜索，位图 + 快照 + 两套 undo 栈 + 过滤 + 指针扫描 |
+| `driver.c` | 1063 | 唯一内核通道：节点发现与类型校验、33B 头、匿名 fd、hwbp、触摸、自检 |
+| `cmd_analyze.c` | 766 | disasm / watch / aob_resolve / module_base / calc_offset / pointer_* |
+| `main.c` | 748 | dispatch（四道闸门）+ 连接生命周期 + 参数解析 |
+| `cmd_search.c` | 696 | 搜索域 handler + 结果集 save/load/refresh + 过滤 |
+| `cmd_mem.c` | 575 | 读写 / 冻结 / 暂停恢复 / dump-restore 的 handler 薄壳 |
+| `watch.c` | 558 | 硬件断点监视（perf_event 路径 + ptrace 兜底）+ 命中 enrich |
 | `dump.c` | 443 | 区域快照纯函数层：32B 头、流式 FNV、分块循环、diff 状态机 |
 | `process.c` | 427 | 进程枚举、maps 解析与 4 槽缓存、`process_starttime()` |
 | `cmd_view.c` | 313 | 结构化查看内存 / 符号解析 / 指针链 |
 | `cmd_proc.c` | 304 | 会话域（attach/detach/session_guard） |
 | `freeze.c` | 301 | 冻结注册表 + 100ms 全量重写 + pid 复用守卫 |
 | `elfsym.c` | 249 | ELF `.dynsym`/`.symtab` 最近符号（有界读取） |
-| `wire_io.c` | 248 | 出站帧 + 分片 + 全局发送锁 + frag 注册表 |
+| `wire_io.c` | 231 | 出站帧 + 分片 + 全局发送锁 + frag 注册表 |
 | `screen.c` | 230 | screencap raw → ROI 灰度降采样（不做 OCR） |
-| `wire_auth.c` | 168 | 常量时间比较、临时密钥落盘、AUTH |
+| `wire_auth.c` | 141 | 常量时间比较、临时密钥落盘、AUTH |
 | `cmd_shell.c` | 168 | 白名单 argv 直执行（fork+execvp，双超时） |
 | `cmd_status.c` | 154 | kernel_status / device_info / module_unhide / 快速通道 |
 | `version.c` | 111 | 版本族匹配、KO 文件名版本提取 |
 | `disasm.c` | 85 | Capstone ARM64 封装 + 注释启发式 |
-| `cmd_touch.c` | 68 | 内核虚拟触摸（tap/swipe） |
-| 头文件 11 个 | 1,352 | `search.h` 323 / `engine_internal.h` 262 / `driver.h` 241 / `dump.h` 157 / `watch.h` 146 / 其余 6 个 |
+| `cmd_touch.c` | 68 | 触摸域 handler（驱动未实现，恒返回 DEGRADED） |
+| 头文件 11 个 | 1,336 | `search.h` 291 / `engine_internal.h` 243 / `driver.h` 230 / `dump.h` 147 / `watch.h` 146 / 其余 6 个 |
 
 `engine_internal.h` 是跨文件声明的唯一来源，新增 handler 只在这里声明。
 
@@ -92,7 +92,7 @@ MCP client ──JSON-RPC──▶ gg-ghost-mcp ──20B 头 + JSON──▶ ad
 
 | 目录 | 文件 | 行数 | 职责 |
 |---|---|---:|---|
-| `rw_driver/` | `rw_driver.c` | 812 | 命令分发、页表遍历读物理内存、GG-TOUCH |
+| `rw_driver/` | `rw_driver.c` | 812 | 命令分发、页表遍历读物理内存 |
 | | `proc_maps.h` | 2914 | VMA 遍历、`vm_file` 偏移自适应、maps 输出 |
 | | `phy_mem*.h` | 848 | 物理内存换算、大页、pfn 守卫 |
 | | `anon_channel.h` + `anon_ring.h` | 654 | 匿名 inode 通道、mmap 共享环 |
