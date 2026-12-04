@@ -307,6 +307,17 @@ echo === stale references: renamed/deleted paths ===
 "%PYEXE%" "%ROOT%\scripts\check_stale_refs.py" "%ROOT%"
 if errorlevel 1 ( echo [FAIL] stale references - see docs\engineering\RENAMES.json & exit /b 1 )
 
+rem Doc numbers guard: PROJECT_MAP.md claims to be the single source of every number in the
+rem repo, but nothing verified it. A 2026-12-05 audit found the guardrail count wrong (9 vs
+rem 10), all four layer line counts drifted, and a table row naming a file that does not
+rem exist (version.c, really ko_version.c). This recomputes every machine-checkable number.
+rem It also FAILS when an assertion stops being locatable: a regex that silently matches
+rem nothing would otherwise report a false green, which is exactly how both older python
+rem guardrails once died while run_tests.bat stayed green.
+echo === doc numbers: PROJECT_MAP.md claims vs measured ===
+"%PYEXE%" "%ROOT%\tests\unit\check_doc_numbers.py" "%ROOT%"
+if errorlevel 1 ( echo [FAIL] PROJECT_MAP numbers drifted - update the table & exit /b 1 )
+
 goto :gg_guardrails_done
 
 :gg_skip_guardrails

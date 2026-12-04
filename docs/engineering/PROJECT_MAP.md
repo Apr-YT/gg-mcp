@@ -2,24 +2,26 @@
 
 > 数字口径：本文件是全仓唯一的数字出处，其余文档一律写"见 PROJECT_MAP"。
 > 取数方式见 §7，改动代码后照 §7 重跑一遍即可校准。
+> 取数日期 2026-12-05。`check_doc_numbers.py` 在每次 `run_tests.bat` 里重算本文件
+> 的数字断言，对不上即 FAIL —— 改代码不改这张表会当场红，不靠人记得。
 
 ## 1. 定位
 
 PC 上的 MCP 服务器 + 安卓 root 端 agentd + 两个内核模块，让 AI agent 通过标准 MCP
 读写游戏进程内存。**只走 KO 通道**：没有用户态回退，没有 KPM，没有 hook 链路。
 
-## 2. 进程边界与代码量（29,761 行，不含测试与第三方）
+## 2. 进程边界与代码量（29,802 行，不含测试与第三方）
 
 | 层 | 产物 | 语言 | 位置 | 文件 | 行数 |
 |---|---|---|---:|---:|---:|
-| PC 侧 | `gg-ghost-mcp.exe` | C++17 | Windows | 14 | 4,163 |
+| PC 侧 | `gg-ghost-mcp.exe` | C++17 | Windows | 14 | 4,214 |
 | PC 界面 | `gg-ui.exe` | C++17 + imgui | Windows | 2 | 2,538 |
-| 设备侧 | `gg-agentd` | C（NDK arm64） | Android root | 32 | 10,981 |
+| 设备侧 | `gg-agentd` | C（NDK arm64） | Android root | 32 | 10,980 |
 | 协议 | `wire_protocol.h` | 纯 C | 双端共用 | 1 | 255 |
-| 内核侧 | `rw-driver.ko` / `brk-driver.ko` | C | Android kernel | 38 | 11,824 |
+| 内核侧 | `rw-driver.ko` / `brk-driver.ko` | C | Android kernel | 38 | 11,815 |
 
 设备端占一半以上，是真正的重心；PC 侧是协议面与参数收敛层。
-内核侧 11,824 行里 `proc_maps.h`（2,914）与 `brk_driver.c`（1,471）占大头。
+内核侧 11,815 行里 `proc_maps.h`（2,914）与 `brk_driver.c`（1,471）占大头。
 
 ## 3. 通信链路
 
@@ -44,22 +46,22 @@ MCP client ──JSON-RPC──▶ gg-ghost-mcp ──20B 头 + JSON──▶ ad
 
 ## 4. 模块职责
 
-### PC 侧 `server/`（14 文件 / 4,163 行）
+### PC 侧 `server/`（14 文件 / 4,214 行）
 
 | 文件 | 行数 | 职责 |
 |---|---:|---|
-| `session.cpp` | 1478 | 全部工具 handler（表驱动 `kTools[]`）+ 参数规范化 + `save_to` 落盘收敛 |
-| `device/agent_client.cpp` | 722 | 帧收发、七态失败语义、截止时间、分片重组、adb forward |
+| `session.cpp` | 1483 | 全部工具 handler（表驱动 `kTools[]`）+ 参数规范化 + `save_to` 落盘收敛 |
+| `device/agent_client.cpp` | 763 | 帧收发、七态失败语义、截止时间、分片重组、adb forward |
 | `mcp/schema.cpp` | 664 | 工具 schema，与 handler 的单一对齐点 |
 | `main.cpp` | 235 | 入口、配置校验、stdio/HTTP 双传输 |
 | `annotations.cpp` | 182 | 标注库（纯本地，不经设备） |
 | `shared_ctx.h` | 177 | UI ↔ AI 共享上下文的文件通道（header-only） |
 | `mcp/protocol.cpp` | 157 | JSON-RPC 分层、错误码、batch |
 | `net_guard.h` | 133 | 监听地址白名单（header-only，可单测） |
-| `proxy-server.cpp` | 61 | 独立代理进程，与主链路无关 |
-| 头文件 5 个 | 354 | `session.h` / `agent_client.h` / `annotations.h` / `protocol.h` / `schema.h` |
+| `proxy-server.cpp` | 60 | 独立代理进程，与主链路无关 |
+| 头文件 5 个 | 360 | `session.h` / `agent_client.h` / `annotations.h` / `protocol.h` / `schema.h` |
 
-### 设备侧 `agentd/`（32 文件 / 10,981 行）
+### 设备侧 `agentd/`（32 文件 / 10,980 行）
 
 | 文件 | 行数 | 职责 |
 |---|---:|---|
@@ -79,16 +81,18 @@ MCP client ──JSON-RPC──▶ gg-ghost-mcp ──20B 头 + JSON──▶ ad
 | `wire_io.c` | 231 | 出站帧 + 分片 + 全局发送锁 + frag 注册表 |
 | `screen.c` | 230 | screencap raw → ROI 灰度降采样（不做 OCR） |
 | `wire_auth.c` | 141 | 常量时间比较、临时密钥落盘、AUTH |
-| `cmd_shell.c` | 168 | 白名单 argv 直执行（fork+execvp，双超时） |
+| `cmd_shell.c` | 167 | 白名单 argv 直执行（fork+execvp，双超时） |
 | `cmd_status.c` | 154 | kernel_status / device_info / module_unhide / 快速通道 |
-| `version.c` | 111 | 版本族匹配、KO 文件名版本提取 |
+| `ko_version.c` | 111 | 版本族匹配、KO 文件名版本提取 |
 | `disasm.c` | 85 | Capstone ARM64 封装 + 注释启发式 |
 | `cmd_touch.c` | 68 | 触摸域 handler（驱动未实现，恒返回 DEGRADED） |
 | 头文件 11 个 | 1,336 | `search.h` 291 / `agentd_internal.h` 243 / `driver.h` 230 / `dump.h` 147 / `watch.h` 146 / 其余 6 个 |
 
 `agentd_internal.h` 是跨文件声明的唯一来源，新增 handler 只在这里声明。
 
-### 内核侧 `ko/`（38 文件 / 11,824 行）
+### 内核侧 `ko/`（38 文件 / 11,815 行）
+
+下表只列主要文件，全量文件数与行数以 §2 为准。
 
 | 目录 | 文件 | 行数 | 职责 |
 |---|---|---:|---|
@@ -96,11 +100,11 @@ MCP client ──JSON-RPC──▶ gg-ghost-mcp ──20B 头 + JSON──▶ ad
 | | `proc_maps.h` | 2914 | VMA 遍历、`vm_file` 偏移自适应、maps 输出 |
 | | `phy_mem*.h` | 848 | 物理内存换算、大页、pfn 守卫 |
 | | `anon_channel.h` + `anon_ring.h` | 654 | 匿名 inode 通道、mmap 共享环 |
-| | `hide_procfs_dir.h` + `cfi_bypass.h` + `kallsyms_lookup_api.h` | 726 | 隐蔽性 |
+| | `hide_procfs_dir.h` + `cfi_bypass.h` | 686 | 隐蔽性（`kallsyms_lookup_api.h` 只在 brk 侧） |
 | `brk_driver/` | `brk_driver.c` | 1471 | perf_event 断点、多槽位、step-over、命中缓冲 |
 | | `brk_proc.c` | 722 | proc 前端与命令分发 |
-| | `anon_channel.h` + `cvector.h` + `arm64_register_helper.h` | 1005 | 通道、动态数组、寄存器 |
-| | `hide_procfs_dir.h` + `cfi_bypass.h` + `anti_ptrace_detection.h` | 728 | 隐蔽性 |
+| | `anon_channel.h` + `cvector.h` + `arm64_register_helper.h` | 845 | 通道、动态数组、寄存器 |
+| | `hide_procfs_dir.h` + `cfi_bypass.h` + `anti_ptrace_detection.h` + `kallsyms_lookup_api.h` | 892 | 隐蔽性 |
 
 快照（`ko/rw-driver` / `ko/brk-driver`）与工作副本（`build/rwProcMem33/` 下的两个子目录）由 `check_ko_src_sync.py` 按 `PAIRS` 表配对比对，当前 40 个源文件一致。
 
@@ -155,8 +159,8 @@ INST_PROCESS_HWBP_ALL、UNHIDE_KERNEL_MODULE、ANON_GET_FD、CLEAR_HIT_BUF。
 | PC 编译 | ✅ | `scripts\build_pc.bat` |
 | agentd 编译 | ✅ | `scripts\build_ndk.bat`（NDK r30 + capstone 5.0.1，`-Wall` 零告警） |
 | KO 编译 | ✅ | `scripts\build_ko.bat all`（WSL + 设备 config + 12 项布局 assert） |
-| PC 单测 | ✅ | `tests\unit\run_tests.bat`，21 个源 / 4,449 行 |
-| 结构护栏 | ✅ | 9 道，挂在 `run_tests.bat`，任一失败即退出 |
+| PC 单测 | ✅ | `tests\unit\run_tests.bat`，20 个源 / 4,371 行 |
+| 结构护栏 | ✅ | 11 道，挂在 `run_tests.bat`，任一失败即退出 |
 | 真机集成 | ✅ | `tests\integration\run_itest.ps1` |
 | 隐蔽性自检 | ✅ | `scripts\check_stealth.sh`（12 项） |
 | 性能基准 | ❌ | `scripts\benchmark.bat` 会报错退出：仓内无基准源码 |
@@ -166,21 +170,23 @@ INST_PROCESS_HWBP_ALL、UNHIDE_KERNEL_MODULE、ANON_GET_FD、CLEAR_HIT_BUF。
 `shared/wire_protocol.h` 的枚举（去掉哨兵与占位）。
 
 当前产物：`gg-ghost-mcp.exe`、`gg-ui.exe`、`gg-agentd`（ELF64 AArch64 PIE，
-仅 NEEDED `libc.so`/`libdl.so`）、`build/ko_built/rw-driver_6.12.69-android16-6-4k.ko`
-（50,824 B）、`brk-driver_6.12.69-android16-6-4k.ko`（70,768 B）。
+仅 NEEDED `libc.so`/`libdl.so`）、
+`build/ko_built/rw-driver_6.12.69-android16-6-4k.ko`（50,824 B）、
+`brk-driver_6.12.69-android16-6-4k.ko`（70,768 B）。
 
 ## 8. 测试覆盖
 
-**unit**（21 个源，18 个可执行 + 1 个仅语法检查 + 2 个遗留）：`test_wire`（头布局）、
+**unit**（20 个源，19 个可执行 + 1 个仅语法检查 `test_wire_posix_syntax`）：`test_wire`（头布局）、
 `test_wire_io`（真 socket 假 agentd，验失败语义 d1–d3）、`test_wire_malformed`、
 `test_session`、`test_tool_payloads`（真 `call_tool` → 假 agentd）、`test_net_guard`、
 `test_protocol`、`test_results_page`、`test_search`、`test_aob`、`test_parallel`、
 `test_process_maps`、`test_freeze`、`test_dump`、`test_watch`、`test_elfsym`、
 `test_version`、`test_shell_security`、`test_async_runner`。
 
-**结构护栏 9 道**：工具表一致、kernel-only、rwproc 锁内拷贝、hwbp detail buf_size、
+**结构护栏 11 道**：工具表一致、kernel-only、rwproc 锁内拷贝、hwbp detail buf_size、
 标量命令不走 `call_ex`、工具参数双向覆盖、驱动命令码三方同步、驱动 key 明文、
-ko 快照同步。
+ko 快照同步、stale 引用（`scripts\check_stale_refs.py`）、本文件的数字断言
+（`tests\unit\check_doc_numbers.py`）。
 
 **integration**：`itest.c`（真机 + root）+ `hwbp_smoke` + `lat_probe`。
 **regression**：`test_api.bat`、`test_stdio_smoke.py`。
@@ -200,6 +206,7 @@ ko 快照同步。
 | 32 位目标 | 不支持，attach 直接 `GGERR_ARCH_UNSUPPORTED` |
 | `gg_pointer_path` | 真机耗时/噪声未系统记录 |
 | 基准测试 | 端到端延迟有基线，见 `BENCH.md`；搜索/冻结/指针链类指标仍缺（无稳定测试靶子） |
+| agentd 侧工具实现无护栏 | `check_dispatch_consistency.py` 只核 `schema.cpp` ↔ `session.cpp`；agentd handler 漏实现不会被任何检查器抓到，只能靠真机 itest 发现 |
 
 ## 10. 推进顺序
 

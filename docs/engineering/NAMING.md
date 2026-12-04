@@ -274,7 +274,7 @@ NK_BRK=<同上>
 **方案**：`GG_MEM_KEY` / `GG_BRK_KEY`，保留两代旧名兼容（`driver_init_rwproc` 读环境变量时
 按新→旧顺序找），并在 `AGENTS.agentd.md` 的密钥一节登记为"三处同步"的第 4 处。
 
-#### C2.1 代价实例：第 9 道护栏因此静默失效
+#### C2.1 代价实例：`check_key_plaintext.py` 因此静默失效
 
 `tests/unit/check_key_plaintext.py` 的 `CONF_NAMES` 曾只认 `RWPROC_MEM_KEY` / `RWPROC_BP_KEY`。
 `48f41cb` 把键名迁到 `NK_MEM` / `NK_BRK` 之后，`load_keys` 一条都匹配不上，护栏降级成

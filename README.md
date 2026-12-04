@@ -33,7 +33,7 @@ build\pc\gg-ghost-mcp.exe --config configs\server.json
 ## 测试
 
 ```bat
-tests\unit\run_tests.bat              :: 单测 + 9 道结构护栏，PC 上可全跑
+tests\unit\run_tests.bat              :: 单测 + 结构护栏（道数见 PROJECT_MAP），PC 上可全跑
 tests\integration\run_itest.ps1       :: 真机（需已 root 设备 + adb + 已部署）
 scripts\test_all.bat                  :: 全部；缺 NDK/设备/基准源码时明确 SKIP
 ```

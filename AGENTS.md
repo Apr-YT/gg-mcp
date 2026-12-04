@@ -17,7 +17,7 @@ scripts\build_ui.bat                 :: PC 界面
 scripts\build_ko.bat [all|rw|brk|release]   :: WSL 一键编两个 KO；release 同时打包
 scripts\build_all.bat [pc|android|ko|release|all]
 
-tests\unit\run_tests.bat             :: 单测 + 9 道结构护栏（先跑这个）
+tests\unit\run_tests.bat             :: 单测 + 结构护栏（道数见 PROJECT_MAP，先跑这个）
 scripts\test_all.bat                 :: 单测 + 集成 + 基准（缺前置会 SKIP）
 tests\integration\run_itest.ps1      :: 真机（需 deploy.ps1 部署 + root）
 ```
@@ -35,7 +35,7 @@ KO 构建只认设备配置：`scripts/ko_layout_assert.h` 把设备 BTF 的 12 
 
 **密钥**：驱动 key 运行期由 `insmod proc_key=<hex>` 传入，真值只在设备
 `/data/adb/GG-Ghost/agentd.conf`（0600）；PC 副本 `configs/agentd.local.conf`
-供第 9 道护栏读取，两者都不入库。wire key 同级别：不入库、不入对话、不贴日志。
+供 `check_key_plaintext.py` 读取，两者都不入库。wire key 同级别：不入库、不入对话、不贴日志。
 `.ko` 外流等于 key 失效，只能重编重部署。
 
 **特征字符串**：agentd 二进制 `strings` 不得出现 `GG-Ghost` / `gg-touch` / `GG_KO`
@@ -60,8 +60,9 @@ KO 构建只认设备配置：`scripts/ko_layout_assert.h` 把设备 BTF 的 12 
 ## 约定
 
 - 提交信息：`<域>: <动词开头的一句话>`（域 = agentd / server / wire / ko / scripts / docs / tests / chore）
-- 新增工具三处同步：`schema.cpp`、`session.cpp` 的 `kTools[]`、agentd handler，
-  `check_dispatch_consistency.py` 抓漏
+- 新增工具三处同步：`schema.cpp`、`session.cpp` 的 `kTools[]`、agentd handler。
+  `check_dispatch_consistency.py` 只守前两处；agentd 侧漏实现没有护栏能抓，只能靠
+  真机 itest 发现（缺口登记在 `PROJECT_MAP` §9）
 - 新增驱动命令码三处同步：`ko/` 头文件、`ko/` 实现、`agentd/driver.h`，
   `check_kernel_cmd_sync.py` 抓漏
 - 改了 `ko/` 工作副本，用 `scripts/sync_ko_src.py` 回写快照，

@@ -236,7 +236,7 @@ docs/research/腾讯ACE检测机制合集.md
 3. **文字引用：注释、docstring、`.gitignore`、文档里的相对链接 → 没人管**
 
 第 3 类是本仓最容易漏的，因为它恰恰是"给人看"的那一类——
-而 `NAMING.md §C2.1` 记录的第 9 道护栏静默失效，也是同一类。
+而 `NAMING.md §C2.1` 记录的 `check_key_plaintext.py` 静默失效，也是同一类。
 
 实用做法：改名后跑一次
 

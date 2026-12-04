@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""check_key_plaintext.py — 仓库里不得出现驱动节点 key 的明文（第 9 道结构护栏）
+"""check_key_plaintext.py — 仓库里不得出现驱动节点 key 的明文
 
 为什么要有：驱动 key 从编译期常量改成了运行期 insmod 参数（2026-11-27 轮换），
 任何一处漏改的硬编码、粘进文档的 "/proc/<key>/<key>"、或者「临时调试」留下的

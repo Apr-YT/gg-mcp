@@ -181,7 +181,7 @@ hwbp 的 handler 由内核在**自己的调用点**调用，检查在调用方�
 
 ```
 scripts\build_ko.bat all          # 布局 assert 必须打印 12 项 OK；CRC 修补 missing=0
-tests\unit\run_tests.bat          # 9 道护栏（含命令码三方同步、ko 快照一致）
+tests\unit\run_tests.bat          # 结构护栏（含命令码三方同步、ko 快照一致）
 scripts\deploy.ps1                # 部署 + insmod
 tests\integration\run_itest.ps1   # ITEST ALL PASS
 scripts\check_stealth.sh          # 12 项全 PASS
