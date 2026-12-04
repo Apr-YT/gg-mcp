@@ -287,7 +287,11 @@ SKIP: no driver key available
 实际上不再执行——`run_tests.bat` 依然全绿。
 
 **已修**：`CONF_NAMES` 补上 `NK_MEM` / `NK_BRK`（新名在前），复跑得
-`OK: 432 tracked files scanned, 2 key(s) absent in plaintext`。
+`OK: <N> tracked files scanned, 2 key(s) absent in plaintext`。
+
+> 这里的 `<N>` 故意留成占位：它等于 `git ls-files` 的条目数，每加一个文件就变，
+> 写死必然过期（这条审计里就因为写死了而反复对不上）。判断通过与否只看
+> `2 key(s) absent`，不看 N。
 
 这是本审计里最值得记住的一条：**改名失败不会报错，只会让守着那个名字的检查悄悄不再生效。**
 所以 §8 验收里有一条"护栏的 SKIP 数必须是 0"。
