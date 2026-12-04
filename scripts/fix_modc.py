@@ -8,7 +8,7 @@
 
 `= ;` 不是合法的 C 初始化，clang 报 "expected expression"。
 上游 modpost 在版本表为空（没有 Module.symvers）时会生成这种代码，
-RWPROC33_ADAPTER.md §10.4.1 也记过这个缺陷。
+docs/archive/RWPROC33_PORTING.md §10.4.1 也记过这个缺陷。
 
 用法：python fix_modc.py <xxx.mod.c>
 """

@@ -24,7 +24,7 @@
 
 // 反PTRACE侦测模式
 // ★ 关闭：它要接管 g_hwbp_handle_info_mutex/_arr（已改为静态数组 + raw_spinlock），
-//   且内部 kprobe 路径在本内核上有崩溃风险（见 RWPROC33_ADAPTER.md 10.4）。
+//   且内部 kprobe 路径在本内核上有崩溃风险（见 docs/archive/RWPROC33_PORTING.md §10.4）。
 #define CONFIG_ANTI_PTRACE_DETECTION_MODE
 
 /* ============================================================================
