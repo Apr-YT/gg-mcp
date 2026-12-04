@@ -255,8 +255,8 @@ Remove-Item "$Stage\ko\rwNova33*.ko"
 ### C2. `configs/agentd.local.conf` 的键名
 
 ```conf
-NK_MEM=b9f9f45347fc6a52d8fb198cfdac388a
-NK_BRK=c3e010e2d87f77cd6c4f9d733aa20b42
+NK_MEM=<32 位十六进制，见本地 configs/agentd.local.conf>
+NK_BRK=<同上>
 ```
 
 `NK` 无解释（node key？）。`99-rwnova.sh` 头部还写着"旧名 `RWPROC_MEM_KEY` / `RWPROC_BP_KEY`
@@ -278,7 +278,7 @@ SKIP: no driver key available
 实际上不再执行——`run_tests.bat` 依然全绿。
 
 **已修**：`CONF_NAMES` 补上 `NK_MEM` / `NK_BRK`（新名在前），复跑得
-`OK: 432 tracked files scanned, 2 key(s) absent in plaintext`。
+`OK: 433 tracked files scanned, 2 key(s) absent in plaintext`。
 
 这是本审计里最值得记住的一条：**改名失败不会报错，只会让守着那个名字的检查悄悄不再生效。**
 所以 §8 验收里有一条"护栏的 SKIP 数必须是 0"。
