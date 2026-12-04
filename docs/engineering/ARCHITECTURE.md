@@ -89,7 +89,7 @@ wire 命令码 28/29/37/38/39 作为**占位**保留（删掉会让后续命令�
 |---|---|
 | 设备 `/data/adb/GG-Ghost/` | `gg-agentd`、`agentd.conf`（含两把驱动 key，0600）、`wire.key`、`dumps/`、`freezes/`、`results/` |
 | 设备 `/data/local/tmp/ggmcp/` | 部署中转（`deploy.ps1` 生成 `install_ko.sh` / `start_agentd.sh`） |
-| PC `configs/gg-ghost.json` | 运行配置（**部署生成物、不入库**；模板 `gg-ghost.example.json`） |
+| PC `configs/server.json` | 运行配置（**部署生成物、不入库**；模板 `server.example.json`） |
 | PC `configs/agentd.local.conf` | 驱动 key 副本，只给 key 明文护栏读，**不入库** |
 | PC `build/gg-shared/` | UI ↔ AI 共享文件（`context.json` / `cmd.json` / `cmd_result.json`） |
 | 发布包 `build/GG-release.sh` | 两个 KO + `install_ko.sh` + `agentd.conf`，`build_ko.bat release` 生成 |

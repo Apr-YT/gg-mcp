@@ -1,4 +1,4 @@
-/* engine_internal.h — agentd 内部共享声明
+/* agentd_internal.h — agentd 内部共享声明
  *
  * main.c 按域拆成 cmd_*.c 之后，各 handler 都紧耦合 g_eng 单例与 send_ok/send_err。
  * 本头文件收敛拆分边界上的共享物：gg_engine_t、g_eng/g_watch 外部声明、帧收发 API、

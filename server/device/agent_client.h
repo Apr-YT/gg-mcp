@@ -1,4 +1,4 @@
-// wire.h — PC↔设备通信：二进制帧编解码 + AgentClient
+// agent_client.h — PC↔设备通信：二进制帧编解码 + AgentClient
 #pragma once
 
 #include <chrono>

@@ -9,7 +9,7 @@
  * 超出屏幕范围时由驱动那边决定行为。要在 schema 里加 max 约束的话，
  * 记得两端一起改（PC 端 schema.cpp + 这里的兜底判断）。
  */
-#include "engine_internal.h"
+#include "agentd_internal.h"
 
 #include <stdio.h>
 #include <string.h>

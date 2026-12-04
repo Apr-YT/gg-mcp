@@ -17,7 +17,7 @@
 //
 // 断言只看 call() 的返回码 + last_outcome + last_error，这是上层判断
 // 「能否安全重放 / 是否协议错位」的唯一依据。
-#include "../../server/device/wire.h"
+#include "../../server/device/agent_client.h"
 
 #include <atomic>
 #include <chrono>

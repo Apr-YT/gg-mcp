@@ -16,8 +16,8 @@ ko/        内核模块源码快照（rwProcMem33 上游 + 本地改造）
   hwBreakpointProcModule/brk_driver/  断点模块（perf_event 硬件断点）
 tests/     unit（PC 可跑）/ integration（真机）/ regression
 scripts/   构建、部署、测试、KO 同步与校验
-configs/   gg-ghost.example.json（模板）；gg-ghost.json 由 deploy 生成、不入库
-tools/gg-ui/  PC 搜索界面（imgui），与 server 链接同一个 session.cpp
+configs/   server.example.json（模板）；server.json 由 deploy 生成、不入库
+ui/           PC 搜索界面（imgui），与 server 链接同一个 session.cpp
 docs/      engineering/ 活跃文档 + reference/ + research/ + archive/
 build/     构建产物（build/ko 例外：KO 是分发产物，随仓库走）
 ```

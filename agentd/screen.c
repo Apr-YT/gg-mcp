@@ -15,7 +15,7 @@
  * 差分只关心「哪块区域整体变了」，不需要逐像素精度；降采样顺带压掉抗锯齿与
  * 闪烁噪声。scale 由调用方给，ROI 过大时这里自动上调，保证回传不超预算。
  */
-#include "engine_internal.h"
+#include "agentd_internal.h"
 
 #include <errno.h>
 #include <poll.h>

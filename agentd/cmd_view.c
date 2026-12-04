@@ -5,9 +5,9 @@
  *   gg_resolve_symbol — 地址→符号静态解析（elfsym 本地层，无网络）
  *   gg_pointer_chain — 多级指针追踪（逐级读 + 越界/fault 容错）
  * 依赖：driver_read/process_maps（agentd 核心层）、elfsym（本地符号表）。
- * 引擎耦合仅 g_eng.drv / g_eng.session_pid，经 engine_internal.h 消费。
+ * 引擎耦合仅 g_eng.drv / g_eng.session_pid，经 agentd_internal.h 消费。
  */
-#include "engine_internal.h"
+#include "agentd_internal.h"
 #include "elfsym.h"
 #include "process.h"
 

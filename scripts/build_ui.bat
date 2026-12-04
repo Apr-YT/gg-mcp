@@ -30,10 +30,10 @@ if not exist "%ROOT%\build\msyh.ttc" (
 g++ -std=c++17 -O2 -w -static -static-libgcc -static-libstdc++ ^
   -I "%ROOT%\third_party" -I "%ROOT%\shared" -I "%ROOT%\server" ^
   -I "%ROOT%\third_party\imgui" -I "%ROOT%\third_party\imgui\backends" ^
-  "%ROOT%\tools\gg-ui\main.cpp" ^
+  "%ROOT%\ui\main.cpp" ^
   "%ROOT%\server\session.cpp" ^
   "%ROOT%\server\annotations.cpp" ^
-  "%ROOT%\server\device\wire.cpp" ^
+  "%ROOT%\server\device\agent_client.cpp" ^
   "%ROOT%\third_party\imgui\imgui.cpp" ^
   "%ROOT%\third_party\imgui\imgui_draw.cpp" ^
   "%ROOT%\third_party\imgui\imgui_tables.cpp" ^

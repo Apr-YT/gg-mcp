@@ -46,7 +46,7 @@ call "%CC%" -O3 -g0 -flto -ffile-prefix-map=%ROOT%=/src -Wall -I"%ROOT%" -I"%CAP
   "%ROOT%\agentd\watch.c" ^
   "%ROOT%\agentd\disasm.c" ^
   "%ROOT%\agentd\elfsym.c" ^
-  "%ROOT%\agentd\version.c" ^
+  "%ROOT%\agentd\ko_version.c" ^
   "%ROOT%\third_party\cJSON.c" ^
   "%CAPSTONE%\libcapstone.a" -pie
 if errorlevel 1 ( echo [FAIL] agentd & exit /b 1 )

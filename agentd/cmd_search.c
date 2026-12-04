@@ -3,7 +3,7 @@
  * 命令：SEARCH / SEARCH_RANGE / SEARCH_UNKNOWN_INIT / SEARCH_REFINE / RESULT_COUNT /
  * GET_RESULTS / CLEAR_RESULTS / SET_RESULTS。
  *
- * 只消费 engine_internal.h 的共享声明；引擎耦合仅 g_eng.drv / session_pid / results，
+ * 只消费 agentd_internal.h 的共享声明；引擎耦合仅 g_eng.drv / session_pid / results，
  * 搜索算法本身在 search.c。域内 helper 保持 static（parse_vt 四域共用，已上移）。
  *
  * 两个曾经的线上缺陷，改之前先读：
@@ -12,7 +12,7 @@
  *   - h_get_results：addrs/vals 分配失败必须报错，不能回空结果集
  *     （调用方会当成"这页确实没数据"）。
  */
-#include "engine_internal.h"
+#include "agentd_internal.h"
 
 #include <stdlib.h>
 #include <string.h>

@@ -10,10 +10,10 @@
 #include "freeze.h"
 #include "process.h"
 #include "search.h"
-#include "version.h"
+#include "ko_version.h"
 #include "watch.h"
 #include "shell_util.h"   // 安全 shell 纯逻辑 helper（与单元测试共享单一事实源）
-#include "engine_internal.h"  // 拆分过渡层：引擎单例/帧API 跨文件共享声明
+#include "agentd_internal.h"  // 拆分过渡层：引擎单例/帧API 跨文件共享声明
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -40,7 +40,7 @@
 
 /* ---------------- 会话状态 ---------------- */
 
-/* gg_engine_t 定义与 g_eng/g_watch 声明已上移 engine_internal.h（拆分过渡层），
+/* gg_engine_t 定义与 g_eng/g_watch 声明已上移 agentd_internal.h（拆分过渡层），
  * main.c 保留唯一定义所有权。 */
 gg_engine_t g_eng;
 gg_watch_t  g_watch;   /* 硬件断点监视（CE 式"什么访问了这个地址"） */
@@ -94,7 +94,7 @@ void log_msg(const char *fmt, ...) {
     va_end(ap);
 }
 
-/* 严格解析地址字符串；失败返回 0。详见 engine_internal.h 的说明。 */
+/* 严格解析地址字符串；失败返回 0。详见 agentd_internal.h 的说明。 */
 int parse_u64_strict(const char *s, uint64_t *out) {
     if (!s || !*s) return 0;
     /* strtoull 会把前导 '-' 按模运算吃掉（"-1" → 0xFFFFFFFFFFFFFFFF）且不设 ERANGE，
@@ -213,7 +213,7 @@ int j_addr_u64(cJSON *node, uint64_t *out) {
 
 /* ---------------- 各命令处理（已全部外迁） ----------------
  * proc / analyze / touch / status / search / mem / view / shell 各域 handler
- * 都在对应的 cmd_*.c 里（声明见 engine_internal.h）。本文件只剩 dispatch
+ * 都在对应的 cmd_*.c 里（声明见 agentd_internal.h）。本文件只剩 dispatch
  * 与连接生命周期。 */
 
 static void dispatch(int fd, gg_wire_header_t *h, const char *payload, int *authed) {

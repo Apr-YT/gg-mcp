@@ -22,7 +22,7 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 EXE = os.path.join(ROOT, "build", "pc", "gg-ghost-mcp.exe")
-CFG_JSON = os.path.join(ROOT, "configs", "gg-ghost.json")
+CFG_JSON = os.path.join(ROOT, "configs", "server.json")
 
 PASS = 0
 FAIL = 0
@@ -62,7 +62,7 @@ def main():
     addr3 = line2.split("addr3=0x")[1].split()[0]
     addrs = [addr1, addr2, addr3]
 
-    # 2. MCP 层（wire_key 从 configs/gg-ghost.json 读，与 deploy.ps1 写入路径一致）
+    # 2. MCP 层（wire_key 从 configs/server.json 读，与 deploy.ps1 写入路径一致）
     key = ""
     if os.path.exists(CFG_JSON):
         try:

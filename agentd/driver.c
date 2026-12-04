@@ -13,7 +13,7 @@
 
 /* 日志（main.c 定义，非 static；写 --log 文件，失败时静默） */
 void log_msg(const char *fmt, ...);
-#include "version.h"
+#include "ko_version.h"
 
 #include <ctype.h>
 #include <dirent.h>

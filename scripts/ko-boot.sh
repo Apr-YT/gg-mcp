@@ -1,7 +1,7 @@
 #!/system/bin/sh
-# 99-rwnova.sh — 内核模块开机自启（KernelSU service.d）
+# ko-boot.sh — 内核模块开机自启（KernelSU service.d）
 #
-# 本文件由 scripts/deploy.ps1 生成并推送到 /data/adb/service.d/99-rwnova.sh。
+# 本文件由 scripts/deploy.ps1 生成并推送到 /data/adb/service.d/99-gg-ko.sh。
 # 不要再手工编辑设备上那份 —— 改了会被下次部署覆盖。
 #
 # 与部署侧（scripts/install_ko.sh、scripts/deploy.ps1）的约定：

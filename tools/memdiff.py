@@ -11,7 +11,7 @@ memdiff.py — 内存 diff（找变化区域/新对象分配）
 """
 import sys
 import time
-from ggghost import GG, _resolve, GGHostError
+from gg_client import GG, _resolve, GGHostError
 
 
 def dump(gg, addr, size):

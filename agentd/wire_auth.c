@@ -14,7 +14,7 @@
  *      （--wire-key / --wire-key-file / 临时密钥三选一，全失败就拒绝启动），
  *      留着它防止日后改坏启动顺序后退回"无条件放行"。
  */
-#include "engine_internal.h"
+#include "agentd_internal.h"
 
 #include <errno.h>
 #include <fcntl.h>

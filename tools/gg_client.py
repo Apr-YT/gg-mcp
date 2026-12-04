@@ -1,26 +1,26 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-ggghost.py — GG-Ghost MCP 客户端（GG 修改器 Lua 脚本的等价物）
+gg_client.py — GG-Ghost MCP 客户端（GG 修改器 Lua 脚本的等价物）
 
 等价关系: GG 的 .lua 脚本 = 本文件 + 任务脚本(如 hillclimb_coin.py)
 用法:
-    from ggghost import gg
+    from gg_client import gg
     gg.search("925059", "dword", "all")
     gg.freeze("0x707c510ed4", "999999", "dword")
 
 命令行模式:
-    python ggghost.py search <value> [type] [region]
-    python ggghost.py read <addr> [type]
-    python ggghost.py write <addr> <value> [type]
-    python ggghost.py freeze <addr> <value> [type]
-    python ggghost.py unfreeze <addr>
-    python ggghost.py watch <addr> [type] [len]     # type: 1=read 2=write 3=rw
-    python ggghost.py poll
-    python ggghost.py ghost-tap <x> <y> [hold_ms]
-    python ggghost.py attach <pid>
-    python ggghost.py modules
-    python ggghost.py disasm <addr> [count]
+    python gg_client.py search <value> [type] [region]
+    python gg_client.py read <addr> [type]
+    python gg_client.py write <addr> <value> [type]
+    python gg_client.py freeze <addr> <value> [type]
+    python gg_client.py unfreeze <addr>
+    python gg_client.py watch <addr> [type] [len]     # type: 1=read 2=write 3=rw
+    python gg_client.py poll
+    python gg_client.py ghost-tap <x> <y> [hold_ms]
+    python gg_client.py attach <pid>
+    python gg_client.py modules
+    python gg_client.py disasm <addr> [count]
 
 地址: 支持 "libgame+0x702ED4" 形式 (自动解析模块基址+偏移)
 """

@@ -1,5 +1,5 @@
 /* test_version.c — 版本族匹配单测（核心需求: 6.12.xx 同族可加载） */
-#include "../../agentd/version.h"
+#include "../../agentd/ko_version.h"
 
 #include <stdio.h>
 #include <string.h>

@@ -630,7 +630,7 @@ ACE 下发文件加密算法 = 双层嵌套 TLV + 位置相关流密码
 > 对象：三角洲行动手游 Android 版（com.tencent.tmgp.dfm，国服，当前版本 1.201.x）
 > 方法：静态逆向（radare2/llvm-readelf/字符串分析）+ 设备动态验证（驱动无痕读取/进程观测）+ 开源方案 `libtersafe/dfm_android_unicorn` 对照
 > 目的：理解腾讯 ACE 在三角洲的集成深度与坐标加密机制，为工具侧无痕获取数据提供依据
-> 关联：游戏 ACE 通用机制见 `CF反作弊检测机制分析.md`；工具侧设计见 gg 项目文档 `GG-GHOST.md` 第十六章
+> 关联：游戏 ACE 通用机制见 `CF反作弊检测机制分析.md`；工具侧设计见 `docs/engineering/TOUCH.md` 第 8 节
 
 ---
 
@@ -704,7 +704,7 @@ ACE 下发文件加密算法 = 双层嵌套 TLV + 位置相关流密码
 | 解密 | PC 端 Unicorn 模拟 `shellcode+0x9E000` | **同**，与读取通道解耦 |
 
 - **结论**：内核无痕读取 + PC 端 Unicorn 解密，整套**完全避开 ACE 用户态检测面**（第二章已证 TPRT 不 hook 读取路径、`process_vm=0`）。
-- **待办（需用户实机）**：启动三角洲进对局 → 用 gg 无痕驱动抓 libUE4 maps → RWX 区 940KB shellcode → 加密坐标(`+0x210`) → GameThread 的 `TPIDR_EL0` → PC 端 Unicorn 解密（版本偏移 37114 vs 37110 可能微调需重定位）。工具侧设计详见 gg 项目文档 `GG-GHOST.md` 第十六章。
+- **待办（需用户实机）**：启动三角洲进对局 → 用 gg 无痕驱动抓 libUE4 maps → RWX 区 940KB shellcode → 加密坐标(`+0x210`) → GameThread 的 `TPIDR_EL0` → PC 端 Unicorn 解密（版本偏移 37114 vs 37110 可能微调需重定位）。工具侧设计详见 `docs/engineering/TOUCH.md` 第 8 节。
 
 ---
 
@@ -714,4 +714,4 @@ ACE 下发文件加密算法 = 双层嵌套 TLV + 位置相关流密码
 
 ---
 
-> 注：工具侧反检测伪装措施（apr_dlkm / aq_* 符号 / dspbridge / ksud→adspd 等）已归入 **gg 项目文档** `docs/engineering/GG-GHOST.md` 第十五章「反检测伪装措施清单（对抗 ACE）」，本文不重复。
+> 注：工具侧反检测伪装措施（apr_dlkm / aq_* 符号 / dspbridge / ksud→adspd 等）已归入 `docs/engineering/TOUCH.md` 第 7 节「伪装」，本文不重复。

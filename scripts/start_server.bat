@@ -13,11 +13,11 @@ if not exist "build\pc\gg-ghost-mcp.exe" (
     pause
     exit /b 1
 )
-if not exist "configs\gg-ghost.json" (
-    echo [start_server] ERROR: configs\gg-ghost.json not found. Run deploy first.
+if not exist "configs\server.json" (
+    echo [start_server] ERROR: configs\server.json not found. Run deploy first.
     pause
     exit /b 1
 )
 rem Exit code passthrough: a started process exits immediately when the exe
 rem rejects config or port - keep the window open so the reason is readable.
-start "GG-MCP-Server" cmd /c ""build\pc\gg-ghost-mcp.exe" --config "configs\gg-ghost.json" --transport http --port 8788 %* & if errorlevel 1 pause"
+start "GG-MCP-Server" cmd /c ""build\pc\gg-ghost-mcp.exe" --config "configs\server.json" --transport http --port 8788 %* & if errorlevel 1 pause"

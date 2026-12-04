@@ -9,7 +9,7 @@
  *   - 写类命令逐条校验 vt_size，0 字节会被计成"成功"。
  *   - safe_mode 是只读闸门：write / freeze 必须在入口拒绝。
  */
-#include "engine_internal.h"
+#include "agentd_internal.h"
 #include "freeze.h"
 #include "dump.h"
 

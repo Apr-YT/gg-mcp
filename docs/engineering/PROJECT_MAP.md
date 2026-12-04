@@ -49,7 +49,7 @@ MCP client ──JSON-RPC──▶ gg-ghost-mcp ──20B 头 + JSON──▶ ad
 | 文件 | 行数 | 职责 |
 |---|---:|---|
 | `session.cpp` | 1478 | 全部工具 handler（表驱动 `kTools[]`）+ 参数规范化 + `save_to` 落盘收敛 |
-| `device/wire.cpp` | 722 | 帧收发、七态失败语义、截止时间、分片重组、adb forward |
+| `device/agent_client.cpp` | 722 | 帧收发、七态失败语义、截止时间、分片重组、adb forward |
 | `mcp/schema.cpp` | 664 | 工具 schema，与 handler 的单一对齐点 |
 | `main.cpp` | 235 | 入口、配置校验、stdio/HTTP 双传输 |
 | `annotations.cpp` | 182 | 标注库（纯本地，不经设备） |
@@ -57,7 +57,7 @@ MCP client ──JSON-RPC──▶ gg-ghost-mcp ──20B 头 + JSON──▶ ad
 | `mcp/protocol.cpp` | 157 | JSON-RPC 分层、错误码、batch |
 | `net_guard.h` | 133 | 监听地址白名单（header-only，可单测） |
 | `proxy-server.cpp` | 61 | 独立代理进程，与主链路无关 |
-| 头文件 5 个 | 354 | `session.h` / `wire.h` / `annotations.h` / `protocol.h` / `schema.h` |
+| 头文件 5 个 | 354 | `session.h` / `agent_client.h` / `annotations.h` / `protocol.h` / `schema.h` |
 
 ### 设备侧 `agentd/`（32 文件 / 10,981 行）
 
@@ -84,9 +84,9 @@ MCP client ──JSON-RPC──▶ gg-ghost-mcp ──20B 头 + JSON──▶ ad
 | `version.c` | 111 | 版本族匹配、KO 文件名版本提取 |
 | `disasm.c` | 85 | Capstone ARM64 封装 + 注释启发式 |
 | `cmd_touch.c` | 68 | 触摸域 handler（驱动未实现，恒返回 DEGRADED） |
-| 头文件 11 个 | 1,336 | `search.h` 291 / `engine_internal.h` 243 / `driver.h` 230 / `dump.h` 147 / `watch.h` 146 / 其余 6 个 |
+| 头文件 11 个 | 1,336 | `search.h` 291 / `agentd_internal.h` 243 / `driver.h` 230 / `dump.h` 147 / `watch.h` 146 / 其余 6 个 |
 
-`engine_internal.h` 是跨文件声明的唯一来源，新增 handler 只在这里声明。
+`agentd_internal.h` 是跨文件声明的唯一来源，新增 handler 只在这里声明。
 
 ### 内核侧 `ko/`（38 文件 / 11,824 行）
 

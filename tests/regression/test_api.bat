@@ -4,13 +4,13 @@ rem NOTE: ASCII-only on purpose (cmd parses .bat in the ANSI codepage).
 rem
 rem 2026-10-15 fix: this script used build\pc\gg-mcp-server.exe (renamed to
 rem gg-ghost-mcp.exe in commit b953bc5) and configs\gg-gghost.json (typo -- the
-rem real file is configs\gg-ghost.json), so the server never started. It also
+rem real file is configs\server.json), so the server never started. It also
 rem used cwd-relative paths, so it only worked when run from the repo root.
 rem Paths are now rooted at %ROOT% and the health probe hits /healthz.
 setlocal
 set "ROOT=%~dp0..\.."
 set "EXE=%ROOT%\build\pc\gg-ghost-mcp.exe"
-set "CFG=%ROOT%\configs\gg-ghost.json"
+set "CFG=%ROOT%\configs\server.json"
 
 echo === GG-MCP API regression test ===
 echo.

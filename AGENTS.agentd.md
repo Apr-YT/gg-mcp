@@ -130,9 +130,9 @@ UI 一 attach 就会 `session_drop`，AI 建的模糊基线直接没了。多结
 `main.c` 只剩 dispatch、连接生命周期、参数解析 helper，**不再拆**——dispatch 是命令表的
 唯一映射处，拆出去只会让"命令→handler"多跳一层。
 
-- 所有 handler 声明在 `engine_internal.h`，**不要在 `cmd_*.c` 里重复前置声明**
+- 所有 handler 声明在 `agentd_internal.h`，**不要在 `cmd_*.c` 里重复前置声明**
   （拆分期出现过重复声明与头文件不一致，编译器不报错）。
-- 跨域 helper 也在 `engine_internal.h`：`parse_vt`、`j_scalar_str`、`parse_value_str`、
+- 跨域 helper 也在 `agentd_internal.h`：`parse_vt`、`j_scalar_str`、`parse_value_str`、
   `j_addr_u64`、`VT_HINT` / `REGION_HINT`。
 - 删除函数区间前先 grep 区间里有没有 `^void h_` 这类前向声明——按区间一刀切会连带删掉。
 - 改 agentd 函数签名要连 `tests/integration/itest.c` 一起 grep：它只在真机跑，

@@ -4,7 +4,7 @@
  * 匹配规则：pattern 为 "X.Y.*"（或 "X.Y"）时，major.minor 相同即同族，
  * 补丁号任意 → 允许加载；pattern 为 "X.Y.Z" 时要求全等。
  */
-#include "version.h"
+#include "ko_version.h"
 
 #include <ctype.h>
 #include <stdio.h>

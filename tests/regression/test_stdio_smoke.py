@@ -28,7 +28,7 @@ import threading
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 EXE = os.path.join(ROOT, "build", "pc", "gg-ghost-mcp.exe")
-CFG = os.path.join(ROOT, "configs", "gg-ghost.json")
+CFG = os.path.join(ROOT, "configs", "server.json")
 
 # 测试隔离（2026-10-21 审查 F-16）：
 # 用例 5 断言"无设备时必须返回错误而不是挂住"，但它原先直接用仓库配置。
@@ -40,11 +40,11 @@ ISOLATED_CFG = os.path.join(ROOT, "build", "pc", "_smoke_isolated.json")
 
 
 def _write_isolated_cfg():
-    # configs/gg-ghost.json 自 a20fe00 起是**部署生成物**，仓库里只有 example。
+    # configs/server.json 自 a20fe00 起是**部署生成物**，仓库里只有 example。
     # 冒烟测试不该因为"还没部署"就跑不了：优先读真实配置，缺失时退到 example，
     # 都没有就用最小集合（agent_port 反正会被强制成 9）。
     cfg = {}
-    for cand in (CFG, os.path.join(ROOT, "configs", "gg-ghost.example.json")):
+    for cand in (CFG, os.path.join(ROOT, "configs", "server.example.json")):
         try:
             with open(cand, "r", encoding="utf-8") as f:
                 cfg = json.load(f)
@@ -80,7 +80,7 @@ class Client:
     def __init__(self):
         isolated = _write_isolated_cfg()
         self.proc = subprocess.Popen(
-            # configs/gg-ghost.json 默认 transport=http，必须显式覆盖，
+            # configs/server.json 默认 transport=http，必须显式覆盖，
             # 否则 server 去监听 8788 而不是读 stdin（表现为本脚本永远收不到响应）。
             # 同时改用隔离配置（agent_port=9），让"无设备"用例不依赖外部设备状态。
             [EXE, "--config", isolated, "--transport", "stdio"],
@@ -167,7 +167,7 @@ def main():
     if not os.path.exists(EXE):
         print("[FAIL] %s not found - run scripts\\build_pc.bat first" % EXE)
         return 1
-    # configs/gg-ghost.json 是部署生成物（a20fe00 起不入库），缺失不算失败：
+    # configs/server.json 是部署生成物（a20fe00 起不入库），缺失不算失败：
     # 本脚本用隔离配置启动 server，缺少真实配置时退到 example / 最小集合。
     if not os.path.exists(CFG):
         print("[info] %s not found (deploy-generated) - using an isolated config" % CFG)

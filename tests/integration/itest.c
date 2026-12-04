@@ -19,7 +19,7 @@
 #include "../../agentd/freeze.h"
 #include "../../agentd/process.h"
 #include "../../agentd/search.h"
-#include "../../agentd/version.h"
+#include "../../agentd/ko_version.h"
 
 #include <fcntl.h>
 #include <signal.h>

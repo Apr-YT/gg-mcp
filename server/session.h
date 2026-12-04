@@ -9,7 +9,7 @@
 #include <vector>
 
 #include "annotations.h"
-#include "device/wire.h"
+#include "device/agent_client.h"
 #include "../third_party/json.hpp"
 
 namespace gg {

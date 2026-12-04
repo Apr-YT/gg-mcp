@@ -7,7 +7,7 @@
  *   - 双闸门：shell_enabled 配置开关 + safe_mode 只读拒绝
  * 子进程只调用 async-signal-safe 函数（dup2/close/execvp），多线程 fork 安全。
  */
-#include "engine_internal.h"
+#include "agentd_internal.h"
 #include "shell_util.h"
 
 #include <errno.h>

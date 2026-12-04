@@ -12,7 +12,7 @@ g++ -std=c++17 -O3 -flto -march=native -Wall -Wextra ^
   "%ROOT%\server\mcp\schema.cpp" ^
   "%ROOT%\server\session.cpp" ^
   "%ROOT%\server\annotations.cpp" ^
-  "%ROOT%\server\device\wire.cpp" ^
+  "%ROOT%\server\device\agent_client.cpp" ^
   -o "%OUT%\gg-ghost-mcp.exe" -lws2_32
 
 if errorlevel 1 (

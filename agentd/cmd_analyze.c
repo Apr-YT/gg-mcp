@@ -13,7 +13,7 @@
  *   3. h_pointer_scan 依赖 g_eng.results 有结果。没有结果集时它扫空数组会"成功
  *      返回 0 条"，看起来像"没有指针指向"，所以先判 session_pid 和结果数。
  */
-#include "engine_internal.h"
+#include "agentd_internal.h"
 #include "disasm.h"
 #include "elfsym.h"
 #include "process.h"

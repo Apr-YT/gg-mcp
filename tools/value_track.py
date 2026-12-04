@@ -10,7 +10,7 @@ value_track.py — 值变化追踪器
 """
 import sys
 import time
-from ggghost import GG, _resolve, GGHostError
+from gg_client import GG, _resolve, GGHostError
 
 TYPES = ["byte", "word", "dword", "qword", "float", "double"]
 

@@ -14,7 +14,7 @@ xor_search.py — XOR 加密值搜索工具（GG 修改器"此值被加密"等�
 """
 import sys
 import time
-from ggghost import GG, GGHostError
+from gg_client import GG, GGHostError
 
 # 常用 XOR key 集（dword 32 位）
 XOR_KEYS = [
@@ -103,7 +103,7 @@ def refine(new_value, typ="dword", region="all"):
     for addr in sorted(inter):
         gg.write(addr, new_value, typ)
     print("[写测] 完成。闪变=显示源(排除); 无闪变=可能逻辑源")
-    print(f"[冻结测] 逐个: python ggghost.py freeze {sorted(inter)[0]} 999999")
+    print(f"[冻结测] 逐个: python gg_client.py freeze {sorted(inter)[0]} 999999")
     print("        游戏里买最贵的东西, 能买=逻辑源(锁定)")
 
 

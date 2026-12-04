@@ -24,11 +24,11 @@ KO 必须在 WSL 里用设备 config 编，`build_ko.bat` 会自动进 WSL 并�
 ```powershell
 cd scripts
 powershell -ExecutionPolicy Bypass -File deploy.ps1   # 推 agentd + 两个 KO，拉回 wire key
-build\pc\gg-ghost-mcp.exe --config configs\gg-ghost.json
+build\pc\gg-ghost-mcp.exe --config configs\server.json
 ```
 
-`configs\gg-ghost.json` 由 `deploy.ps1` 生成（含设备 wire key），**不入库**；
-模板是 `configs\gg-ghost.example.json`。
+`configs\server.json` 由 `deploy.ps1` 生成（含设备 wire key），**不入库**；
+模板是 `configs\server.example.json`。
 
 ## 测试
 

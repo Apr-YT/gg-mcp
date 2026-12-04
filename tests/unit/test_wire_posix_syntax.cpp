@@ -1,6 +1,6 @@
 // test_wire_posix_syntax.cpp
 // 仅用于在本机(MinGW/Windows)验证 X1 的 POSIX 超时分支语法正确性。
-// 内容逐字复制自 server/device/wire.cpp 的 #else (POSIX) 分支逻辑，
+// 内容逐字复制自 server/device/agent_client.cpp 的 #else (POSIX) 分支逻辑，
 // 配合 tests/unit/posix_stub/ 下的极简 POSIX 头 stub 做 -fsyntax-only 编译。
 // 注：本机跑 server 走 _WIN32 分支，POSIX 分支无法在 Windows 完整编译，
 //     故用此副本 + stub 验证 API 用法；最终以 Linux/macOS 部署实测为准。

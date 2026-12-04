@@ -1,7 +1,7 @@
-// wtest.cpp — PC 端 wire 协议测试工具（诊断用）
-// 用法: wtest.exe <cmd1> <cmd2> ...   （cmd 为数字, 如 1 29）
+// wire_cli.cpp — 直连 agentd 的 wire 协议诊断工具（手工跑，不进单测）
+// 用法: wire_cli.exe <cmd1> <cmd2> ...   （cmd 为数字, 如 1 29）
 // 每个命令发一帧并读响应, 全部走同一条 TCP 连接。
-#include "../../shared/wire_protocol.h"
+#include "../shared/wire_protocol.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -34,7 +34,7 @@ static bool read_full(int fd, void* buf, size_t len) {
 }
 
 int main(int argc, char** argv) {
-    if (argc < 2) { std::fprintf(stderr, "usage: wtest <cmd> [cmd...]\n"); return 1; }
+    if (argc < 2) { std::fprintf(stderr, "usage: wire_cli <cmd> [cmd...]\n"); return 1; }
 #ifdef _WIN32
     WSADATA wd;
     WSAStartup(MAKEWORD(2, 2), &wd);

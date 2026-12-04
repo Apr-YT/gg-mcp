@@ -12,7 +12,7 @@ ptrscan.py — 多级指针扫描（CE 式），脚本化自动追到模块基�
 输出: 所有 [模块基址 + 偏移 ... → 目标] 的指针链路径
 """
 import sys
-from ggghost import GG, _resolve
+from gg_client import GG, _resolve
 
 
 def chain_hits_module(gg, container):

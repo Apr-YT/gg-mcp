@@ -14,7 +14,7 @@
 // 注意：call() 的失败返回值是正的 GGERR_*（GGERR_TIMEOUT=7 等），不是负值
 // （负值只存在于内部的 read_frame/write_frame）。所以这里断言具体 GGERR_* 码，
 // 不写 rc < 0 —— 那会恒假。
-#include "../../server/device/wire.h"
+#include "../../server/device/agent_client.h"
 
 #include <atomic>
 #include <chrono>

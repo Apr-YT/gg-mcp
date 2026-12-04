@@ -1,4 +1,4 @@
-/* version.h — GG 版本提取与版本族匹配（核心需求: 6.12.xx 同族可加载） */
+/* ko_version.h — GG 版本提取与版本族匹配（核心需求: 6.12.xx 同族可加载） */
 #ifndef GG_AGENTD_VERSION_H
 #define GG_AGENTD_VERSION_H
 

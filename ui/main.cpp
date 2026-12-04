@@ -4,7 +4,7 @@
 //   - **零第三方运行时依赖**：imgui 源码内联，窗口/D3D11 全用系统库。
 //   - **不碰 agentd 协议**：全部操作走 server 的 Session::call_tool，与 MCP
 //     客户端同一条路径 —— 协议改了这里不用跟着改。
-//   - 配置读 configs/gg-ghost.json，与 gg-ghost-mcp.exe 同源（含 adb/serial/wire_key）。
+//   - 配置读 configs/server.json，与 gg-ghost-mcp.exe 同源（含 adb/serial/wire_key）。
 //
 // 用法：在项目根目录运行 build\pc\gg-ui.exe（配置是相对路径）。
 #include <windows.h>
@@ -286,8 +286,8 @@ static bool parse_num(const char* s, uint64_t* out) {
 // 业务
 // ===========================================================================
 static bool load_config(gg::ServerConfig* cfg) {
-    std::ifstream f("configs/gg-ghost.json");
-    if (!f) { logf("[配置] 找不到 configs/gg-ghost.json —— 请在项目根目录运行本程序"); return false; }
+    std::ifstream f("configs/server.json");
+    if (!f) { logf("[配置] 找不到 configs/server.json —— 请在项目根目录运行本程序"); return false; }
     json j;
     try { f >> j; } catch (const std::exception& e) { logf("[配置] 解析失败: %s", e.what()); return false; }
     auto rd = [&](const char* k, std::string& dst) {

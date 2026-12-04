@@ -20,6 +20,9 @@
 
 改动分四波，见 §6。**对外契约（63 个工具名、56 个命令值）只在第 4 波动，且加别名不改值。**
 
+> 第 0、1 波已落地。下文 §1–§4 各条按**审计时的原状**描述（保留问题现场便于对照），
+> 改后的名字在 §6 第 1 波那张表里。
+
 ---
 
 ## 1. 目录层
@@ -244,7 +247,7 @@ Remove-Item "$Stage\ko\rwNova33*.ko"
 
 | 指 | 在哪 |
 |---|---|
-| 产品（MCP 服务器） | `gg-ghost-mcp.exe`、`configs/gg-ghost.json` |
+| 产品（MCP 服务器） | `gg-ghost-mcp.exe`、`configs/server.json` |
 | 未实现的触摸模块 | `GGCMD_GHOST_TAP/SWIPE`、`gg_ghost_tap/swipe`、`docs/engineering/GG-GHOST.md` |
 | 仓库名 | `gg-mcp` |
 
@@ -484,7 +487,7 @@ case GGCMD_HEX_DUMP:    h_read_bytes(fd, h->cmd, seq, p); break;  /* 同 READ_BY
 
 ## 6. 执行波次
 
-### 第 0 波：零风险清理（已可执行）
+### 第 0 波：零风险清理（已完成）
 
 | 动作 | 状态 |
 |---|---|
@@ -492,23 +495,35 @@ case GGCMD_HEX_DUMP:    h_read_bytes(fd, h->cmd, seq, p); break;  /* 同 READ_BY
 | 删 `tests/unit/test_search.exe`（未跟踪残留） | 已做 |
 | 删 `scripts/patches/hwbp-fix.patch`（改动已并入源码） | 已做 |
 | `docs/audit/REVIEW_2026-12-01.md` 去掉行数列（原写 search.c 2,067，实为 2,014） | 已做 |
-| 删配置里的整个 `ko` 块（C3，无代码消费） | 待做 |
-| 删 `deploy.ps1` 四段旧名产物清理（B16） | 待做 |
+| 删配置里的整个 `ko` 块（C3，无代码消费） | 已做 |
+| `deploy.ps1` 四段旧名清理改成 staging 白名单（B16） | 已做 |
 
-### 第 1 波：机械改名（不动逻辑，可回滚）
+### 第 1 波：机械改名（已完成）
 
-`git mv` + 常量跟改，一个提交做完，`run_tests.bat` 必须全绿：
+`git mv` + 引用跟改，代码零逻辑改动。复验：`run_tests.bat` 全绿且 SKIP=0，
+`build_all -Target pc` / `-Target android` / `build_ui.bat` 三产物编译通过，`lint.bat` 干净。
 
-1. `server/device/wire.*` → `agent_client.*`（B3）
-2. `agentd/version.*` → `ko_version.*`（B8）
-3. `agentd/engine_internal.h` → `agentd_internal.h`，删三个空宏（B9）
-4. `tests/unit/wtest.cpp` → `tools/wire_cli.cpp`（B12）
-5. `tools/gg-ui/` → `ui/`（A3）
-6. `tools/ggghost.py` → `client/python/gg_client.py`（A4）
-7. `docs/engineering/GG-GHOST.md` → `TOUCH.md`（C1，只改文件名与交叉引用）
-8. `configs/gg-ghost.json` → `configs/server.json`（C1，含 `.gitignore` 与 `deploy.ps1`）
-9. 删 `build_hwbp_ko.sh` / `build_rwproc_ko.sh`（B13）
-10. `scripts/99-rwnova.sh` → `scripts/ko-boot.sh`（A2）
+| 原 | 现 | 说明 |
+|---|---|---|
+| `server/device/wire.{h,cpp}` | `server/device/agent_client.{h,cpp}` | B3 |
+| `agentd/version.{c,h}` | `agentd/ko_version.{c,h}` | B8 |
+| `agentd/engine_internal.h` | `agentd/agentd_internal.h` | B9，三个空宏留待第 3 波随拆分一起删 |
+| `tests/unit/wtest.cpp` | `tools/wire_cli.cpp` | B12，`usage:` 一并改 |
+| `tools/gg-ui/{main.cpp,async_runner.h}` | `ui/{main.cpp,async_runner.h}` | A3 |
+| `tools/ggghost.py` | `tools/gg_client.py` | A4，6 个脚本的 `from gg_client import` 跟改 |
+| `docs/engineering/GG-GHOST.md` | `docs/engineering/TOUCH.md` | C1 |
+| `configs/gg-ghost{,.example}.json` | `configs/server{,.example}.json` | C1，`.gitignore` / `main.cpp` 默认值 / `deploy.ps1` 同步 |
+| `scripts/build_hwbp_ko.sh`、`build_rwproc_ko.sh` | 删除 | B13，`build_ko.sh all` 覆盖 |
+| `scripts/99-rwnova.sh` | `scripts/ko-boot.sh` | A2，设备端落地名改 `service.d/99-gg-ko.sh` |
+
+**A4 的偏离**：计划写的是 `client/python/gg_client.py`，实际留在 `tools/gg_client.py`。
+原因是 6 个任务脚本（`hillclimb_coin` / `memdiff` / `ptrchain` / `ptrscan` / `value_track` /
+`xor_search`）同目录 import，为一个文件新开一棵 `client/python/` 会把同目录导入改成
+`sys.path` 操作，收益不抵风险。目录分层留到第 3 波连 `tools/` 一起做。
+
+**顺带修的两处**：`run_tests.bat` 与 `build_ndk.bat` 里写死的 `agentd\version.c`；
+`.bat` / `.ps1` 被文本工具改写后掉了 CRLF，`^` 续行失效导致 `build_ndk.bat` 报
+`'ptimizations)' 不是内部或外部命令`，已按 `.gitattributes` 的 `eol=crlf` 复原。
 
 ### 第 2 波：结构（`ko/` 重排）
 

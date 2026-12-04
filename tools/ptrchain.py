@@ -11,7 +11,7 @@ base 支持: 0x... / 十进制 / 模块名+0x偏移 (复用模块基址解析)
 指针读取用 view(int32,2) 拼 LE（绕开 gg_read qword 高低 32 位颠倒的 server bug）
 """
 import sys
-from ggghost import GG, _resolve
+from gg_client import GG, _resolve
 
 
 def parse_off(s):

@@ -110,7 +110,7 @@ New-Item -ItemType Directory -Force -Path $Stage | Out-Null
 Copy-Item "$Root\build\agentd\gg-agentd" "$Stage\gdm" -Force
 Copy-Item "$Root\scripts\start_agentd.sh" $Stage -Force
 Copy-Item "$Root\scripts\install_ko.sh" $Stage -Force
-Copy-Item "$Root\scripts\99-rwnova.sh" $Stage -Force
+Copy-Item "$Root\scripts\ko-boot.sh" $Stage -Force
 Adb-Sh "su -c ""mkdir -p $DevDir/ko""" | Out-Null
 # /data/adb 是 root 0700，adb shell 跑在 shell uid(2000)：既不能 mkdir 也不能 push。
 # 必须先推到 shell 可写的 /data/local/tmp，再用 su 复制过去并设权限。
@@ -119,7 +119,7 @@ Adb-Sh "mkdir -p $TmpDir" | Out-Null
 Adb-Cmd "push" "$Stage\gdm" "$TmpDir/"
 Adb-Cmd "push" "$Stage\start_agentd.sh" "$TmpDir/"
 Adb-Cmd "push" "$Stage\install_ko.sh" "$TmpDir/"
-Adb-Cmd "push" "$Stage\99-rwnova.sh" "$TmpDir/"
+Adb-Cmd "push" "$Stage\ko-boot.sh" "$TmpDir/"
 # 逐条 su 执行，不要拼成 && 长串：PowerShell + adb 的多层引号穿透会把 && 吃掉，
 # 表现为整条 su -c 返回 1 而单条命令其实都正常。
 Adb-Sh "su -c ""cp $TmpDir/gdm $DevDir/gdm""" | Out-Null
@@ -134,8 +134,8 @@ Adb-Sh "su -c ""chmod 755 $DevDir/install_ko.sh""" | Out-Null
 # + 只加载内存模块），每次改约定都要手工改设备，现在统一由部署侧生成。
 # service.d 目录 KernelSU 会自动执行其中所有脚本。
 Adb-Sh "su -c ""mkdir -p /data/adb/service.d""" | Out-Null
-Adb-Sh "su -c ""cp $TmpDir/99-rwnova.sh /data/adb/service.d/99-rwnova.sh""" | Out-Null
-Adb-Sh "su -c ""chmod 755 /data/adb/service.d/99-rwnova.sh""" | Out-Null
+Adb-Sh "su -c ""cp $TmpDir/ko-boot.sh /data/adb/service.d/99-gg-ko.sh""" | Out-Null
+Adb-Sh "su -c ""chmod 755 /data/adb/service.d/99-gg-ko.sh""" | Out-Null
 
 # 1.5) 驱动节点密钥（agentd.conf）
 # 密钥不再写死在 start_agentd.sh 里：那脚本会被 autostart 复制到 service.d /
@@ -156,7 +156,7 @@ if (-not $NKMem -or -not $NKBRK) {
 # 旧键名一并写入：设备上可能有还没升级的脚本副本（以及历史上按旧名读 conf
 # 的第三方脚本），拿不到就写 "no key" 静默退出 —— 重启后驱动消失，而部署
 # 日志显示一切正常。两个键名指向同一个值，install_ko.sh / start_agentd.sh /
-# 99-rwnova.sh 都优先取 NK_*，不冲突。
+# ko-boot.sh 都优先取 NK_*，不冲突。
 "NK_MEM=$NKMem`nNK_BRK=$NKBRK`nRWPROC_MEM_KEY=$NKMem`nRWPROC_BP_KEY=$NKBRK" | Set-Content -NoNewline -Encoding ascii $confTmp
 Adb-Cmd "push" $confTmp "$TmpDir/agentd.conf"
 # 中转副本先收紧权限再复制：adb push 落盘是 0666，/data/local/tmp 又是 shell 可写，
@@ -198,19 +198,20 @@ if (-not $SkipKo) {
         }
         New-Item -ItemType Directory -Force -Path "$Stage\ko" | Out-Null
         foreach ($f in $koFiles) { Copy-Item $f.FullName "$Stage\ko\" -Force }
-        # 硬件断点模块必须用自编译版（scripts/build_hwbp_ko.sh 产出）。
-        # build\ko\ 里那份是 afei 的 prebuilt：命令枚举从 0 起始、命中回调用
-        # mutex + cvector，加载后一发 INST 就把整机打崩（put_pid 收到用户态整数）。
-        #
-        # 模块已改名为 brk-driver（加载名 brk-driver，proc 节点仍由 CONFIG_PROC_NODE_AUTH_KEY
-        # 决定，与模块名无关，agentd 不受影响）。改名后**不再同名覆盖**，所以
-        # build\ko\ 里那份 prebuilt 会以 hwBreakpointProc_*.ko 的名字留在 staging 里，
-        # 而 install_ko.sh 会遍历目录里所有 .ko 逐个 insmod —— 必须显式删掉，
-        # 否则下次部署会把那份会崩机的模块一起装上去。
-        # 产物名带完整 release（build_ko.sh 推导），用通配取，不再写死 6.12.69。
+        # staging 只认两个规范名。历史上这里躺过四代旧名产物（apr_dlkm / rwProcMem /
+        # rwNova / rwNova33 / hwBreakpointProc），而推送是按目录遍历的，混进来就会被
+        # 一起 insmod —— 两个同功能模块都 insmod 成功、proc 节点只有一个，先加载的
+        # 占住节点，于是「换了 KO 但行为没变」这类灵异现象就来了。
+        # 用白名单而不是逐个按旧名删：旧名每改一次就得补一行，白名单不用跟。
+        foreach ($stale in Get-ChildItem "$Stage\ko" -Filter *.ko -ErrorAction SilentlyContinue) {
+            if ($stale.Name -notlike 'rw-driver*' -and $stale.Name -notlike 'brk-driver*') {
+                Remove-Item $stale.FullName -Force -ErrorAction SilentlyContinue
+                Write-Host "  剔除非规范 KO: $($stale.Name)" -ForegroundColor DarkGray
+            }
+        }
+        # 硬件断点模块必须用自编译版（scripts/build_ko.sh 产出）。
+        # 产物名带完整 release，用通配取，不再写死 6.12.69。
         $selfHwbp = Get-ChildItem "$Root\build\ko_built" -Filter 'brk-driver_*.ko' -ErrorAction SilentlyContinue | Select-Object -First 1
-        Remove-Item "$Stage\ko\hwBreakpointProc_*.ko" -Force -ErrorAction SilentlyContinue
-        Remove-Item "$Stage\ko\rwNova_*.ko" -Force -ErrorAction SilentlyContinue
         if ($selfHwbp) {
             Copy-Item $selfHwbp.FullName "$Stage\ko\$($selfHwbp.Name)" -Force
             Write-Host "  硬件断点模块: 使用自编译版 brk-driver（已剔除 afei prebuilt）" -ForegroundColor DarkYellow
@@ -219,33 +220,19 @@ if (-not $SkipKo) {
             # 留着只会在探测时被拒（功能不可用），而且重复 insmod 同名模块会顶掉
             # proc 节点，排查起来很绕。宁缺勿滥。
             Write-Host "  跳过硬件断点模块（gg_watch_* 将不可用）" -ForegroundColor Yellow
-            Write-Host "  需要时先执行: bash scripts/build_hwbp_ko.sh（WSL，需完整 GKI 源码树）" -ForegroundColor Yellow
+            Write-Host "  需要时先执行: bash scripts/build_ko.sh all（WSL，需完整 GKI 源码树）" -ForegroundColor Yellow
         }
-        # 中转目录也要先清：它跨次保留，旧文件会被一起 cp 过去
         # ── 内存模块必须是自编译修复版 ────────────────────────────────────
-        # build\ko\ 里那份原本是 afei 的 prebuilt slim（39KB）。它在全量匿名搜索时
-        # 会打崩内核、设备直接重启（2026-10-22 深夜复现四次，换自编译 307KB 版后
-        # 同一目标搜索正常返回）。prebuilt 与自编译版不同名不同大小，靠"同名覆盖"
-        # 消灭它的老办法在这里从来就没成立过 —— 必须显式替换。
-        #
-        # 2026-12-03：模块改名 rw_driver -> rw-driver（只改加载名与产物名，
-        # 源文件名仍是 rw_driver.c）。hwbp 那边叫 brk-driver，两个不能同名。
+        # afei 的 prebuilt slim（39KB）在全量匿名搜索时会打崩内核、设备直接重启。
+        # 自编译版与它不同名不同大小，靠"同名覆盖"消灭它的老办法从来就没成立过，
+        # 上面的 staging 白名单负责把它挡在推送之外，这里只负责放进正确的产物。
         # 产物名带完整 release，用通配取，不再写死版本号。
         $selfMem = Get-ChildItem "$Root\build\ko_built" -Filter 'rw-driver_*.ko' -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($selfMem) {
-            Remove-Item "$Stage\ko\rwProcMem_*.ko" -Force -ErrorAction SilentlyContinue
-            # 必须用通配。build\ko\ 里除带版本名的自编译版外，还可能有
-            # build_rwproc_ko.sh 直接产出的无版本后缀版（__versions 为空）。
-            # 精确删只清前者，后者会留在 staging 里按字典序先被 insmod，把带 CRC
-            # 的那份挤进"探测到 alive 就跳过"分支 —— 设备上跑的是空版本表。
-            Remove-Item "$Stage\ko\rwNova33*.ko" -Force -ErrorAction SilentlyContinue
             Copy-Item $selfMem.FullName "$Stage\ko\$($selfMem.Name)" -Force
-            # 只保留规范名 rw-driver.ko。旧名 rwNova33.ko 不再推 ——
-            # 设备端开机脚本已改由 scripts/99-rwnova.sh 生成，它按
-            # rw-driver_*.ko 前缀 + 内核版本号挑选文件，不认旧名。
-            # 推旧名副本会让 install_ko.sh 把它当第二个模块再 insmod 一次
-            # （虽然 alive 探测会跳过，但多一份 46KB 文件且容易让人误判
-            # 设备上跑的是哪一份）。
+            # 再放一份规范名 rw-driver.ko：设备端开机脚本按 rw-driver_*.ko 前缀 +
+            # 内核版本号挑文件，install_ko.sh 按字典序遍历，两份都命中会被 alive
+            # 探测跳过一份，无害且能兼容只认规范名的旧链路。
             Copy-Item $selfMem.FullName "$Stage\ko\rw-driver.ko" -Force
             Write-Host "  内存模块: 自编译 rw-driver（已剔除 afei prebuilt）" -ForegroundColor DarkYellow
         } else {
@@ -307,7 +294,7 @@ $keyOut = & $Adb @DeviceArg shell "su -c ""cat $DevDir/wire.key 2>/dev/null""" 2
 $wireKey = ($keyOut | Where-Object { $_ -match '^[0-9a-fA-F]+$' } | Select-Object -First 1)
 if ($wireKey) {
     $wireKey = $wireKey.Trim()
-    $cfgPath = Join-Path $Root "configs\gg-ghost.json"
+    $cfgPath = Join-Path $Root "configs\server.json"
     if (Test-Path $cfgPath) {
         $cfgObj = Get-Content $cfgPath -Raw | ConvertFrom-Json
         $cfgObj | Add-Member -NotePropertyName wire_key -NotePropertyValue $wireKey -Force
@@ -315,21 +302,21 @@ if ($wireKey) {
         # 而 nlohmann::json 与多数 JSON 工具不跳过 BOM，会让服务端配置解析失败。
         $jsonText = $cfgObj | ConvertTo-Json -Depth 10
         [System.IO.File]::WriteAllText($cfgPath, $jsonText, (New-Object System.Text.UTF8Encoding($false)))
-        Write-Host "  已写入 configs\gg-ghost.json (wire_key 长度 $($wireKey.Length))"
+        Write-Host "  已写入 configs\server.json (wire_key 长度 $($wireKey.Length))"
     } else {
-        # configs\gg-ghost.json 是运行时生成物，不入库（见 .gitignore）：
+        # configs\server.json 是运行时生成物，不入库（见 .gitignore）：
         # 它每次部署都会被写入本机的真实 wire_key，提交上去就是把密钥公开。
         # 首次部署时从模板复制一份，再写入本次的 key。
-        $examplePath = Join-Path $Root "configs\gg-ghost.example.json"
+        $examplePath = Join-Path $Root "configs\server.example.json"
         if (Test-Path $examplePath) {
             Copy-Item $examplePath $cfgPath -Force
             $cfgObj = Get-Content $cfgPath -Raw | ConvertFrom-Json
             $cfgObj | Add-Member -NotePropertyName wire_key -NotePropertyValue $wireKey -Force
             $jsonText = $cfgObj | ConvertTo-Json -Depth 10
             [System.IO.File]::WriteAllText($cfgPath, $jsonText, (New-Object System.Text.UTF8Encoding($false)))
-            Write-Host "  已从模板生成 configs\gg-ghost.json 并写入 key (长度 $($wireKey.Length))"
+            Write-Host "  已从模板生成 configs\server.json 并写入 key (长度 $($wireKey.Length))"
         } else {
-            Write-Host "  警告: $cfgPath 与模板 gg-ghost.example.json 均不存在，请手动写入 wire_key" -ForegroundColor DarkYellow
+            Write-Host "  警告: $cfgPath 与模板 server.example.json 均不存在，请手动写入 wire_key" -ForegroundColor DarkYellow
         }
     }
 } else {
@@ -368,5 +355,5 @@ try {
 Write-Host ""
 Write-Host "== 部署完成 ==" -ForegroundColor Green
 Write-Host "启动 PC 端 MCP 服务器:"
-Write-Host "  build\pc\gg-ghost-mcp.exe --config configs\gg-ghost.json --transport http --port 8788"
+Write-Host "  build\pc\gg-ghost-mcp.exe --config configs\server.json --transport http --port 8788"
 Write-Host "然后调 gg_kernel_status 验证: 期望 state=kernel-driver (rwproc33)"

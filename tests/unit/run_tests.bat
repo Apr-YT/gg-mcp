@@ -7,7 +7,7 @@ set "ROOT=%~dp0..\.."
 if not exist "%ROOT%\build\pc" mkdir "%ROOT%\build\pc"
 
 gcc -O2 -Wall -I"%ROOT%" -o "%ROOT%\build\pc\test_version.exe" ^
-  "%ROOT%\tests\unit\test_version.c" "%ROOT%\agentd\version.c"
+  "%ROOT%\tests\unit\test_version.c" "%ROOT%\agentd\ko_version.c"
 if errorlevel 1 ( echo [FAIL] test_version build & exit /b 1 )
 
 g++ -std=c++17 -O2 -Wall -I"%ROOT%\third_party" -I"%ROOT%\shared" ^
@@ -18,7 +18,7 @@ rem comm-layer failure semantics: real sockets, fake peer on 127.0.0.1 drives
 rem AgentClient::call() -> no response / half frame / bad magic / bad version.
 g++ -std=c++17 -O2 -Wall -I"%ROOT%" -I"%ROOT%\third_party" -I"%ROOT%\shared" ^
   -o "%ROOT%\build\pc\test_wire_io.exe" "%ROOT%\tests\unit\test_wire_io.cpp" ^
-  "%ROOT%\server\device\wire.cpp" -lws2_32
+  "%ROOT%\server\device\agent_client.cpp" -lws2_32
 if errorlevel 1 ( echo [FAIL] test_wire_io build & exit /b 1 )
 
 rem malformed-response guard (audit probes C1-C6): real sockets drive
@@ -28,7 +28,7 @@ rem The cmd-mismatch case pins "same seq + wrong cmd must be a protocol error";
 rem the old seq-only check silently returned another command's payload.
 g++ -std=c++17 -O2 -Wall -I"%ROOT%" -I"%ROOT%\third_party" -I"%ROOT%\shared" ^
   -o "%ROOT%\build\pc\test_wire_malformed.exe" "%ROOT%\tests\unit\test_wire_malformed.cpp" ^
-  "%ROOT%\server\device\wire.cpp" -lws2_32
+  "%ROOT%\server\device\agent_client.cpp" -lws2_32
 if errorlevel 1 ( echo [FAIL] test_wire_malformed build & exit /b 1 )
 
 rem session enum guardrail: put_type / put_region / put_op reject explicit bad
@@ -36,7 +36,7 @@ rem values (false, no default written) while missing fields still default.
 g++ -std=c++17 -O2 -Wall -I"%ROOT%" -I"%ROOT%\third_party" -I"%ROOT%\shared" ^
   -o "%ROOT%\build\pc\test_session.exe" "%ROOT%\tests\unit\test_session.cpp" ^
   "%ROOT%\server\session.cpp" "%ROOT%\server\annotations.cpp" ^
-  "%ROOT%\server\device\wire.cpp" -lws2_32
+  "%ROOT%\server\device\agent_client.cpp" -lws2_32
 if errorlevel 1 ( echo [FAIL] test_session build & exit /b 1 )
 
 rem PC-side tool parameter mapping, end to end: local fake agentd on 127.0.0.1,
@@ -47,7 +47,7 @@ rem "schema declares it, agentd implements it, session.cpp never forwards it".
 g++ -std=c++17 -O2 -Wall -I"%ROOT%" -I"%ROOT%\third_party" -I"%ROOT%\shared" ^
   -o "%ROOT%\build\pc\test_tool_payloads.exe" "%ROOT%\tests\unit\test_tool_payloads.cpp" ^
   "%ROOT%\server\session.cpp" "%ROOT%\server\annotations.cpp" ^
-  "%ROOT%\server\device\wire.cpp" -lws2_32
+  "%ROOT%\server\device\agent_client.cpp" -lws2_32
 if errorlevel 1 ( echo [FAIL] test_tool_payloads build & exit /b 1 )
 echo === test_tool_payloads ===
 "%ROOT%\build\pc\test_tool_payloads.exe"
@@ -73,7 +73,7 @@ g++ -std=c++17 -O2 -Wall -I"%ROOT%" -I"%ROOT%\third_party" -I"%ROOT%\shared" ^
   -o "%ROOT%\build\pc\test_protocol.exe" "%ROOT%\tests\unit\test_protocol.cpp" ^
   "%ROOT%\server\mcp\protocol.cpp" "%ROOT%\server\mcp\schema.cpp" ^
   "%ROOT%\server\session.cpp" "%ROOT%\server\annotations.cpp" ^
-  "%ROOT%\server\device\wire.cpp" -lws2_32
+  "%ROOT%\server\device\agent_client.cpp" -lws2_32
 if errorlevel 1 ( echo [FAIL] test_protocol build & exit /b 1 )
 echo === test_protocol ===
 "%ROOT%\build\pc\test_protocol.exe"
@@ -194,7 +194,7 @@ echo === test_watch ===
 "%ROOT%\build\pc\test_watch.exe"
 if errorlevel 1 ( echo [FAIL] test_watch & exit /b 1 )
 
-rem POSIX branch syntax guardrail: local build takes _WIN32, real wire.cpp POSIX timeout branches
+rem POSIX branch syntax guardrail: local build takes _WIN32, real agent_client.cpp POSIX timeout branches
 rem cannot compile here; use a minimal stub header to -fsyntax-only an X1 timeout logic copy.
 g++ -std=c++17 -fsyntax-only -Wall -I"%ROOT%\tests\unit\posix_stub" ^
   "%ROOT%\tests\unit\test_wire_posix_syntax.cpp"

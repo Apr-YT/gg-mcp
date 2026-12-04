@@ -2,7 +2,7 @@
 rem start_ui.bat - launch the PC-side gg-ui from the repo root.
 rem
 rem Why this wrapper exists: gg-ui resolves its config as the RELATIVE path
-rem "configs\gg-ghost.json", so it must be started with the repo root as CWD.
+rem "configs\server.json", so it must be started with the repo root as CWD.
 rem Launching the exe by double-click (or from explorer) inherits a different
 rem CWD and the UI comes up without a wire key -> "key mismatch" on connect.
 rem

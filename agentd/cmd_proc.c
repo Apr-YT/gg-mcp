@@ -18,7 +18,7 @@
  *   3. **pid 复用检测靠 session_starttime 比对**，不是靠"pid 还在不在"。
  *      目标退出后 pid 会很快被内核重新分配，只比 pid 会读写到无辜进程。
  */
-#include "engine_internal.h"
+#include "agentd_internal.h"
 #include "process.h"   /* process_exists / process_is_64bit / process_starttime /
                          * maps_cache_invalidate —— attach 与自检要用 */
 

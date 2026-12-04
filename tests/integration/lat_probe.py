@@ -13,7 +13,7 @@
   python tests/integration/lat_probe.py            # 用当前 attach 的会话
   python tests/integration/lat_probe.py 13287      # 指定 pid（会重新 attach）
 
-前提：adb forward tcp:34127 在位，configs/gg-ghost.json 里有 wire_key。
+前提：adb forward tcp:34127 在位，configs/server.json 里有 wire_key。
 退出码：任一请求报错为 1，便于脚本串联。
 """
 import json
@@ -80,11 +80,11 @@ class Client:
 
 def load_key():
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    cfg = os.path.join(root, "configs", "gg-ghost.json")
+    cfg = os.path.join(root, "configs", "server.json")
     with open(cfg, encoding="utf-8") as f:
         key = json.load(f).get("wire_key", "")
     if not key:
-        raise SystemExit("configs/gg-ghost.json 里没有 wire_key（先跑 scripts/deploy.ps1）")
+        raise SystemExit("configs/server.json 里没有 wire_key（先跑 scripts/deploy.ps1）")
     return key
 
 

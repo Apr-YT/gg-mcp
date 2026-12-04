@@ -112,7 +112,7 @@ stdout 重定向时默认全缓冲，用例挂住会整体丢输出，必须 `se
   （19MB，不入库，`build_ui.bat` 自动复制）。
 - 窗口标题带 `font=<路径> nfonts=<数量>`，字体出问题截图就能区分"没加载"和"glyph 没烘进去"。
 
-**异步队列**（`tools/gg-ui/async_runner.h`，单 worker + exec/apply）：
+**异步队列**（`ui/async_runner.h`，单 worker + exec/apply）：
 
 - 单 worker 串行；apply 只在 `drain_completed()` 的调用线程（UI）执行；
   不可取消；shutdown 丢弃未开始、跑完当前。

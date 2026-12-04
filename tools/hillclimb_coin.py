@@ -9,7 +9,7 @@ hillclimb_coin.py — 登山赛车(Hill Climb Racing)金币脚本
     python hillclimb_coin.py locate         # 重新定位金币(两轮精确交叉, 存档值变化后用)
 """
 import sys
-from ggghost import GG, _resolve, GGHostError
+from gg_client import GG, _resolve, GGHostError
 
 # 静态偏移（2026-08-18 两轮 ASLR 验证稳定）
 COIN_OFFSET = "libgame+0x702ED4"

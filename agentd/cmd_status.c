@@ -12,7 +12,7 @@
  *     要么放弃一致性（标注为"近似值"），要么把命令挪到锁内（会影响探活）。
  *   - SNAP 宏只做 strncpy + 保证 NUL 结尾，不要往里加 strlen 之类的重活。
  */
-#include "engine_internal.h"
+#include "agentd_internal.h"
 
 #include <stdatomic.h>
 #include <stdio.h>
@@ -99,7 +99,7 @@ void h_kernel_status(int fd, uint32_t seq, cJSON *p) {
     cJSON_Delete(r);
 }
 
-/* cmd_view.c / cmd_shell.c 的 handler 声明统一在 engine_internal.h，
+/* cmd_view.c / cmd_shell.c 的 handler 声明统一在 agentd_internal.h，
  * 本文件不再重复前置声明（拆分期残留，重复声明与头文件不一致时编译器不报错）。 */
 
 void h_device_info(int fd, uint32_t seq, cJSON *p) {
