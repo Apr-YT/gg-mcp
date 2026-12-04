@@ -75,10 +75,10 @@ void h_kernel_status(int fd, uint32_t seq, cJSON *p) {
     cJSON_AddNumberToObject(r, "reads", (double)reads);
     cJSON_AddNumberToObject(r, "writes", (double)writes);
     cJSON_AddStringToObject(r, "error", err);
-    cJSON_AddBoolToObject(r, "ko_loaded", ko_loaded ? 1 : 0);
-    cJSON_AddStringToObject(r, "ko_module", ko_mod);
-    cJSON_AddStringToObject(r, "ko_file", ko_file);
-    cJSON_AddStringToObject(r, "ko_version", ko_ver);
+    cJSON_AddBoolToObject(r, "drv_ready", ko_loaded ? 1 : 0);
+    cJSON_AddStringToObject(r, "drv_id", ko_mod);
+    cJSON_AddStringToObject(r, "drv_link", ko_file);
+    cJSON_AddStringToObject(r, "drv_rev", ko_ver);
     cJSON_AddNumberToObject(r, "frozen", (double)frozen);
     cJSON_AddBoolToObject(r, "safe_mode", safe ? 1 : 0);
     /* ---- O2 可观测性扩展：只读暴露已有字段, 零行为变化 ----
@@ -109,9 +109,45 @@ void h_device_info(int fd, uint32_t seq, cJSON *p) {
     cJSON_AddStringToObject(r, "agentd", "1.0.0");
     cJSON_AddStringToObject(r, "arch", "arm64");
     cJSON_AddNumberToObject(r, "root", getuid() == 0 ? 1 : 0);
-    cJSON_AddNumberToObject(r, "driver_state", st);
-    cJSON_AddStringToObject(r, "driver_state_str", driver_state_str(st));
+    cJSON_AddNumberToObject(r, "drv_state", st);
+    cJSON_AddStringToObject(r, "drv_state_str", driver_state_str(st));
     send_ok(fd, GGCMD_DEVICE_INFO, seq, r);
+    cJSON_Delete(r);
+}
+
+/* 解除内核模块隐身 —— 让 rmmod 重新可用。
+ *
+ * 两个 KO 都开了 CONFIG_HIDE_BY_DEFAULT：init 里 list_del_init 把模块从内核
+ * module 链表摘掉，于是 rmmod 永远报 module not found、module_exit 永不执行、
+ * /proc 节点永久残留。之前没有出口，换驱动版本只能重启设备。
+ *
+ * 本命令只做「反隐藏」这一步（把模块挂回链表 + sysfs），**不卸载**：
+ * 真正卸载要先停 agentd（否则 /proc 节点被占用，rmmod 会失败），
+ * 再在设备上执行 rmmod <模块名>。两步分开是有意的 —— 卸载是不可逆的，
+ * 不该由一条远程命令顺带做掉。
+ */
+void h_module_unhide(int fd, uint32_t seq, cJSON *p) {
+    const cJSON *jm = cJSON_GetObjectItem(p, "module");
+    const char *which = (cJSON_IsString(jm) && jm->valuestring[0]) ? jm->valuestring : "";
+    cJSON *r = cJSON_CreateObject();
+
+    if (!strcmp(which, "mem") || !strcmp(which, "brk")) {
+        int is_brk = !strcmp(which, "brk");
+        int rc = rwproc_module_unhide(&g_eng.drv, is_brk);
+        cJSON_AddBoolToObject(r, "unhidden", rc == 0);
+        cJSON_AddStringToObject(r, "module", which);
+        if (rc != 0)
+            cJSON_AddStringToObject(r, "error",
+                is_brk ? "breakpoint module node unavailable or command rejected"
+                       : "memory module node unavailable or command rejected");
+        else
+            cJSON_AddStringToObject(r, "info",
+                "module is visible again; stop agentd then run: rmmod <name>");
+    } else {
+        cJSON_AddBoolToObject(r, "unhidden", 0);
+        cJSON_AddStringToObject(r, "error", "module must be \"mem\" or \"brk\"");
+    }
+    send_ok(fd, GGCMD_MODULE_UNHIDE, seq, r);
     cJSON_Delete(r);
 }
 

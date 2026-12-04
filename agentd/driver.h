@@ -2,7 +2,7 @@
  
  *
  * rwproc33 型说明：
- *   两个 LKM（rwProcMem_module + hwBreakpointProc_module），各自创建
+ *   两个 LKM（rw_driver + brk_driver），各自创建
  *   /proc/<AUTH_KEY>/<AUTH_KEY> 节点，用 read() 走 33 字节头协议（非 ioctl）。
  *   详见 docs/engineering/RWPROC33_ADAPTER.md。
  */
@@ -18,7 +18,7 @@
 extern "C" {
 #endif
 
-/* 硬件断点类型（hwBreakpointProc_module 的 param3 编码用） */
+/* 硬件断点类型（brk_driver 的 param3 编码用） */
 #define HW_BP_TYPE_R   1
 #define HW_BP_TYPE_W   2
 #define HW_BP_TYPE_RW  3
@@ -26,7 +26,7 @@ extern "C" {
 
 /* ---- rwproc33（abcz316/rwProcMem33） ---- */
 
-/* rwProcMem_module / hwBreakpointProc_module 共用的 33 字节请求头（packed）：
+/* rw_driver / brk_driver 共用的 33 字节请求头（packed）：
  * read(fd, buf, 33+data_size)：头在 buf[0..32]，数据区在 buf[33..]；
  * 结果（读回的数据 / 返回句柄 / 命中条目）也写在 buf[33..]。 */
 typedef struct __attribute__((packed)) rwproc_request {
@@ -37,61 +37,47 @@ typedef struct __attribute__((packed)) rwproc_request {
     uint64_t buf_size;
 } rwproc_request_t;            /* sizeof 33 */
 
-/* GG-TOUCH 触摸注入参数（display 坐标, 与驱动 rwProcMem_module.c 的
- * struct gg_touch_tap / gg_touch_swipe 完全一致; 驱动内做 disp→raw 换算） */
-typedef struct __attribute__((packed)) rwproc_gg_touch_tap {
-    uint32_t x, y, hold_ms;
-} rwproc_gg_touch_tap_t;       /* sizeof 12 */
-
-typedef struct __attribute__((packed)) rwproc_gg_touch_swipe {
-    uint32_t x1, y1, x2, y2, ms;
-} rwproc_gg_touch_swipe_t;     /* sizeof 20 */
-
-/* rwProcMem_module 命令码（与源码 rwProcMem_module.c 一致） */
+/* 命令码与内核 rw_driver.h 的 MC_* 逐项一致（非连续质数）。
+ * 下线的 SET_ROOT/GGTOUCH 号位已释放：用户态不再定义宏，误发会得到 -EINVAL。 */
 enum {
-    RWPROC_CMD_INIT_DEVICE_INFO     = 1,
-    RWPROC_CMD_OPEN_PROCESS         = 2,
-    RWPROC_CMD_READ_PROCESS_MEMORY  = 3,
-    RWPROC_CMD_WRITE_PROCESS_MEMORY = 4,
-    RWPROC_CMD_CLOSE_PROCESS        = 5,
-    RWPROC_CMD_GET_PROCESS_MAPS_COUNT = 6,
-    RWPROC_CMD_GET_PROCESS_MAPS_LIST  = 7,
-    RWPROC_CMD_CHECK_PROCESS_ADDR_PHY = 8,
-    RWPROC_CMD_GET_PID_LIST          = 9,
-    RWPROC_CMD_SET_PROCESS_ROOT      = 10,
-    RWPROC_CMD_GET_PROCESS_RSS       = 11,
-    RWPROC_CMD_GET_PROCESS_CMDLINE_ADDR = 12,
-    RWPROC_CMD_HIDE_KERNEL_MODULE    = 13,
-    RWPROC_CMD_ANON_GET_FD           = 14,  /* 在当前进程装一个匿名 inode fd（返回值=fd 号） */
-    RWPROC_CMD_GGTOUCH_TAP           = 15,  /* 内核虚拟触摸: 单点 tap（display 坐标, 驱动内换算 raw） */
-    RWPROC_CMD_GGTOUCH_SWIPE         = 16   /* 内核虚拟触摸: 滑动 swipe */
+    MC_INIT_DEVICE_INFO     = 3,
+    MC_OPEN_PROCESS         = 5,
+    MC_READ_PROCESS_MEMORY  = 7,
+    MC_WRITE_PROCESS_MEMORY = 11,
+    MC_CLOSE_PROCESS        = 13,
+    MC_MAPS_COUNT           = 17,
+    MC_MAPS_LIST            = 19,
+    MC_ADDR_PHY             = 23,
+    MC_PID_LIST             = 29,
+    MC_RSS                  = 31,
+    MC_CMDLINE_ADDR         = 37,
+    MC_HIDE_MODULE          = 41,
+    MC_ANON_GET_FD          = 43,   /* 在当前进程装一个匿名 inode fd（返回值=fd 号） */
+    MC_UNHIDE_MODULE        = 47,
 };
 
-/* hwBreakpointProc_module 命令码（与源码 hwBreakpointProc_module.c 一致） */
+/* 命令码与内核 brk_driver.h 的 BC_* 逐项一致（另一组非连续质数）。 */
 enum {
-    RWBP_CMD_OPEN_PROCESS        = 1,
-    RWBP_CMD_CLOSE_PROCESS       = 2,
-    RWBP_CMD_GET_NUM_BRPS        = 3,
-    RWBP_CMD_GET_NUM_WRPS        = 4,
-    RWBP_CMD_INST_PROCESS_HWBP   = 5,
-    RWBP_CMD_UNINST_PROCESS_HWBP = 6,
-    RWBP_CMD_SUSPEND_PROCESS_HWBP= 7,
-    RWBP_CMD_RESUME_PROCESS_HWBP = 8,
-    RWBP_CMD_GET_HWBP_HIT_COUNT  = 9,
-    RWBP_CMD_GET_HWBP_HIT_DETAIL = 10,
-    RWBP_CMD_SET_HOOK_PC         = 11,
-    RWBP_CMD_HIDE_KERNEL_MODULE  = 12,
-    RWBP_CMD_INST_PROCESS_HWBP_ALL = 13, /* 已下线：驱动恒返回 -EOPNOTSUPP；全线程注册由
-                                          * rwproc_hwbp_start_all 在用户态枚举 /proc/<pid>/task
-                                          * 逐线程 OPEN→INST→CLOSE 完成 */
-    RWBP_CMD_UNHIDE_KERNEL_MODULE  = 14, /* 驱动侧逃生舱（恢复模块可见性）；agentd 不发送 */
-    RWBP_CMD_ANON_GET_FD         = 15,   /* 在当前进程装一个匿名通道 fd */
+    BC_OPEN_PROCESS        = 2,
+    BC_CLOSE_PROCESS       = 3,
+    BC_NUM_BRPS            = 5,
+    BC_NUM_WRPS            = 7,
+    BC_INST_HWBP           = 11,
+    BC_UNINST_HWBP         = 13,
+    BC_SUSPEND_HWBP        = 17,
+    BC_RESUME_HWBP         = 19,
+    BC_HIT_COUNT           = 23,
+    BC_HIT_DETAIL          = 29,
+    BC_SET_HOOK_PC         = 31,
+    BC_HIDE_MODULE         = 37,
+    BC_UNHIDE_MODULE       = 41,   /* 驱动侧逃生舱；agentd 不发送 */
+    BC_ANON_GET_FD         = 43,
     /* 清命中缓冲（param1=0 清本 fd 全部，=bp 只清一条）。驱动已实现，
      * agentd 目前仍靠 watch.c 的已消费游标去重，尚未调用。 */
-    RWBP_CMD_CLEAR_HIT_BUF       = 16
+    BC_CLEAR_HIT_BUF       = 47
 };
 
-/* hwBreakpointProc_module 的命中条目（packed, 与源码 HWBP_HIT_ITEM 一致, sizeof 312） */
+/* brk_driver 的命中条目（packed, 与源码 HWBP_HIT_ITEM 一致, sizeof 312） */
 typedef struct __attribute__((packed)) rwproc_hwbp_regs {
     uint64_t regs[31];
     uint64_t sp;
@@ -108,7 +94,7 @@ typedef struct __attribute__((packed)) rwproc_hwbp_hit_item {
     rwproc_hwbp_regs_t regs_info;
 } rwproc_hwbp_hit_item_t;     /* sizeof 312 */
 
-/* GET_HWBP_HIT_COUNT 数据区的第三个 u64（模块 ko/…/hwBreakpointProc_module.h 的
+/* GET_HWBP_HIT_COUNT 数据区的第三个 u64（模块 ko/…/brk_driver.h 的
  * GG_HWBP_FLAG_*，改一边必须同步另一边）。
  * 背景：W/R 观察点命中后必须由模块自己 step-over（摘使能 → 单步 → 内核
  * reinstall 装回），否则同一条访存指令无限重入、目标进程冻死。模块遇到
@@ -130,13 +116,13 @@ typedef struct gg_driver {
     char  ko_version[64];    /* 驱动标识 */
 
     /* rwproc33 后端 */
-    int    rwproc_mem_fd;     /* rwProcMem_module 节点 fd（-1=未打开） */
+    int    rwproc_mem_fd;     /* rw_driver 节点 fd（-1=未打开） */
     /* 匿名 inode 通道 fd（anon_inode:rwproc）。>=0 时内存模块的所有命令改走
      * ioctl(fd, 33, buf)，proc fd 只作为引导/重连入口保留。
      * install_fd 必须由用户态触发，所以它只能靠 proc 通道拿到 —— 不能纯匿名。 */
     int    rwproc_anon_fd;
     int    rwproc_bp_anon_fd;   /* 断点模块的匿名 fd（同样>=0 时 bp 命令走 ioctl） */
-    int    rwproc_bp_fd;      /* hwBreakpointProc_module 节点 fd（-1=未打开） */
+    int    rwproc_bp_fd;      /* brk_driver 节点 fd（-1=未打开） */
     uint64_t rwproc_handle;   /* 当前 OPEN_PROCESS 的进程句柄（0=未打开） */
     pid_t  rwproc_pid;        /* 句柄对应的 pid（换 pid 时自动关旧开新） */
     char   rwproc_mem_key[96];/* 内存模块 auth key（节点名, 空=自动扫描） */
@@ -181,7 +167,7 @@ int rwproc_attach(gg_driver_t *d);
 int rwproc_open_process(gg_driver_t *d, pid_t pid, uint64_t *handle);
 int rwproc_close_process(gg_driver_t *d, uint64_t handle);
 
-/* 硬件断点（hwBreakpointProc_module, perf_event 框架, 无密钥门控）：
+/* 硬件断点（brk_driver, perf_event 框架, 无密钥门控）：
  *  rwproc_hwbp_start: 安装断点 {pid, addr, type(HW_BP_TYPE_*), len} → *bp_id（perf_event 指针）。
  *  rwproc_hwbp_get_hits: 取命中（out 数组, cap 个; *real 返回实际数）。模块无清除命令,
  *    命中在断点生命周期内累计（上限 1024），调用方需按已消费数去重。
@@ -200,6 +186,11 @@ int rwproc_hwbp_get_hits(gg_driver_t *d, uint64_t bp_id,
                          rwproc_hwbp_hit_item_t *out, int cap, int *real,
                          uint64_t *flags);
 int rwproc_hwbp_stop(gg_driver_t *d, uint64_t bp_id);
+
+/* 解除模块隐身（逃生舱），让 rmmod 重新可用。
+ * which: 0=内存模块(rw_driver) 1=断点模块(brk_driver)。
+ * 返回 0 成功，<0 失败。解除后仍需用户在设备上执行 rmmod。 */
+int rwproc_module_unhide(gg_driver_t *d, int which);
 
 /* 自检: 回环读自身静态变量。返回 1=通道 OK, -1=不可用。 */
 int driver_self_test(gg_driver_t *d);

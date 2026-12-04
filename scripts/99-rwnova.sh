@@ -1,0 +1,81 @@
+#!/system/bin/sh
+# 99-rwnova.sh — 内核模块开机自启（KernelSU service.d）
+#
+# 本文件由 scripts/deploy.ps1 生成并推送到 /data/adb/service.d/99-rwnova.sh。
+# 不要再手工编辑设备上那份 —— 改了会被下次部署覆盖。
+#
+# 与部署侧（scripts/install_ko.sh、scripts/deploy.ps1）的约定：
+#   - 目录    /data/adb/GG-Ghost
+#   - 配置    /data/adb/GG-Ghost/agentd.conf（0600），键名 NK_MEM / NK_BRK
+#             （旧名 RWPROC_MEM_KEY / RWPROC_BP_KEY 仍被识别）
+#   - 模块    ko/rw-driver_*.ko（内存）、ko/brk-driver_*.ko（断点）
+#             文件名带版本后缀，insmod 时按当前内核挑选
+#   - 参数    nk=<key>（proc_key= 是旧名别名，模块仍支持）
+#
+# 为什么这个脚本只做「兜底自启」而不复用 install_ko.sh：
+#   install_ko.sh 负责完整的加载流程（含 SELinux 临时 permissive、状态探测、
+#   逐个 insmod），开机阶段 SELinux 与用户态都还没起来，直接调它容易在
+#   探测环节误判。这里做最小可用版本：只认 conf 里的 key、按内核挑文件、
+#   节点已存在就跳过。
+#
+# 断点模块为什么也要开机加载：硬件断点是 gg_watch_* 的前提，
+# 开机不加载的话每次重启都要手工 insmod。
+
+D=/data/adb/GG-Ghost
+LOG=$D/rwnova-boot.log
+CONF=$D/agentd.conf
+
+# 等用户态起来：模块本身不依赖用户态，但太早 insmod 会赶在
+# 分区解密（/data 是 fbe 加密）之前，ko 读不到就白等一轮。
+sleep 20
+
+log() { echo "$(date) $1" >> "$LOG"; }
+
+[ -f "$CONF" ] || { log "no conf"; exit 0; }
+
+# 键名：新名优先，旧名兜底（与 install_ko.sh 的映射一致）
+MEM_KEY=$(grep -E '^NK_MEM=' "$CONF" 2>/dev/null | cut -d= -f2)
+[ -z "$MEM_KEY" ] && MEM_KEY=$(grep -E '^RWPROC_MEM_KEY=' "$CONF" 2>/dev/null | cut -d= -f2)
+BRK_KEY=$(grep -E '^NK_BRK=' "$CONF" 2>/dev/null | cut -d= -f2)
+[ -z "$BRK_KEY" ] && BRK_KEY=$(grep -E '^RWPROC_BP_KEY=' "$CONF" 2>/dev/null | cut -d= -f2)
+
+if [ -z "$MEM_KEY" ] || [ -z "$BRK_KEY" ]; then
+    log "no key in conf"
+    exit 0
+fi
+
+# 只加载与当前内核版本号（x.y.z）一致的那份。文件名形如
+# rw-driver_6.12.69-android16-6-4k.ko —— 版本号后面还带 release 后缀，
+# 所以不能用「后缀 == 版本号」的整串比较，要从文件名里抽出 x.y.z 比。
+KVER=$(uname -r | sed -n 's/^\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p')
+
+pick_ko() {
+    # $1 = 文件名前缀（如 rw-driver）。输出匹配的完整路径，无匹配则空。
+    for f in "$D"/ko/"$1"_*.ko; do
+        [ -f "$f" ] || continue
+        v=$(echo "$(basename "$f")" | sed -n 's/.*_\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p')
+        if [ -z "$v" ] || [ -z "$KVER" ] || [ "$v" = "$KVER" ]; then
+            echo "$f"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# insmod 一个模块：$1=路径 $2=key $3=标签
+load_one() {
+    _ko="$1"; _key="$2"; _tag="$3"
+    [ -n "$_ko" ] || { log "$_tag: no ko file"; return 0; }
+    # 节点已存在说明模块在跑（hide_by_default 下 /proc/modules 看不到它，
+    # 只能靠自己的 proc 节点判断）
+    [ -d "/proc/$_key" ] && { log "$_tag: already loaded"; return 0; }
+    insmod "$_ko" nk="$_key" 2>>"$LOG"
+    log "$_tag: insmod rc=$? file=$(basename "$_ko")"
+}
+
+MEM_KO=$(pick_ko rw-driver)
+BRK_KO=$(pick_ko brk-driver)
+load_one "$MEM_KO" "$MEM_KEY" "mem"
+load_one "$BRK_KO" "$BRK_KEY" "brk"
+
+log "boot done"

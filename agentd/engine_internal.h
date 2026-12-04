@@ -256,4 +256,7 @@ void h_ghost_swipe(int fd, uint32_t seq, cJSON *p);
 void h_kernel_status(int fd, uint32_t seq, cJSON *p);
 void h_device_info(int fd, uint32_t seq, cJSON *p);
 
+/* 解除内核模块隐身（逃生舱），让 rmmod 重新可用。只解除隐身，不卸载。 */
+void h_module_unhide(int fd, uint32_t seq, cJSON *p);
+
 #endif /* GG_ENGINE_INTERNAL_H */

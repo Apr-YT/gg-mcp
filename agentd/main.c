@@ -60,6 +60,21 @@ gg_watch_t  g_watch;   /* 硬件断点监视（CE 式"什么访问了这个地�
  * 不挪位导致的无限重复触发），deploy.ps1 会自动用它覆盖 prebuilt。
  * 探测见下方 g_hwbp_probe。 */
 int g_hwbp_allowed = 0;   /* --hwbp：跳过探测强制启用（自担风险） */
+
+/* --watch-ptrace：硬件断点改走 ptrace 路径（默认关）。
+ *
+ * 诊断用：ptrace 路径用 PTRACE_SETREGSET(NT_ARM_HW_WATCH) 直接写调试
+ * 寄存器，与驱动侧 brk_driver 的 perf_event 注册是两条独立路径。哪条能
+ * 命中，就能定位问题在哪一侧。
+ *
+ * 注意 ARM64 硬件槽位很紧：执行断点 6 个、观察点 4 个。ptrace 路径对
+ * 目标**所有线程**各设一个同址断点，线程一多就 ENOSPC（errno=28），
+ * 所以这只是诊断手段，正常使用走驱动路径（per-task perf_event，任务
+ * 切换时自动换装，不受每 CPU 槽位限制）。
+ *
+ * 定义放这里而非 watch.c：LTO 会把只在单个 TU 内使用的变量内部化，
+ * 放在 watch.c 会导致 main.c 侧的引用变成未定义符号。 */
+int g_force_ptrace_watch = 0;
 /* 模块命令码基准探测结果：-1 未探测、0 不安全、1 可用。
  * 自编译模块 GET_NUM_BRPS 返回 6；afei 的 0 起始 prebuilt 返回 4（那里
  * cmd=3 其实是 GET_NUM_WRPS）。只有探到 6 才放行。 */
@@ -381,6 +396,7 @@ static void dispatch(int fd, gg_wire_header_t *h, const char *payload, int *auth
         break;
     case GGCMD_SHELL:              h_shell(fd, seq, p); break;
     case GGCMD_DEVICE_INFO:        h_device_info(fd, seq, p); break;
+    case GGCMD_MODULE_UNHIDE:      h_module_unhide(fd, seq, p); break;
     case GGCMD_WATCH:              h_watch(fd, seq, p); break;
     case GGCMD_DISASSEMBLE:        h_disassemble(fd, seq, p); break;
     case GGCMD_AOB_RESOLVE:        h_aob_resolve(fd, seq, p); break;
@@ -529,11 +545,12 @@ static void print_usage(const char *argv0) {
         "用法: %s [--port 34127]\n"
         "           [--driver rwproc]             # 驱动后端\n"
         "           # KO 的加载与版本选择由 scripts/install_ko.sh 负责，agentd 不参与\n"
-        "           [--rwproc-key <key>]          # 内存模块 proc 节点 auth key\n"
-        "           [--rwproc-bp-key <key>]       # 断点模块 proc 节点 auth key\n"
+        "           [--nk-mem <key>]          # 内存模块 proc 节点 auth key\n"
+        "           [--nk-brk <key>]       # 断点模块 proc 节点 auth key\n"
         "           [--wire-key <hex>]            # wire 握手密钥（PC 端须配置同一值）\n"
         "           [--wire-key-file <path>]      # 从文件读握手密钥（推荐：0600 权限，仅 root 可读）\n"
-        "           [--hwbp]                      # 启用硬件断点（当前 KO 的模块会崩内核，勿开）\n"
+        "           [--hwbp]                      # 启用硬件断点（需设备端 brk_driver 已加载）\n"
+        "           [--watch-ptrace]              # 硬件断点改走 ptrace 路径（诊断用；线程多时易 ENOSPC）\n"
         "           [--ring]                      # 内存命令走 mmap 控制环（去掉数据面 ioctl；未真机验证）\n"
         "           [--log /path/log] [--safe] [--shell]\n",
         argv0);
@@ -542,7 +559,7 @@ static void print_usage(const char *argv0) {
 /* ---- 进程伪装：prctl 改名 + 重写 cmdline（argv 区） ----
  * ACE 类反作弊扫描 /proc/<pid>/comm 与 /proc/<pid>/cmdline：
  *   二进制名=dspbridge（厂商风格），comm 与之一致最自然（不 prctl 改名）。
- *   cmdline 清空全部参数（--driver rwproc/--rwproc-key 等是硬特征）与
+ *   cmdline 清空全部参数（--driver rwproc/--nk-mem 等是硬特征）与
  *   环境变量区，只保留 argv[0]（程序名），/proc/PID/cmdline 显示 "dspbridge"。
  * 必须在参数解析完成后调用（会清空 argv[1..]，之后不再引用 argv）。 */
 static void hide_process(int argc, char **argv) {
@@ -600,9 +617,9 @@ int main(int argc, char **argv) {
         }
         else if (strcmp(argv[i], "--driver") == 0 && i + 1 < argc)
             snprintf(dtype_buf, sizeof(dtype_buf), "%s", argv[++i]);
-        else if (strcmp(argv[i], "--rwproc-key") == 0 && i + 1 < argc)
+        else if (strcmp(argv[i], "--nk-mem") == 0 && i + 1 < argc)
             snprintf(rwproc_key_buf, sizeof(rwproc_key_buf), "%s", argv[++i]);
-        else if (strcmp(argv[i], "--rwproc-bp-key") == 0 && i + 1 < argc)
+        else if (strcmp(argv[i], "--nk-brk") == 0 && i + 1 < argc)
             snprintf(rwproc_bp_key_buf, sizeof(rwproc_bp_key_buf), "%s", argv[++i]);
         else if (strcmp(argv[i], "--wire-key") == 0 && i + 1 < argc)
             snprintf(wire_key_buf, sizeof(wire_key_buf), "%s", argv[++i]);
@@ -613,6 +630,7 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--safe") == 0) g_eng.safe_mode = 1;
         else if (strcmp(argv[i], "--shell") == 0) g_eng.shell_enabled = 1;
         else if (strcmp(argv[i], "--hwbp") == 0) g_hwbp_allowed = 1;
+        else if (strcmp(argv[i], "--watch-ptrace") == 0) g_force_ptrace_watch = 1;
         else if (strcmp(argv[i], "--ring") == 0) g_ring_enabled = 1;
         else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
             print_usage(argv[0]);

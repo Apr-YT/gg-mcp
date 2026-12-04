@@ -1,8 +1,8 @@
 ﻿# ================= 部署编排（PC 侧 PowerShell，KO 驱动方案）=================
 # 用法:
 #   pwsh -File scripts\deploy.ps1 [-Serial <设备>] [-SkipKo]
-#   pwsh -File scripts\deploy.ps1 -RwprocMemKey <hex> -RwprocBpKey <hex>
-#     -RwprocMemKey/-RwprocBpKey: 驱动 proc 节点 auth key（首次部署必填；
+#   pwsh -File scripts\deploy.ps1 -NKMem <hex> -NKBRK <hex>
+#     -NKMem/-NKBRK: 驱动 proc 节点 auth key（首次部署必填；
 #     之后从设备的 agentd.conf 读回，会自动复用）
 #   pwsh -File scripts\deploy.ps1 -GgApk "C:\Users\...\宇航员修改器.zip"
 #     -GgApk: 可选，自动安装 GG 本体（支持 .apk 或含 apk 的 .zip）
@@ -11,10 +11,10 @@ param(
     [string]$Serial = "",
     [switch]$SkipKo,
     [string]$GgApk = "",
-    # 驱动 proc 节点 auth key（加载时作为 insmod 参数 proc_key= 传入，模块里无编译期默认值）。
+    # 驱动节点 auth key（加载时作为 insmod 参数 nk= 传入，模块里无编译期默认值）。
     # 首次部署必须给；之后会从设备上的 $DevDir/agentd.conf 读回，不必每次传。
-    [string]$RwprocMemKey = "",
-    [string]$RwprocBpKey = ""
+    [string]$NKMem = "",
+    [string]$NKBRK = ""
 )
 $ErrorActionPreference = "Stop"
 $Root = Split-Path $PSScriptRoot -Parent
@@ -110,6 +110,7 @@ New-Item -ItemType Directory -Force -Path $Stage | Out-Null
 Copy-Item "$Root\build\agentd\gg-agentd" "$Stage\gdm" -Force
 Copy-Item "$Root\scripts\start_agentd.sh" $Stage -Force
 Copy-Item "$Root\scripts\install_ko.sh" $Stage -Force
+Copy-Item "$Root\scripts\99-rwnova.sh" $Stage -Force
 Adb-Sh "su -c ""mkdir -p $DevDir/ko""" | Out-Null
 # /data/adb 是 root 0700，adb shell 跑在 shell uid(2000)：既不能 mkdir 也不能 push。
 # 必须先推到 shell 可写的 /data/local/tmp，再用 su 复制过去并设权限。
@@ -118,6 +119,7 @@ Adb-Sh "mkdir -p $TmpDir" | Out-Null
 Adb-Cmd "push" "$Stage\gdm" "$TmpDir/"
 Adb-Cmd "push" "$Stage\start_agentd.sh" "$TmpDir/"
 Adb-Cmd "push" "$Stage\install_ko.sh" "$TmpDir/"
+Adb-Cmd "push" "$Stage\99-rwnova.sh" "$TmpDir/"
 # 逐条 su 执行，不要拼成 && 长串：PowerShell + adb 的多层引号穿透会把 && 吃掉，
 # 表现为整条 su -c 返回 1 而单条命令其实都正常。
 Adb-Sh "su -c ""cp $TmpDir/gdm $DevDir/gdm""" | Out-Null
@@ -127,20 +129,35 @@ Adb-Sh "su -c ""chmod 755 $DevDir/gdm""" | Out-Null
 Adb-Sh "su -c ""chmod 755 $DevDir/start_agentd.sh""" | Out-Null
 Adb-Sh "su -c ""chmod 755 $DevDir/install_ko.sh""" | Out-Null
 
+# 开机自启脚本：仓库里维护一份，部署时覆盖设备上那份。
+# 之前设备上那份是历史遗留（硬编码 rwNova33.ko + proc_key= 参数 + 只读旧键名
+# + 只加载内存模块），每次改约定都要手工改设备，现在统一由部署侧生成。
+# service.d 目录 KernelSU 会自动执行其中所有脚本。
+Adb-Sh "su -c ""mkdir -p /data/adb/service.d""" | Out-Null
+Adb-Sh "su -c ""cp $TmpDir/99-rwnova.sh /data/adb/service.d/99-rwnova.sh""" | Out-Null
+Adb-Sh "su -c ""chmod 755 /data/adb/service.d/99-rwnova.sh""" | Out-Null
+
 # 1.5) 驱动节点密钥（agentd.conf）
 # 密钥不再写死在 start_agentd.sh 里：那脚本会被 autostart 复制到 service.d /
 # KernelSU 模块目录，明文副本越摊越多。这里生成 $DevDir/agentd.conf（0600）。
-# 来源优先级：命令行 -RwprocMemKey/-RwprocBpKey > 设备上已有的 agentd.conf；
+# 来源优先级：命令行 -NKMem/-NKBRK > 设备上已有的 agentd.conf；
 # 两者都没有则直接报错退出，不静默使用弱默认值。
 $confTmp = Join-Path $env:TEMP "ggmcp_agentd.conf"
 $existingConf = ""
 try { $existingConf = (Adb-Sh "su -c ""cat $DevDir/agentd.conf 2>/dev/null""") -join "`n" } catch { }
-if (-not $RwprocMemKey -and $existingConf -match 'RWPROC_MEM_KEY=([0-9a-fA-F]+)') { $RwprocMemKey = $Matches[1] }
-if (-not $RwprocBpKey -and $existingConf -match 'RWPROC_BP_KEY=([0-9a-fA-F]+)') { $RwprocBpKey = $Matches[1] }
-if (-not $RwprocMemKey -or -not $RwprocBpKey) {
-    throw "缺少驱动节点 key：首次部署请传 -RwprocMemKey <hex> -RwprocBpKey <hex>（加载时作为 proc_key 传给 insmod）"
+if (-not $NKMem -and $existingConf -match 'NK_MEM=([0-9a-fA-F]+)') { $NKMem = $Matches[1] }
+if (-not $NKBRK -and $existingConf -match 'NK_BRK=([0-9a-fA-F]+)') { $NKBRK = $Matches[1] }
+# 旧设备上的 agentd.conf 用 RWPROC_* 键名，升级后仍要能读回（否则会被迫重传 key）。
+if (-not $NKMem -and $existingConf -match 'RWPROC_MEM_KEY=([0-9a-fA-F]+)') { $NKMem = $Matches[1] }
+if (-not $NKBRK -and $existingConf -match 'RWPROC_BP_KEY=([0-9a-fA-F]+)') { $NKBRK = $Matches[1] }
+if (-not $NKMem -or -not $NKBRK) {
+    throw "缺少驱动节点 key：首次部署请传 -NKMem <hex> -NKBRK <hex>（加载时作为 nk 传给 insmod）"
 }
-"RWPROC_MEM_KEY=$RwprocMemKey`nRWPROC_BP_KEY=$RwprocBpKey" | Set-Content -NoNewline -Encoding ascii $confTmp
+# 旧键名一并写入：设备上可能有还没升级的脚本副本（以及历史上按旧名读 conf
+# 的第三方脚本），拿不到就写 "no key" 静默退出 —— 重启后驱动消失，而部署
+# 日志显示一切正常。两个键名指向同一个值，install_ko.sh / start_agentd.sh /
+# 99-rwnova.sh 都优先取 NK_*，不冲突。
+"NK_MEM=$NKMem`nNK_BRK=$NKBRK`nRWPROC_MEM_KEY=$NKMem`nRWPROC_BP_KEY=$NKBRK" | Set-Content -NoNewline -Encoding ascii $confTmp
 Adb-Cmd "push" $confTmp "$TmpDir/agentd.conf"
 # 中转副本先收紧权限再复制：adb push 落盘是 0666，/data/local/tmp 又是 shell 可写，
 # 中间这几秒等于把驱动 key 明文放在任何 App 都能读的位置（2026-11-27 实测 0666）。
@@ -154,7 +171,7 @@ Remove-Item $confTmp -Force
 # grep 仓库，才能发现「设备换了 key、仓库某处还硬编码着旧值」这类假绿。
 # 该文件已 gitignore；ACL 收紧到当前用户，别让同机其他账户读到。
 $localConf = Join-Path $Root "configs\agentd.local.conf"
-"RWPROC_MEM_KEY=$RwprocMemKey`nRWPROC_BP_KEY=$RwprocBpKey" | Set-Content -NoNewline -Encoding ascii $localConf
+"NK_MEM=$NKMem`nNK_BRK=$NKBRK" | Set-Content -NoNewline -Encoding ascii $localConf
 try { icacls $localConf /inheritance:r /grant:r ("{0}:(R,W)" -f $env:USERNAME) | Out-Null } catch { }
 
 # 2) KO 内核驱动（可跳过）
@@ -185,17 +202,18 @@ if (-not $SkipKo) {
         # build\ko\ 里那份是 afei 的 prebuilt：命令枚举从 0 起始、命中回调用
         # mutex + cvector，加载后一发 INST 就把整机打崩（put_pid 收到用户态整数）。
         #
-        # 模块已改名为 rwNova（加载名 rwNova，proc 节点仍由 CONFIG_PROC_NODE_AUTH_KEY
+        # 模块已改名为 brk-driver（加载名 brk-driver，proc 节点仍由 CONFIG_PROC_NODE_AUTH_KEY
         # 决定，与模块名无关，agentd 不受影响）。改名后**不再同名覆盖**，所以
         # build\ko\ 里那份 prebuilt 会以 hwBreakpointProc_*.ko 的名字留在 staging 里，
         # 而 install_ko.sh 会遍历目录里所有 .ko 逐个 insmod —— 必须显式删掉，
         # 否则下次部署会把那份会崩机的模块一起装上去。
-        $selfHwbp = "$Root\build\ko_built\rwNova_6.12.69.ko"
+        # 产物名带完整 release（build_ko.sh 推导），用通配取，不再写死 6.12.69。
+        $selfHwbp = Get-ChildItem "$Root\build\ko_built" -Filter 'brk-driver_*.ko' -ErrorAction SilentlyContinue | Select-Object -First 1
         Remove-Item "$Stage\ko\hwBreakpointProc_*.ko" -Force -ErrorAction SilentlyContinue
         Remove-Item "$Stage\ko\rwNova_*.ko" -Force -ErrorAction SilentlyContinue
-        if (Test-Path $selfHwbp) {
-            Copy-Item $selfHwbp "$Stage\ko\rwNova_6.12.69.ko" -Force
-            Write-Host "  硬件断点模块: 使用自编译版 rwNova（已剔除 afei prebuilt）" -ForegroundColor DarkYellow
+        if ($selfHwbp) {
+            Copy-Item $selfHwbp.FullName "$Stage\ko\$($selfHwbp.Name)" -Force
+            Write-Host "  硬件断点模块: 使用自编译版 brk-driver（已剔除 afei prebuilt）" -ForegroundColor DarkYellow
         } else {
             # 没有自编译版就干脆不部署 hwbp：afei 那份的枚举从 0 起始、回调用 mutex，
             # 留着只会在探测时被拒（功能不可用），而且重复 insmod 同名模块会顶掉
@@ -210,26 +228,53 @@ if (-not $SkipKo) {
         # 同一目标搜索正常返回）。prebuilt 与自编译版不同名不同大小，靠"同名覆盖"
         # 消灭它的老办法在这里从来就没成立过 —— 必须显式替换。
         #
-        # 2026-10-23：模块改名 rwProcMem_module -> rwNova33（只改加载名与产物名，
-        # 源文件名仍是 rwProcMem_module.c）。hwbp 那边叫 rwNova，两个不能同名。
-        $selfMem = "$Root\build\ko_built\rwNova33_6.12.69.ko"
-        if (Test-Path $selfMem) {
-            Remove-Item "$Stage\ko\rwProcMem_6.12.69.ko" -Force -ErrorAction SilentlyContinue
-            Remove-Item "$Stage\ko\rwNova33_6.12.69.ko" -Force -ErrorAction SilentlyContinue
-            Copy-Item $selfMem "$Stage\ko\rwNova33_6.12.69.ko" -Force
-            Write-Host "  内存模块: 自编译 rwNova33（模块名 rwNova33，已剔除 afei prebuilt）" -ForegroundColor DarkYellow
+        # 2026-12-03：模块改名 rw_driver -> rw-driver（只改加载名与产物名，
+        # 源文件名仍是 rw_driver.c）。hwbp 那边叫 brk-driver，两个不能同名。
+        # 产物名带完整 release，用通配取，不再写死版本号。
+        $selfMem = Get-ChildItem "$Root\build\ko_built" -Filter 'rw-driver_*.ko' -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($selfMem) {
+            Remove-Item "$Stage\ko\rwProcMem_*.ko" -Force -ErrorAction SilentlyContinue
+            # 必须用通配。build\ko\ 里除带版本名的自编译版外，还可能有
+            # build_rwproc_ko.sh 直接产出的无版本后缀版（__versions 为空）。
+            # 精确删只清前者，后者会留在 staging 里按字典序先被 insmod，把带 CRC
+            # 的那份挤进"探测到 alive 就跳过"分支 —— 设备上跑的是空版本表。
+            Remove-Item "$Stage\ko\rwNova33*.ko" -Force -ErrorAction SilentlyContinue
+            Copy-Item $selfMem.FullName "$Stage\ko\$($selfMem.Name)" -Force
+            # 只保留规范名 rw-driver.ko。旧名 rwNova33.ko 不再推 ——
+            # 设备端开机脚本已改由 scripts/99-rwnova.sh 生成，它按
+            # rw-driver_*.ko 前缀 + 内核版本号挑选文件，不认旧名。
+            # 推旧名副本会让 install_ko.sh 把它当第二个模块再 insmod 一次
+            # （虽然 alive 探测会跳过，但多一份 46KB 文件且容易让人误判
+            # 设备上跑的是哪一份）。
+            Copy-Item $selfMem.FullName "$Stage\ko\rw-driver.ko" -Force
+            Write-Host "  内存模块: 自编译 rw-driver（已剔除 afei prebuilt）" -ForegroundColor DarkYellow
         } else {
-            Write-Host "  [WARN] 没有 build\ko_built\rwNova33_6.12.69.ko —— 将部署 prebuilt，" -ForegroundColor Yellow
+            Write-Host "  [WARN] 没有 build\ko_built\rw-driver_*.ko —— 将部署 prebuilt，" -ForegroundColor Yellow
             Write-Host "         全量搜索可能打崩内核。自编译来源见 AGENTS 第 27/32 条。" -ForegroundColor Yellow
         }
         Adb-Sh "rm -rf $TmpDir/ko" | Out-Null
         Adb-Sh "mkdir -p $TmpDir/ko" | Out-Null
-        # 按 staging 目录推送，而不是按 $koFiles：自编译的 rwNova 是后补进
+        # 按 staging 目录推送，而不是按 $koFiles：自编译的 brk-driver 是后补进
         # staging 的，不在 $koFiles 里。原实现靠"自编译版与 prebuilt 同名覆盖"
-        # 蹭到推送，改名后这个便宜没了 —— 只遍历 $koFiles 会把 rwNova 漏掉，
+        # 蹭到推送，改名后这个便宜没了 —— 只遍历 $koFiles 会把 brk-driver 漏掉，
         # 部署完设备上就没有硬件断点模块（甚至一个 hwbp 都没有）。
         $stageKos = Get-ChildItem "$Stage\ko" -Filter *.ko -ErrorAction SilentlyContinue
         foreach ($f in $stageKos) { Adb-Cmd "push" $f.FullName "$TmpDir/ko/" }
+        # 覆盖前先把设备上现有的 .ko 归档到 ko_rollback/<时间戳>/。
+        # 为什么必须有：hide_by_default 的模块 rmmod 不可用，ko 装错只能靠
+        # 手工回滚文件再重启；没有归档就得重新从 build/ 里翻对应版本，
+        # 而中间那版可能已经被下一次构建覆盖了。
+        # 归档放在 rm 之前 —— rm 之后就只剩新文件了。
+        $stamp = Get-Date -Format 'yyyyMMdd_HHmm'
+        $rbDir = "$DevDir/ko_rollback/$stamp"
+        Adb-Sh "su -c ""mkdir -p $rbDir && cp $DevDir/ko/*.ko $rbDir/ 2>/dev/null; true""" | Out-Null
+        $rbCount = (Adb-Sh "su -c ""ls $rbDir/*.ko 2>/dev/null | wc -l""" | Out-String).Trim()
+        if ($rbCount -match '^[1-9]') {
+            Write-Host "  已归档现有 ko 到 ko_rollback/$stamp（$rbCount 个文件）" -ForegroundColor DarkGray
+        }
+        # 保留策略：只留最近 10 份归档。ko 每个几十到几百 KB，设备空间有限；
+        # 10 份足够回退到近期任意版本。
+        Adb-Sh "su -c ""ls -1dt $DevDir/ko_rollback/*/ 2>/dev/null | tail -n +11 | xargs -r rm -rf""" | Out-Null
         # 清空目标目录再复制：文件名规范变化后旧 .ko 会残留，
         # 而 install_ko.sh 会挨个 insmod —— 结果同一模块被加载多份实例
         # （hide_by_default 下 rmmod 不可用，只能重启清理）。

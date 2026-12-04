@@ -204,6 +204,16 @@ enum gg_cmd {
      * dump（要求原址与长度一致）。按区间报告，相邻差异间隔 ≤ gap 字节合并。
      * 只读操作。 */
     GGCMD_REGION_DIFF,
+    /* 解除内核模块隐身（逃生舱）：{"p":{"module":"mem"|"brk"}}
+     * → {"r":{"unhidden":true,"module":"..."}}
+     * 存在理由：两个 KO 都开了 CONFIG_HIDE_BY_DEFAULT（init 里 list_del_init
+     * 把模块从内核 module 链表摘掉），于是 rmmod 永远报 module not found、
+     * module_exit 永不执行、/proc 节点永久残留 —— 换版本只能重启设备。
+     * 模块里本来就实现了反隐藏命令（内存 MC=47 / 断点 BC=41），这里只是
+     * 把它暴露出来。**本命令只解除隐身，不卸载**：真正卸载要先停 agentd
+     * （/proc 节点被占用会失败），再在设备上 rmmod <name>。
+     * 追加在末尾，保证既有命令码数值不变。 */
+    GGCMD_MODULE_UNHIDE,
     GGCMD_MAX
 };
 

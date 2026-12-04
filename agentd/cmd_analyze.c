@@ -127,7 +127,7 @@ void h_watch(int fd, uint32_t seq, cJSON *p) {
                 send_err(fd, GGCMD_WATCH, seq, GGERR_DEGRADED,
                          "hwbp unavailable: the breakpoint module node is not usable "
                          "(GET_NUM_BRPS failed). Check that the breakpoint module "
-                         "is loaded and that --rwproc-bp-key points at it, not at the memory "
+                         "is loaded and that --nk-brk points at it, not at the memory "
                          "module. See gg_kernel_status / agentd log for the node path.");
             } else {
                 send_err(fd, GGCMD_WATCH, seq, GGERR_DEGRADED,
@@ -151,17 +151,67 @@ void h_watch(int fd, uint32_t seq, cJSON *p) {
             cJSON_GetObjectItem(p, "type")->valueint : HW_BP_TYPE_W;
         int blen = cJSON_GetObjectItem(p, "len") ?
             cJSON_GetObjectItem(p, "len")->valueint : 4;
-        if (g_watch.active) watch_stop(&g_watch);   /* 重复 set 前先清旧的, 防断点槽位泄漏 */
+        /* 不再在这里 watch_stop：watch_start 内部按槽位管理，同址覆盖、
+         * 异址并存。旧的「每次 set 先清掉旧的」让用户无法同时监视多个
+         * 地址，而且旧句柄没被 UNINST，等于泄漏内核槽位。 */
         int rc = watch_start(&g_watch, &g_eng.drv, g_eng.session_pid, addr, btype, blen);
         cJSON_AddBoolToObject(r, "active", rc == 0 ? 1 : 0);
         cJSON_AddNumberToObject(r, "threads", g_watch.ntids);
         cJSON_AddStringToObject(r, "info", g_watch.last_error);
+        /* 断点清单：让调用方知道现在挂着哪几个 */
+        cJSON *slots = cJSON_AddArrayToObject(r, "breakpoints");
+        for (int i = 0; i < GG_WATCH_MAX_SLOTS; i++) {
+            if (!g_watch.slots[i].used) continue;
+            char ab[32];
+            snprintf(ab, sizeof(ab), "0x%llx", (unsigned long long)g_watch.slots[i].addr);
+            cJSON *e = cJSON_CreateObject();
+            cJSON_AddNumberToObject(e, "slot", i);
+            cJSON_AddStringToObject(e, "addr", ab);
+            cJSON_AddNumberToObject(e, "type", g_watch.slots[i].type);
+            cJSON_AddNumberToObject(e, "len", g_watch.slots[i].len);
+            cJSON_AddNumberToObject(e, "bps", g_watch.slots[i].bp_count);
+            cJSON_AddItemToArray(slots, e);
+        }
     } else if (strcmp(op, "clear") == 0) {
-        watch_stop(&g_watch);
-        cJSON_AddBoolToObject(r, "active", 0);
+        /* 可选 addr：只清这一个断点；不给则全清。 */
+        const cJSON *ac = cJSON_GetObjectItem(p, "addr");
+        if (ac && cJSON_IsString(ac) && ac->valuestring[0]) {
+            uint64_t addr = strtoull(ac->valuestring, NULL, 0);
+            int rc = watch_stop_addr(&g_watch, addr);
+            cJSON_AddBoolToObject(r, "active", g_watch.active ? 1 : 0);
+            cJSON_AddNumberToObject(r, "cleared", rc == 0 ? 1 : 0);
+            if (rc != 0)
+                cJSON_AddStringToObject(r, "info", "no such breakpoint address");
+        } else {
+            watch_stop(&g_watch);
+            cJSON_AddBoolToObject(r, "active", 0);
+        }
+        cJSON *slots2 = cJSON_AddArrayToObject(r, "breakpoints");
+        for (int i = 0; i < GG_WATCH_MAX_SLOTS; i++) {
+            if (!g_watch.slots[i].used) continue;
+            char ab[32];
+            snprintf(ab, sizeof(ab), "0x%llx", (unsigned long long)g_watch.slots[i].addr);
+            cJSON *e = cJSON_CreateObject();
+            cJSON_AddNumberToObject(e, "slot", i);
+            cJSON_AddStringToObject(e, "addr", ab);
+            cJSON_AddNumberToObject(e, "bps", g_watch.slots[i].bp_count);
+            cJSON_AddItemToArray(slots2, e);
+        }
     } else if (strcmp(op, "poll") == 0) {
-        gg_watch_hit_t hits[64];
-        int n = watch_poll(&g_watch, &g_eng.drv, hits, 64);
+        /* 命中数组改堆分配：单条命中含 32 条预反汇编（gg_watch_insn_t 约 300B），
+         * 一条约 10KB。栈上放 64 条就是 640KB —— 会爆栈。堆上放 256 条
+         * （约 2.5MB）才够多断点分摊（8 个槽位 × 每槽配额）。 */
+        enum { POLL_CAP = 256 };
+        gg_watch_hit_t *hits = (gg_watch_hit_t *)calloc(POLL_CAP, sizeof(*hits));
+        int n = 0;
+        if (hits) {
+            n = watch_poll(&g_watch, &g_eng.drv, hits, POLL_CAP);
+        } else {
+            send_err(fd, GGCMD_WATCH, seq, GGERR_DEGRADED,
+                     "out of memory allocating hit buffer");
+            cJSON_Delete(r);
+            return;
+        }
         cJSON_AddNumberToObject(r, "hits", n);
         cJSON_AddBoolToObject(r, "active", g_watch.active ? 1 : 0);
         /* 驱动降级标志：为 true 时 hits 会少于真实访问次数（W/R 观察点有
@@ -171,6 +221,7 @@ void h_watch(int fd, uint32_t seq, cJSON *p) {
         for (int i = 0; i < n; i++) {
             cJSON_AddItemToArray(arr, watch_hit_json(&hits[i]));
         }
+        free(hits);
     } else if (strcmp(op, "inject") == 0) {
         /* 调试: 手动构造命中并走完整 enrich 管道（断点不可用环境验证日志） */
         if (g_eng.session_pid <= 0) {
@@ -492,6 +543,13 @@ cJSON *watch_hit_json(const gg_watch_hit_t *h) {
     cJSON_AddStringToObject(o, "pc", tmp);
     snprintf(tmp, sizeof(tmp), "0x%llx", (unsigned long long)h->addr);
     cJSON_AddStringToObject(o, "addr", tmp);
+    /* 多断点：标明命中来自哪个断点槽、被监视的是哪个地址。
+     * 模块只回 pc，不回被监视地址，这两项由 agentd 侧补。 */
+    cJSON_AddNumberToObject(o, "slot", h->slot);
+    if (h->bp_slot_addr) {
+        snprintf(tmp, sizeof(tmp), "0x%llx", (unsigned long long)h->bp_slot_addr);
+        cJSON_AddStringToObject(o, "bp_addr", tmp);
+    }
     char rx[5][32];
     for (int k = 0; k < 5; k++) snprintf(rx[k], sizeof(rx[k]), "0x%llx",
         (unsigned long long)(k == 0 ? h->r0 : k == 1 ? h->r1 :

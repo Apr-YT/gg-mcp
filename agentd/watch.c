@@ -97,6 +97,35 @@ static void record_hit(gg_watch_t *w, pid_t tid, uint64_t pc, uint64_t addr,
     pthread_mutex_unlock(&w->mtx);
 }
 
+/* 找空闲槽位；满了返回 -1。
+ *
+ * 同一地址重复 set 视为覆盖原槽位（而不是新开一个）：用户改一次断点
+ * 地址时通常期望替换，而不是同时监视新旧两个地址。 */
+static int slot_alloc(gg_watch_t *w, uint64_t addr, int type, int len) {
+    int free_idx = -1;
+    for (int i = 0; i < GG_WATCH_MAX_SLOTS; i++) {
+        if (w->slots[i].used && w->slots[i].addr == addr) {
+            /* 同址：先释放旧句柄再复用这个槽位 */
+            for (int k = 0; k < w->slots[i].bp_count; k++)
+                rwproc_hwbp_stop(w->drv, w->slots[i].bp_ids[k]);
+            memset(&w->slots[i], 0, sizeof(w->slots[i]));
+            w->slots[i].used = 1;
+            w->slots[i].addr = addr;
+            w->slots[i].type = type;
+            w->slots[i].len = len;
+            return i;
+        }
+        if (!w->slots[i].used && free_idx < 0) free_idx = i;
+    }
+    if (free_idx < 0) return -1;
+    memset(&w->slots[free_idx], 0, sizeof(w->slots[free_idx]));
+    w->slots[free_idx].used = 1;
+    w->slots[free_idx].addr = addr;
+    w->slots[free_idx].type = type;
+    w->slots[free_idx].len = len;
+    return free_idx;
+}
+
 /* 后台等待线程: waitpid 循环, 捕获硬件断点命中 */
 static void *watch_loop(void *arg) {
     gg_watch_t *w = (gg_watch_t *)arg;
@@ -141,43 +170,85 @@ static void *watch_loop(void *arg) {
 
 int watch_start(gg_watch_t *w, gg_driver_t *drv, pid_t pid, uint64_t addr,
                 int type, int len) {
-    memset(w, 0, sizeof(*w));
-    w->pid = pid;
-    w->bp_addr = addr;
-    pthread_mutex_init(&w->mtx, NULL);
+    /* 累积式：不再 memset 整个结构 —— 多个断点可以并存，每次 set 只
+     * 新增/覆盖一个槽位。旧实现每次 memset，把之前的断点连同它的
+     * 内核句柄一起丢掉（句柄没被 UNINST，等于泄漏），而且用户无法
+     * 同时监视多个地址。
+     * 首次调用时才做整体初始化（mtx / pid）。 */
+    static int g_watch_inited = 0;
+    if (!g_watch_inited) {
+        memset(w, 0, sizeof(*w));
+        pthread_mutex_init(&w->mtx, NULL);
+        g_watch_inited = 1;
+    }
     if (type <= 0) type = HW_BP_TYPE_W;
     if (len <= 0) len = 4;
 
-/* 路径 2: rwproc33 驱动硬件断点（hwBreakpointProc_module, perf_event, 无密钥门控）。
+    /* ptrace 路径只有一个槽位的实现（它靠 attach 整个进程 + waitpid
+     * 线程捕获，多断点要另起后台线程），因此 ptrace 路径仍按单断点
+     * 处理：先停掉旧的再挂新的。 */
+    if (!drv || drv->rwproc_bp_fd < 0 || g_force_ptrace_watch) {
+        if (w->active) watch_stop(w);
+    }
+
+    w->pid = pid;
+    w->bp_addr = addr;
+    w->drv = drv;
+
+/* 路径 2: rwproc33 驱动硬件断点（brk_driver, perf_event, 无密钥门控）。
      * 驱动 read() 命令分发 + CMD 13 INST_PROCESS_HWBP_ALL: 驱动内 for_each_thread 枚举
      * 进程全部线程各注册一个断点（per-task 断点, 任务切换自动换装, 不受每 CPU WRP 4 槽限）。
      * 一次调用全覆盖, 不依赖用户态枚举线程。 */
-    if (drv && drv->rwproc_bp_fd >= 0) {
+    if (drv && drv->rwproc_bp_fd >= 0 && !g_force_ptrace_watch) {
+        int slot = slot_alloc(w, addr, type, len);
+        if (slot < 0) {
+            snprintf(w->last_error, sizeof(w->last_error),
+                     "rwproc hwbp: too many breakpoints (max %d)", GG_WATCH_MAX_SLOTS);
+            return -1;
+        }
+        gg_watch_slot_t *sl = &w->slots[slot];
         int nb = 0;
         if (rwproc_hwbp_start_all(drv, pid, addr, type, len,
-                                  w->rwproc_bp_ids, GG_RWPROC_MAX_BPS, &nb) != 0) {
+                                  sl->bp_ids, GG_RWPROC_MAX_BPS, &nb) != 0) {
             /* 精度限定 %.200s：last_error 本身 256 字节，原样拼进同尺寸缓冲会截断
              * （-Wall 报 snprintf output may be truncated），把最有信息量的尾部丢掉。 */
             snprintf(w->last_error, sizeof(w->last_error),
                      "rwproc_hwbp_start_all failed: %.200s", drv->last_error);
+            sl->used = 0;
             return -1;
         }
         if (nb == 0) {
             snprintf(w->last_error, sizeof(w->last_error),
                      "rwproc hwbp: no threads registered (%.200s)", drv->last_error);
+            sl->used = 0;
             return -1;
         }
         for (int i = 0; i < nb; i++) {
-            w->rwproc_hit_consumed[i] = 0;
+            sl->hit_consumed[i] = 0;
         }
+        sl->bp_count = nb;
+        sl->degraded = 0;
+
         w->use_driver = 2;
         w->drv = drv;
-        w->rwproc_bp_count = nb;
         w->ntids = nb;          /* 显示修复: rwproc33 路径也写回 ntids（原只在 ptrace 路径赋值） */
         w->active = 1;
+
+        /* 槽位 0 的句柄同步到旧的扁平字段：只读单断点的调用方
+         * （gg_kernel_status 等）直接读这些字段，不该被多断点改动打断。 */
+        w->rwproc_bp_count = w->slots[0].bp_count;
+        memcpy(w->rwproc_bp_ids, w->slots[0].bp_ids,
+               sizeof(uint64_t) * w->slots[0].bp_count);
+        memcpy(w->rwproc_hit_consumed, w->slots[0].hit_consumed,
+               sizeof(uint64_t) * w->slots[0].bp_count);
+
+        int live = 0;
+        for (int i = 0; i < GG_WATCH_MAX_SLOTS; i++)
+            if (w->slots[i].used) live++;
         snprintf(w->last_error, sizeof(w->last_error),
-                 "rwproc hwbp: pid %d addr 0x%llx type=%d len=%d bps=%d",
-                 (int)pid, (unsigned long long)addr, type, len, nb);
+                 "rwproc hwbp: pid %d addr 0x%llx type=%d len=%d bps=%d (slot %d/%d, %d live)",
+                 (int)pid, (unsigned long long)addr, type, len, nb,
+                 slot + 1, GG_WATCH_MAX_SLOTS, live);
         return 0;
     }
 
@@ -247,17 +318,31 @@ int watch_start(gg_watch_t *w, gg_driver_t *drv, pid_t pid, uint64_t addr,
 }
 
 void watch_stop(gg_watch_t *w) {
-    if (!w->active) return;
+    if (!w->active) {
+        /* 已经没有活动断点，但槽位可能残留（注册成功但 active 未置位的
+         * 边界路径），照样清干净，避免内核句柄泄漏。 */
+        for (int i = 0; i < GG_WATCH_MAX_SLOTS; i++) {
+            if (!w->slots[i].used) continue;
+            for (int k = 0; k < w->slots[i].bp_count; k++)
+                rwproc_hwbp_stop(w->drv, w->slots[i].bp_ids[k]);
+            memset(&w->slots[i], 0, sizeof(w->slots[i]));
+        }
+        return;
+    }
     if (w->use_driver == 2) {
-        /* rwproc33 路径: 卸载全部线程断点 */
-        for (int i = 0; i < w->rwproc_bp_count; i++) {
-            rwproc_hwbp_stop(w->drv, w->rwproc_bp_ids[i]);
+        /* rwproc33 路径: 卸载全部槽位的全部线程断点 */
+        for (int s = 0; s < GG_WATCH_MAX_SLOTS; s++) {
+            for (int i = 0; i < w->slots[s].bp_count; i++) {
+                rwproc_hwbp_stop(w->drv, w->slots[s].bp_ids[i]);
+            }
+            memset(&w->slots[s], 0, sizeof(w->slots[s]));
         }
         w->use_driver = 0;
         w->drv = NULL;
         w->active = 0;
         w->hit_count = 0;
         w->rwproc_bp_count = 0;
+        w->slot_count = 0;
         return;
     }
     w->stop = 1;
@@ -271,6 +356,39 @@ void watch_stop(gg_watch_t *w) {
     w->ntids = 0;
     w->active = 0;
     w->hit_count = 0;
+    for (int s = 0; s < GG_WATCH_MAX_SLOTS; s++)
+        memset(&w->slots[s], 0, sizeof(w->slots[s]));
+}
+
+/* 只清掉一个断点（按地址）。地址不在任何槽位里返回 -1。
+ * 用于「关掉其中一个断点但保留其他」的场景。 */
+int watch_stop_addr(gg_watch_t *w, uint64_t addr) {
+    for (int s = 0; s < GG_WATCH_MAX_SLOTS; s++) {
+        if (!w->slots[s].used || w->slots[s].addr != addr) continue;
+        for (int i = 0; i < w->slots[s].bp_count; i++)
+            rwproc_hwbp_stop(w->drv, w->slots[s].bp_ids[i]);
+        memset(&w->slots[s], 0, sizeof(w->slots[s]));
+        /* 槽位 0 的扁平镜像同步更新 */
+        int live = 0;
+        for (int i = 0; i < GG_WATCH_MAX_SLOTS; i++) if (w->slots[i].used) live++;
+        if (live == 0) {
+            w->active = 0;
+            w->rwproc_bp_count = 0;
+        } else {
+            int first = -1;
+            for (int i = 0; i < GG_WATCH_MAX_SLOTS; i++)
+                if (w->slots[i].used) { first = i; break; }
+            if (first >= 0) {
+                w->rwproc_bp_count = w->slots[first].bp_count;
+                memcpy(w->rwproc_bp_ids, w->slots[first].bp_ids,
+                       sizeof(uint64_t) * w->slots[first].bp_count);
+                memcpy(w->rwproc_hit_consumed, w->slots[first].hit_consumed,
+                       sizeof(uint64_t) * w->slots[first].bp_count);
+            }
+        }
+        return 0;
+    }
+    return -1;
 }
 
 /* ---------- 命中日志增强（缺口 3） ---------- */
@@ -349,39 +467,67 @@ int watch_poll(gg_watch_t *w, gg_driver_t *drv, gg_watch_hit_t *out, int cap) {
     if (!w->active) return 0;
     if (w->use_driver == 2) {
         /* rwproc33 路径: 每个线程断点独立取命中; 模块命中累计不清零且只能从向量头取
-         * （无分页/无清除, 上限 1024）, 一次取大窗口并只上报 [consumed, real) 的新命中。 */
+         * （无分页/无清除, 上限 1024）, 一次取大窗口并只上报 [consumed, real) 的新命中。
+         * 多断点: 遍历所有槽位，每个槽位有自己的句柄数组与消费游标。 */
         enum { RWPROC_POLL_BATCH = 512 };
         rwproc_hwbp_hit_item_t *items = malloc((size_t)RWPROC_POLL_BATCH *
                                                sizeof(rwproc_hwbp_hit_item_t));
         if (!items) return 0;
         int n = 0;
-        for (int b = 0; b < w->rwproc_bp_count && n < cap; b++) {
-            int real = 0;
-            uint64_t flags = 0;
-            if (rwproc_hwbp_get_hits(w->drv, w->rwproc_bp_ids[b], items,
-                                     RWPROC_POLL_BATCH, &real, &flags) != 0) continue;
-            if (flags & RWBP_HIT_FLAG_DEGRADED) w->degraded = 1;
-            uint64_t start = w->rwproc_hit_consumed[b];
-            int this_bp = 0;
-            for (int i = 0; i < real && n < cap; i++) {
-                if ((uint64_t)i < start) continue;   /* 已上报过 */
-                out[n].tid = (pid_t)items[i].task_id;
-                out[n].pc = items[i].regs_info.pc;
-                out[n].addr = items[i].hit_addr;     /* 模块实现里 = 命中指令 pc */
-                out[n].r0 = items[i].regs_info.regs[0];
-                out[n].r1 = items[i].regs_info.regs[1];
-                out[n].r2 = items[i].regs_info.regs[2];
-                out[n].r3 = items[i].regs_info.regs[3];
-                out[n].r4 = items[i].regs_info.regs[4];
-                out[n].fp = items[i].regs_info.regs[29];
-                out[n].sp = items[i].regs_info.sp;
-                out[n].lr = items[i].regs_info.regs[30];
-                enrich_hit(w->drv, w->pid, &out[n]);
-                n++;
-                this_bp++;
+        /* 多断点：每个槽位轮流取，总量受 cap 限制。
+         *
+         * 不能写成「外层 n < cap 就退出」—— 那样第一个槽位填满 cap 条后，
+         * 后面的槽位一次都轮不到（实测：挂 3 个断点，只有第 1 个有命中）。
+         * 也不能让第一个槽位吃光配额：按槽位数均分，每个槽位取配额，
+         * 剩下的名额留给还有货的槽位（round-robin）。
+         */
+        int live_slots = 0;
+        for (int s = 0; s < GG_WATCH_MAX_SLOTS; s++)
+            if (w->slots[s].used) live_slots++;
+        if (live_slots <= 0) { free(items); return 0; }
+        int quota = cap / live_slots;
+        if (quota < 1) quota = 1;
+
+        for (int s = 0; s < GG_WATCH_MAX_SLOTS && n < cap; s++) {
+            gg_watch_slot_t *sl = &w->slots[s];
+            if (!sl->used) continue;
+            for (int b = 0; b < sl->bp_count && n < cap; b++) {
+                int real = 0;
+                uint64_t flags = 0;
+                if (rwproc_hwbp_get_hits(w->drv, sl->bp_ids[b], items,
+                                         RWPROC_POLL_BATCH, &real, &flags) != 0) continue;
+                if (flags & RWBP_HIT_FLAG_DEGRADED) {
+                    w->degraded = 1;
+                    sl->degraded = 1;
+                }
+                uint64_t start = sl->hit_consumed[b];
+                int this_bp = 0;
+                /* 每槽位配额，避免单点吃满；配额用完的槽位留到下次 poll
+                 * （消费游标只推进已上报的条数，不会丢命中）。 */
+                for (int i = 0; i < real && n < cap && this_bp < quota; i++) {
+                    if ((uint64_t)i < start) continue;   /* 已上报过 */
+                    out[n].tid = (pid_t)items[i].task_id;
+                    out[n].pc = items[i].regs_info.pc;
+                    out[n].addr = items[i].hit_addr;     /* 模块实现里 = 命中指令 pc */
+                    out[n].r0 = items[i].regs_info.regs[0];
+                    out[n].r1 = items[i].regs_info.regs[1];
+                    out[n].r2 = items[i].regs_info.regs[2];
+                    out[n].r3 = items[i].regs_info.regs[3];
+                    out[n].r4 = items[i].regs_info.regs[4];
+                    out[n].fp = items[i].regs_info.regs[29];
+                    out[n].sp = items[i].regs_info.sp;
+                    out[n].lr = items[i].regs_info.regs[30];
+                    out[n].slot = s;
+                    /* 模块只回 pc，不回被监视的地址。多断点并存时必须由
+                     * agentd 侧补上来源地址，否则无法分辨命中的是哪个断点。 */
+                    out[n].bp_slot_addr = sl->addr;
+                    enrich_hit(w->drv, w->pid, &out[n]);
+                    n++;
+                    this_bp++;
+                }
+                /* 本 bp 已取窗口标记为消费（cap 截断的剩余部分下次 poll 补齐） */
+                sl->hit_consumed[b] = start + (uint64_t)this_bp;
             }
-            /* 本 bp 已取窗口标记为消费（cap 截断的剩余部分下次 poll 补齐） */
-            w->rwproc_hit_consumed[b] = start + (uint64_t)this_bp;
         }
         free(items);
         return n;

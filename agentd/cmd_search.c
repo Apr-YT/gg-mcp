@@ -25,9 +25,22 @@
 #include <sys/stat.h>    /* mkdir */
 
 
+/* region 缺省值的选择依赖是否给了 module：
+ *   - 给了 module：范围已被模块名限死，默认扫该模块的**全部可读段**
+ *     （REGION_ALL）。否则搜特征码会一个都搜不到 —— 默认的
+ *     REGION_ANONYMOUS 只含匿名可写段（堆/栈），而 .so 的代码段是
+ *     r-xp，既非匿名也不可写。实测：不带 region 搜 libc 里的函数序言
+ *     返回 0，带 region="all" 返回 206。
+ *   - 没给 module：保持 REGION_ANONYMOUS。这是数值搜索的常见场景
+ *     （改血量/金币这类堆上变量），扫全进程会慢一个量级。
+ */
 static int parse_region(const cJSON *p, int def) {
     const cJSON *j = cJSON_GetObjectItem(p, "region");
-    if (!j) return def;
+    if (!j) {
+        const cJSON *jm = cJSON_GetObjectItem(p, "module");
+        if (cJSON_IsString(jm) && jm->valuestring[0]) return REGION_ALL;
+        return def;
+    }
     if (j->type == cJSON_Number) {
         int v = j->valueint;
         if (v >= REGION_ANONYMOUS && v <= REGION_ALL) return v;

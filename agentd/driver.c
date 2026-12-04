@@ -116,7 +116,7 @@ static uint8_t rwproc_buf[RWPROC_HDR_SZ + RWPROC_MAX_IO];
 static pthread_mutex_t rwproc_mtx = PTHREAD_MUTEX_INITIALIZER;
 
 /* ---------- 共享内存控制环（驱动 anon_ring.h 的对端） ----------
- * 协议与 ko/rwProcMem33/rwProcMem33Module/rwProcMem_module/anon_ring.h
+ * 协议与 ko/rwProcMem33/rwProcMem33Module/rw_driver/anon_ring.h
  * 逐字节一致，改一边必须同步另一边 —— 不同步的表现是 mmap 成功但 magic
  * 校验不过，自动回落 ioctl，功能不坏、环白开。
  *
@@ -401,7 +401,7 @@ static ssize_t rwproc_call_ex(gg_driver_t *d, int fd, char cmd,
          * payload 长度）。**这条约定只对"回写类"命令成立。**
          *
          * 少数命令的返回值是**标量本身**而不是长度 —— 典型是
-         * RWPROC_CMD_ANON_GET_FD：驱动直接返回 fd 号。这时 fd=12 而调用方
+         * MC_ANON_GET_FD：驱动直接返回 fd 号。这时 fd=12 而调用方
          * out_cap=4，就会误报 "result overflow: got 12, cap 4"，错误文案完全
          * 指不到真正原因。这类命令必须用 rwproc_call()（out=NULL，返回值即标量）。
          *
@@ -460,7 +460,7 @@ static ssize_t rwproc_call(gg_driver_t *d, int fd, char cmd,
 static int rwproc_node_kind(int fd) {
     unsigned char buf[RWPROC_HDR_SZ];
     memset(buf, 0, sizeof(buf));
-    ((rwproc_request_t *)buf)->cmd = (char)RWBP_CMD_GET_NUM_BRPS;
+    ((rwproc_request_t *)buf)->cmd = (char)BC_NUM_BRPS;
     ssize_t r = read(fd, buf, sizeof(buf));
     return (r > 0) ? RWPROC_KIND_BP : RWPROC_KIND_MEM;
 }
@@ -479,16 +479,19 @@ static int rwproc_open_node(gg_driver_t *d, const char *key, int want_kind) {
         int fd = open(path, O_RDWR);
         if (fd < 0) {
             /* 报错进日志、也随 gg_kernel_status 回客户端：不能带真实 path，
-             * 它就是 /proc/<key>/<key>。 */
+             * 它就是 /proc/<key>/<key>。
+             * 措辞要带节点种类：断点节点缺失是常见状态（模块没加载），
+             * 写成通用文案会被当成内存节点也挂了，排错方向直接跑偏。 */
             snprintf(d->last_error, sizeof(d->last_error),
-                     "open /proc/<key>/<key> failed: %s", strerror(errno));
+                     "open %s node /proc/<key>/<key> failed: %s", want,
+                     strerror(errno));
             return -1;
         }
         int kind = rwproc_node_kind(fd);
         if (kind != want_kind) {
             snprintf(d->last_error, sizeof(d->last_error),
                      "/proc/<key>/<key> is the %s module, not %s (GET_NUM_BRPS probe) — "
-                     "--rwproc-key / --rwproc-bp-key 配反了",
+                     "--nk-mem / --nk-brk 配反了",
                      kind == RWPROC_KIND_BP ? "breakpoint" : "memory", want);
             close(fd);
             return -1;
@@ -520,7 +523,7 @@ static int rwproc_open_node(gg_driver_t *d, const char *key, int want_kind) {
     if (fd < 0) {
         snprintf(d->last_error, sizeof(d->last_error),
                  "%s module node not found (module not loaded? set %s)",
-                 want, want_kind == RWPROC_KIND_BP ? "--rwproc-bp-key" : "--rwproc-key");
+                 want, want_kind == RWPROC_KIND_BP ? "--nk-brk" : "--nk-mem");
     }
     return fd;
 }
@@ -556,7 +559,7 @@ static int rwproc_init_device_info(gg_driver_t *d, int fd) {
         if (n > 0) info.my_auxv_size = (int)n;
         close(afd);
     }
-    ssize_t r = rwproc_call(d, fd, RWPROC_CMD_INIT_DEVICE_INFO, 0, 0, 0,
+    ssize_t r = rwproc_call(d, fd, MC_INIT_DEVICE_INFO, 0, 0, 0,
                             &info, sizeof(info));
     if (r < 0) return -1;
     if (r != 0) {   /* 内核返回 0 成功, 负值 -errno */
@@ -611,15 +614,16 @@ int rwproc_attach(gg_driver_t *d) {
      *    /proc/modules 与 /sys/module 立即消失。失败不致命（节点已开，
      *    fd 引用仍在，功能不受影响）。 */
     {
-        ssize_t hr = rwproc_call(d, d->rwproc_mem_fd, RWPROC_CMD_HIDE_KERNEL_MODULE,
+        ssize_t hr = rwproc_call(d, d->rwproc_mem_fd, MC_HIDE_MODULE,
                                  0, 0, 0, NULL, 0);
         if (hr < 0)
             log_msg("rwproc CMD_HIDE_KERNEL_MODULE failed: %s", d->last_error);
     }
-    /* 后端标识串拆开拼：二进制里不留 "rwproc33" 连续字面量（status JSON 值不变） */
-    snprintf(d->ko_module, sizeof(d->ko_module), "%s%d", "rwproc", 33);
-    snprintf(d->ko_version, sizeof(d->ko_version), "rwProcMem33");
-    /* 节点 key 不能出现在这里：ko_file 会进 agentd.log，也会随 gg_kernel_status
+    /* 后端标识串去特征：status 回的是中性标签，不是模块名/上游项目名。
+     * 拆开拼避免二进制里出现完整的版本标识。 */
+    snprintf(d->ko_module, sizeof(d->ko_module), "%s-%d", "rw", 1);
+    snprintf(d->ko_version, sizeof(d->ko_version), "rw-driver/v1");
+    /* 节点 key 不能出现在这里：drv_link 会进 agentd.log，也会随 gg_kernel_status
      * 回给 PC 客户端。只保留长度，够判断"配没配/配了几位"，反推不出 key。
      * （2026-11-27 修：原先拼的是 mem=<key> bp=<key>，日志与状态接口都是泄密面） */
     snprintf(d->ko_file, sizeof(d->ko_file),
@@ -656,11 +660,11 @@ static int rwproc_anon_upgrade(gg_driver_t *d, int fd, char cmd, const char *wha
 
 /* 两个模块都升级成匿名通道。任一失败则那条通道继续走 proc read。 */
 static void rwproc_try_anon(gg_driver_t *d) {
-    int a = rwproc_anon_upgrade(d, d->rwproc_mem_fd, RWPROC_CMD_ANON_GET_FD, "mem");
+    int a = rwproc_anon_upgrade(d, d->rwproc_mem_fd, MC_ANON_GET_FD, "mem");
     if (a >= 0) { d->rwproc_anon_fd = a; d->rwproc_mem_fd = a; }
 
     if (d->rwproc_bp_fd >= 0) {
-        int b = rwproc_anon_upgrade(d, d->rwproc_bp_fd, RWBP_CMD_ANON_GET_FD, "bp");
+        int b = rwproc_anon_upgrade(d, d->rwproc_bp_fd, BC_ANON_GET_FD, "bp");
         if (b >= 0) { d->rwproc_bp_anon_fd = b; d->rwproc_bp_fd = b; }
     }
     log_msg("anon fd map: mem=%d bp=%d (已用 ioctl 通道)", d->rwproc_mem_fd, d->rwproc_bp_fd);
@@ -672,13 +676,13 @@ int rwproc_open_process(gg_driver_t *d, pid_t pid, uint64_t *handle) {
     if (d->rwproc_mem_fd < 0) return -1;
     /* 换 pid: 关旧开新 */
     if (d->rwproc_handle && d->rwproc_pid != pid) {
-        rwproc_call(d, d->rwproc_mem_fd, RWPROC_CMD_CLOSE_PROCESS,
+        rwproc_call(d, d->rwproc_mem_fd, MC_CLOSE_PROCESS,
                     d->rwproc_handle, 0, 0, NULL, 0);
         d->rwproc_handle = 0;
     }
     if (!d->rwproc_handle) {
         uint64_t h = 0;
-        ssize_t r = rwproc_call_ex(d, d->rwproc_mem_fd, RWPROC_CMD_OPEN_PROCESS,
+        ssize_t r = rwproc_call_ex(d, d->rwproc_mem_fd, MC_OPEN_PROCESS,
                                    (uint64_t)pid, 0, 0, NULL, 0, sizeof(uint64_t),
                                    &h, sizeof(h));
         if (r < 0) return -1;
@@ -700,7 +704,7 @@ int rwproc_open_process(gg_driver_t *d, pid_t pid, uint64_t *handle) {
 
 int rwproc_close_process(gg_driver_t *d, uint64_t handle) {
     if (d->rwproc_mem_fd < 0 || !handle) return -1;
-    rwproc_call(d, d->rwproc_mem_fd, RWPROC_CMD_CLOSE_PROCESS, handle, 0, 0, NULL, 0);
+    rwproc_call(d, d->rwproc_mem_fd, MC_CLOSE_PROCESS, handle, 0, 0, NULL, 0);
     if (d->rwproc_handle == handle) { d->rwproc_handle = 0; d->rwproc_pid = -1; }
     return 0;
 }
@@ -715,7 +719,7 @@ static ssize_t rwproc_read_mem(gg_driver_t *d, pid_t pid, uint64_t addr,
     if (rwproc_open_process(d, pid, NULL) != 0) return -1;
     /* 结果拷出与长度校验都在 rwproc_call_ex 的临界区内完成：
      * 在锁外按返回值 memcpy 会被别的线程的下一次请求覆盖，r>len 时还会写穿调用方缓冲。 */
-    return rwproc_call_ex(d, d->rwproc_mem_fd, RWPROC_CMD_READ_PROCESS_MEMORY,
+    return rwproc_call_ex(d, d->rwproc_mem_fd, MC_READ_PROCESS_MEMORY,
                           d->rwproc_handle, addr, force ? 1 : 0,
                           NULL, len, len, buf, len);
 }
@@ -724,78 +728,29 @@ static ssize_t rwproc_write_mem(gg_driver_t *d, pid_t pid, uint64_t addr,
                                 const void *buf, size_t len, int force) {
     if (len > RWPROC_MAX_IO) len = RWPROC_MAX_IO;
     if (rwproc_open_process(d, pid, NULL) != 0) return -1;
-    return rwproc_call(d, d->rwproc_mem_fd, RWPROC_CMD_WRITE_PROCESS_MEMORY,
+    return rwproc_call(d, d->rwproc_mem_fd, MC_WRITE_PROCESS_MEMORY,
                        d->rwproc_handle, addr, force ? 1 : 0, buf, len);
 }
 
-/* ---------- GG-TOUCH 内核虚拟触摸（rwProcMem_module CMD_GGTOUCH_*) ---------- */
-/* 仅 rwproc33 型后端支持。display 坐标由驱动内 disp→raw 换算并注入 input 子系统。
- *
- * 【默认关闭，2026-12-01】驱动侧从未实现 CMD_GGTOUCH_TAP/SWIPE：
- * 设备 134d2f8 上的 rwNova33_6.12.69.ko 与仓库 build/ko 那份 SHA256 完全一致，
- * 两边 .ko 都搜不到 input 子系统符号；而 15 号命令在驱动头文件里是
- * CMD_UNHIDE_KERNEL_MODULE（恢复模块在链表/sysfs 的可见性）。所以现在把 15
- * 发出去 = 拿触摸参数触发 UNHIDE，副作用与意图相反。在驱动补丁真正落地并通过
- * 真机验证之前，这两个函数直接拒绝，任何调用方都不会误触发。
- *
- * 放开条件：ko/ 源码里 15/16 已是 GGTOUCH_TAP/SWIPE（不再是 UNHIDE 占位），
- * 且真机上 gg_ghost_tap 能产生真实触摸事件；之后再定义 GGTOUCH_DRIVER_AVAILABLE=1
- * （构建参数或直接改这里）。见 BACKLOG P0-1。 */
-#ifndef GGTOUCH_DRIVER_AVAILABLE
-#define GGTOUCH_DRIVER_AVAILABLE 0
-#endif
-
+/* ---------- GG-TOUCH 内核虚拟触摸（已下线） ----------
+ * 驱动从未实现 TAP/SWIPE；原占用 15/16，且 15 与 UNHIDE 撞号——发 15 会
+ * 恢复模块可见性，副作用与意图相反。命令号重排时两个号位已永久释放，
+ * agentd 不再有对应常量。保留函数签名供上层调用，恒返回 -1。
+ * 若将来真要在驱动实现，需重新分配质数号位并同步内核枚举。 */
 int driver_touch_tap(gg_driver_t *d, uint32_t x, uint32_t y, uint32_t hold_ms) {
-#if !GGTOUCH_DRIVER_AVAILABLE
     (void)x; (void)y; (void)hold_ms;
-    set_err(d, "GG-TOUCH unavailable: kernel driver does not implement GGTOUCH_TAP "
-               "(cmd 15 is CMD_UNHIDE_KERNEL_MODULE); refused to avoid triggering "
-               "UNHIDE (BACKLOG P0-1)");
+    set_err(d, "GG-TOUCH unavailable: driver does not implement TAP; command slot retired");
     return -1;
-#else
-    if (d->rwproc_mem_fd < 0) {
-        set_err(d, "kernel driver not available (touch)");
-        return -1;
-    }
-    rwproc_gg_touch_tap_t arg = { x, y, hold_ms };
-    ssize_t r = rwproc_call(d, d->rwproc_mem_fd, RWPROC_CMD_GGTOUCH_TAP,
-                            0, 0, 0, &arg, sizeof(arg));
-    if (r < 0) return -1;
-    if (r != 0) {   /* 驱动返回 0 成功, 负值 -errno */
-        snprintf(d->last_error, sizeof(d->last_error),
-                 "CMD_TAP(%u,%u) failed: %lld", x, y, (long long)r);
-        return -1;
-    }
-    return 0;
-#endif
 }
 
 int driver_touch_swipe(gg_driver_t *d, uint32_t x1, uint32_t y1,
                        uint32_t x2, uint32_t y2, uint32_t ms) {
-#if !GGTOUCH_DRIVER_AVAILABLE
     (void)x1; (void)y1; (void)x2; (void)y2; (void)ms;
-    set_err(d, "GG-TOUCH unavailable: kernel driver does not implement GGTOUCH_SWIPE "
-               "(cmd 16 does not exist in the driver); refused (BACKLOG P0-1)");
+    set_err(d, "GG-TOUCH unavailable: driver does not implement SWIPE; command slot retired");
     return -1;
-#else
-    if (d->rwproc_mem_fd < 0) {
-        set_err(d, "kernel driver not available (touch)");
-        return -1;
-    }
-    rwproc_gg_touch_swipe_t arg = { x1, y1, x2, y2, ms };
-    ssize_t r = rwproc_call(d, d->rwproc_mem_fd, RWPROC_CMD_GGTOUCH_SWIPE,
-                            0, 0, 0, &arg, sizeof(arg));
-    if (r < 0) return -1;
-    if (r != 0) {
-        snprintf(d->last_error, sizeof(d->last_error),
-                 "CMD_SWIPE failed: %lld", (long long)r);
-        return -1;
-    }
-    return 0;
-#endif
 }
 
-/* ---------- rwproc33 硬件断点（hwBreakpointProc_module） ---------- */
+/* ---------- rwproc33 硬件断点（brk_driver） ---------- */
 
 int rwproc_hwbp_start(gg_driver_t *d, pid_t pid, uint64_t addr, int type, int len,
                       uint64_t *bp_id) {
@@ -804,7 +759,7 @@ int rwproc_hwbp_start(gg_driver_t *d, pid_t pid, uint64_t addr, int type, int le
     if (len <= 0) len = 4;
     uint64_t handle = 0;
     /* 断点模块的 OPEN_PROCESS 是独立句柄（与内存模块句柄不同） */
-    ssize_t r = rwproc_call_ex(d, d->rwproc_bp_fd, RWBP_CMD_OPEN_PROCESS,
+    ssize_t r = rwproc_call_ex(d, d->rwproc_bp_fd, BC_OPEN_PROCESS,
                                (uint64_t)pid, 0, 0, NULL, 0, sizeof(uint64_t),
                                &handle, sizeof(handle));
     if (r < 0) return -1;
@@ -816,29 +771,29 @@ int rwproc_hwbp_start(gg_driver_t *d, pid_t pid, uint64_t addr, int type, int le
     if (!handle) { set_err(d, "rwbp CMD_OPEN_PROCESS null handle"); return -1; }
     /* INST: param3 = len | (type << 8) */
     uint64_t id = 0;
-    ssize_t r2 = rwproc_call_ex(d, d->rwproc_bp_fd, RWBP_CMD_INST_PROCESS_HWBP,
+    ssize_t r2 = rwproc_call_ex(d, d->rwproc_bp_fd, BC_INST_HWBP,
                                 handle, addr, RWBP_PARAM3(len, type), NULL, 0,
                                 sizeof(uint64_t), &id, sizeof(id));
     if (r2 < 0) {
-        rwproc_call(d, d->rwproc_bp_fd, RWBP_CMD_CLOSE_PROCESS, handle, 0, 0, NULL, 0);
+        rwproc_call(d, d->rwproc_bp_fd, BC_CLOSE_PROCESS, handle, 0, 0, NULL, 0);
         return -1;
     }
     if (r2 != 0) {
         snprintf(d->last_error, sizeof(d->last_error),
                  "rwbp CMD_INST_PROCESS_HWBP failed: %lld", (long long)r2);
-        rwproc_call(d, d->rwproc_bp_fd, RWBP_CMD_CLOSE_PROCESS, handle, 0, 0, NULL, 0);
+        rwproc_call(d, d->rwproc_bp_fd, BC_CLOSE_PROCESS, handle, 0, 0, NULL, 0);
         return -1;
     }
     /* id 已由 rwproc_call_ex 在临界区内拷出（不能在这里再 memcpy 共享缓冲） */
     if (!id) {
-        rwproc_call(d, d->rwproc_bp_fd, RWBP_CMD_CLOSE_PROCESS, handle, 0, 0, NULL, 0);
+        rwproc_call(d, d->rwproc_bp_fd, BC_CLOSE_PROCESS, handle, 0, 0, NULL, 0);
         set_err(d, "rwbp INST returned null bp id");
         return -1;
     }
     /* 注册完成后立刻释放进程句柄：perf_event 已绑定到 task，模块后续按
      * bp_id 操作，不再需要 struct pid 引用。不释放则每个断点泄漏一个
      * 内核 pid 引用，反复 watch 会累积。 */
-    rwproc_call(d, d->rwproc_bp_fd, RWBP_CMD_CLOSE_PROCESS, handle, 0, 0, NULL, 0);
+    rwproc_call(d, d->rwproc_bp_fd, BC_CLOSE_PROCESS, handle, 0, 0, NULL, 0);
     if (bp_id) *bp_id = id;
     return 0;
 }
@@ -849,7 +804,7 @@ int rwproc_hwbp_start(gg_driver_t *d, pid_t pid, uint64_t addr, int type, int le
  * 只发这一条只读命令 —— 0 起始下 cmd=4 才是 INST，绝不能拿去探测。 */
 int rwproc_hwbp_probe(gg_driver_t *d) {
     if (d->rwproc_bp_fd < 0) return -1;
-    ssize_t r = rwproc_call(d, d->rwproc_bp_fd, RWBP_CMD_GET_NUM_BRPS,
+    ssize_t r = rwproc_call(d, d->rwproc_bp_fd, BC_NUM_BRPS,
                             0, 0, 0, NULL, 0);
     if (r < 0) return -1;
     return (int)r;
@@ -866,7 +821,7 @@ int rwproc_hwbp_get_hits(gg_driver_t *d, uint64_t bp_id,
      * 所以这里必须把 buf_size 也开到 24 —— 只开 16 会拿不到 flags，
      * 开 24 而模块是老版本时它只回写 16（现在这版模块才回 24）。 */
     uint64_t counts[3] = {0, 0, 0};
-    ssize_t r = rwproc_call_ex(d, d->rwproc_bp_fd, RWBP_CMD_GET_HWBP_HIT_COUNT,
+    ssize_t r = rwproc_call_ex(d, d->rwproc_bp_fd, BC_HIT_COUNT,
                                bp_id, 0, 0, NULL, sizeof(counts), sizeof(counts),
                                counts, sizeof(counts));
     if (r < 0) return -1;
@@ -881,7 +836,7 @@ int rwproc_hwbp_get_hits(gg_driver_t *d, uint64_t bp_id,
      * 而 resp_cap 只决定用户态 read() 的 count，不写进协议头。
      * 原来这里传 0 → 每命中一次 DETAIL 都 EINVAL → watch_poll 永远 0 条，
      * 表现是「断点注册成功但 hits 恒为 0」。内容不需要下发，所以 data 仍传 NULL。 */
-    ssize_t r2 = rwproc_call_ex(d, d->rwproc_bp_fd, RWBP_CMD_GET_HWBP_HIT_DETAIL,
+    ssize_t r2 = rwproc_call_ex(d, d->rwproc_bp_fd, BC_HIT_DETAIL,
                                 bp_id, 0, 0, NULL, bytes, bytes, out, bytes);
     if (r2 < 0) return -1;
     int got = (int)((size_t)r2 / sizeof(rwproc_hwbp_hit_item_t));
@@ -891,8 +846,37 @@ int rwproc_hwbp_get_hits(gg_driver_t *d, uint64_t bp_id,
 
 int rwproc_hwbp_stop(gg_driver_t *d, uint64_t bp_id) {
     if (d->rwproc_bp_fd < 0) return -1;
-    rwproc_call(d, d->rwproc_bp_fd, RWBP_CMD_UNINST_PROCESS_HWBP, bp_id, 0, 0, NULL, 0);
+    rwproc_call(d, d->rwproc_bp_fd, BC_UNINST_HWBP, bp_id, 0, 0, NULL, 0);
     return 0;
+}
+
+/* 解除模块隐身 —— 让 rmmod 重新可用。
+ *
+ * 两个内核模块都开了 CONFIG_HIDE_BY_DEFAULT：init 里 list_del_init 把模块
+ * 从内核 module 链表摘掉，于是 rmmod 永远报 "module not found"、module_exit
+ * 永不执行、/proc 节点永久残留。模块里本来就实现了「逃生舱」命令
+ * （内存 MC_UNHIDE_MODULE=47 / 断点 BC_UNHIDE_MODULE=41）：重新 kobject_add
+ * + list_add 挂回链表。
+ *
+ * 这个封装把两个命令统一起来，并区分成功/失败：
+ *   0  = 已恢复可见，可以 rmmod
+ *   <0 = 失败（节点没开、命令不被支持、模块本来就没藏）
+ *
+ * 注意：解除隐身是**半程**操作 —— 之后还需要用户在设备上执行 rmmod，
+ * 且 rmmod 之前应先停掉 agentd（否则 /proc 节点被占用）。
+ */
+int rwproc_module_unhide(gg_driver_t *d, int which) {
+    /* which: 0=内存模块 1=断点模块 */
+    if (which == 1) {
+        if (d->rwproc_bp_fd < 0) return -1;
+        ssize_t r = rwproc_call(d, d->rwproc_bp_fd, BC_UNHIDE_MODULE,
+                                0, 0, 0, NULL, 0);
+        return r < 0 ? -1 : 0;
+    }
+    if (d->rwproc_mem_fd < 0) return -1;
+    ssize_t r = rwproc_call(d, d->rwproc_mem_fd, MC_UNHIDE_MODULE,
+                            0, 0, 0, NULL, 0);
+    return r < 0 ? -1 : 0;
 }
 
 /* 通用批量注册（全线程）：用户态枚举 /proc/<pid>/task，逐线程走
@@ -1073,7 +1057,7 @@ ssize_t driver_write_force(gg_driver_t *d, pid_t pid, uint64_t addr, const void 
 
 void driver_close(gg_driver_t *d) {    {
         if (d->rwproc_handle) {
-            rwproc_call(d, d->rwproc_mem_fd, RWPROC_CMD_CLOSE_PROCESS,
+            rwproc_call(d, d->rwproc_mem_fd, MC_CLOSE_PROCESS,
                         d->rwproc_handle, 0, 0, NULL, 0);
             d->rwproc_handle = 0;
         }

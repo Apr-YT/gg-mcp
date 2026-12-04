@@ -34,16 +34,19 @@ key_tag() {
 # 驱动 proc 节点 key 是运行期 insmod 参数（模块里已无编译期默认值）。
 # 与 agentd 共用同一份部署配置，缺了直接拒绝加载 —— 否则模块 init 会 -EINVAL。
 if [ ! -r "$CONF" ]; then
-    log "[FAIL] 缺少 $CONF（insmod 需要 proc_key，拒绝加载）"
-    log "       由 scripts/deploy.ps1 生成；或手工写入 RWPROC_MEM_KEY=<hex> / RWPROC_BP_KEY=<hex>（0600）"
+    log "[FAIL] 缺少 $CONF（insmod 需要 nk，拒绝加载）"
+    log "       由 scripts/deploy.ps1 生成；或手工写入 NK_MEM=<hex> / NK_BRK=<hex>（0600）"
     exit 3
 fi
 . "$CONF"
-if [ -z "$RWPROC_MEM_KEY" ] || [ -z "$RWPROC_BP_KEY" ]; then
-    log "[FAIL] $CONF 里 RWPROC_MEM_KEY / RWPROC_BP_KEY 不完整，拒绝加载"
+# 旧设备 conf 用 RWPROC_MEM_KEY/RWPROC_BP_KEY；映射到新名后继续走同一套校验。
+[ -z "$NK_MEM" ] && [ -n "$RWPROC_MEM_KEY" ] && NK_MEM="$RWPROC_MEM_KEY"
+[ -z "$NK_BRK" ] && [ -n "$RWPROC_BP_KEY" ] && NK_BRK="$RWPROC_BP_KEY"
+if [ -z "$NK_MEM" ] || [ -z "$NK_BRK" ]; then
+    log "[FAIL] $CONF 里 NK_MEM / NK_BRK 不完整，拒绝加载"
     exit 3
 fi
-case "$RWPROC_MEM_KEY$RWPROC_BP_KEY" in
+case "$NK_MEM$NK_BRK" in
     *[!0-9a-fA-F]*) log "[FAIL] $CONF 里的 key 不是十六进制，拒绝加载"; exit 3 ;;
 esac
 
@@ -109,8 +112,10 @@ restore_selinux_early() {
 for ko in $KOS; do
     name=$(basename "$ko" .ko)
 
-    # 提取文件名末尾的 x.y.z；没有版本后缀则不筛选（兼容旧命名）
-    kov=$(echo "$name" | sed -n 's/.*_\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$/\1/p')
+    # 提取文件名里的 x.y.z；build_ko.sh 的产物名带完整 release
+    # （rw-driver_6.12.69-android16-6-4k），不能要求版本号在末尾。
+    # 没有版本后缀则不筛选（兼容旧命名）。
+    kov=$(echo "$name" | sed -n 's/.*_\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p')
     if [ -n "$kov" ] && [ -n "$KVER_SHORT" ] && [ "$kov" != "$KVER_SHORT" ]; then
         log "跳过: $name（对应内核 $kov，当前 $KVER_SHORT）"
         continue
@@ -118,9 +123,13 @@ for ko in $KOS; do
 
     # proc_key 必须按模块分配：内存模块用 MEM key，断点模块用 BP key
     case "$name" in
-        rwNova33*) KEYVAL="$RWPROC_MEM_KEY" ;;
-        rwNova*)   KEYVAL="$RWPROC_BP_KEY" ;;
-        *)         KEYVAL="" ;;
+        rw-driver*)  KEYVAL="$NK_MEM" ;;
+        brk-driver*) KEYVAL="$NK_BRK" ;;
+        # 旧名兼容：设备上可能还留着上一次部署的 rwNova33.ko（deploy.ps1 已不再
+        # 推送这个文件名，但历史设备上还有）。给它 MEM key，走同样的 alive
+        # 探测 —— 内存模块已加载时会被跳过，不会重复 insmod。
+        rwNova33*)   KEYVAL="$NK_MEM" ;;
+        *)           KEYVAL="" ;;
     esac
 
     # 3.1) 已知 key 的模块：加载前主动探测，已加载则跳过（见 probe_module_state 注释）
@@ -147,9 +156,9 @@ for ko in $KOS; do
     fi
 
     if [ -n "$KEYVAL" ]; then
-        KEYARG="proc_key=$KEYVAL"
+        KEYARG="nk=$KEYVAL"
         # 日志只记长度 + md5 前缀；key 明文只进 insmod 的参数
-        KEYDESC="proc_key=<${#KEYVAL} hex, md5:$(key_tag "$KEYVAL")>"
+        KEYDESC="nk=<${#KEYVAL} hex, md5:$(key_tag "$KEYVAL")>"
     else
         KEYARG=""
         KEYDESC=""

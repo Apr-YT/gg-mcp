@@ -72,7 +72,11 @@ static const std::vector<ToolDef>& build() {
              json{
                  {"value", prop("string", "要搜索的值（如 \"100\"、\"0x64\"、\"3.14\"；type=bytes 时为 hex 序列如 \"48 65 4C 4C\"）")},
                  {"type", prop("string", "值类型", "\"enum\":[\"byte\",\"word\",\"dword\",\"qword\",\"float\",\"double\",\"bytes\"]")},
-                 {"region", prop("string", "搜索区域", "\"enum\":[\"anonymous\",\"writable\",\"all\"]")},
+                 {"region", prop("string",
+                    "搜索区域。默认：给了 module 就扫该模块全部可读段（含代码段 r-xp），"
+                    "没给 module 就只扫匿名可写段（堆/栈）。"
+                    "特征码搜索必须走 module 或 region=all —— 匿名段里没有 .so 的代码段",
+                    "\"enum\":[\"anonymous\",\"writable\",\"all\"]")},
                  {"module", prop("string",
                     "限定模块范围（可选，子串匹配 maps 路径，如 \"libil2cpp.so\"）。"
                     "给了就只搜该模块的映射段 —— 特征码/静态数据搜索必用，"
@@ -90,7 +94,11 @@ static const std::vector<ToolDef>& build() {
              "初始化，再让目标发生一次明确变化后 refine",
              json{
                  {"type", prop("string", "元素类型（模糊粒度）", "\"enum\":[\"byte\",\"word\",\"dword\",\"qword\",\"float\",\"double\"]")},
-                 {"region", prop("string", "搜索区域", "\"enum\":[\"anonymous\",\"writable\",\"all\"]")},
+                 {"region", prop("string",
+                    "搜索区域。默认：给了 module 就扫该模块全部可读段（含代码段 r-xp），"
+                    "没给 module 就只扫匿名可写段（堆/栈）。"
+                    "特征码搜索必须走 module 或 region=all —— 匿名段里没有 .so 的代码段",
+                    "\"enum\":[\"anonymous\",\"writable\",\"all\"]")},
                  {"module", prop("string",
                     "限定模块范围（可选，子串匹配 maps 路径，如 \"libil2cpp.so\"）。"
                     "给了就只搜该模块的映射段 —— 特征码/静态数据搜索必用，"
@@ -178,7 +186,11 @@ static const std::vector<ToolDef>& build() {
                  {"min", prop("number", "区间最小值")},
                  {"max", prop("number", "区间最大值")},
                  {"type", prop("string", "值类型", "\"enum\":[\"byte\",\"word\",\"dword\",\"qword\",\"float\",\"double\"]")},
-                 {"region", prop("string", "搜索区域", "\"enum\":[\"anonymous\",\"writable\",\"all\"]")},
+                 {"region", prop("string",
+                    "搜索区域。默认：给了 module 就扫该模块全部可读段（含代码段 r-xp），"
+                    "没给 module 就只扫匿名可写段（堆/栈）。"
+                    "特征码搜索必须走 module 或 region=all —— 匿名段里没有 .so 的代码段",
+                    "\"enum\":[\"anonymous\",\"writable\",\"all\"]")},
                  {"module", prop("string",
                     "限定模块范围（可选，子串匹配 maps 路径，如 \"libil2cpp.so\"）。"
                     "给了就只搜该模块的映射段 —— 特征码/静态数据搜索必用，"
@@ -490,6 +502,9 @@ static const std::vector<ToolDef>& build() {
              "对目标进程某地址设置硬件写监视点（rwproc33 hwbp 模块，CE 式「什么访问了这个地址」）。"
              "设置成功后可监视目标代码对该地址的访问，用 gg_watch_poll 取命中（含 pc 与寄存器），"
              "据此定位写者指令 → 反查权威变量。\n"
+             "**可同时挂多个断点**：重复调用本工具即可，每次挂一个不同地址；"
+             "同一地址重复调用会覆盖原断点。上限 8 个（ARM64 硬件槽位有限）。"
+             "返回值 breakpoints 数组列出当前所有断点。\n"
              "依赖自编译的 hwBreakpointProc 模块（scripts/build_hwbp_ko.sh 产出，"
              "由 deploy.ps1 自动部署）。agentd 首次调用时会探测模块命令码基准："
              "afei 那份 prebuilt 是 0 起始枚举且回调用 mutex，发 INST 会打崩内核，"
@@ -515,8 +530,12 @@ static const std::vector<ToolDef>& build() {
              },
              json::array()),
         tool("gg_watch_clear",
-             "停止监视并 detach 目标全部线程",
-             json::object(), json::array()),
+             "停止硬件监视点。给了 addr 只停这一个断点（其余保留），"
+             "不给 addr 则全停并 detach 目标全部线程",
+             json{
+                 {"addr", prop("string", "只停这一个断点的地址（十六进制 0x...）；不给=全停")},
+             },
+             json::array()),
 
         // ---- 反汇编（Capstone ARM64） ----
         tool("gg_disassemble",
@@ -541,6 +560,20 @@ static const std::vector<ToolDef>& build() {
         tool("gg_device_info",
              "设备信息：架构/root/agentd 版本/驱动状态",
              json::object(), json::array()),
+
+        tool("gg_module_unhide",
+             "解除内核模块隐身，让 rmmod 重新可用（换驱动版本不必重启设备）。"
+             "两个 KO 都开了 CONFIG_HIDE_BY_DEFAULT：init 里把模块从内核 module "
+             "链表摘掉，于是 rmmod 永远报 module not found、module_exit 永不执行、"
+             "/proc 节点永久残留。\n"
+             "**本命令只解除隐身，不卸载**：真正卸载要先停 agentd（/proc 节点被占用时 "
+             "rmmod 会失败），再在设备上执行 rmmod <模块名>。两步分开是有意的 —— "
+             "卸载不可逆，不该由一条远程命令顺带做掉。",
+             json{
+                 {"module", prop("string", "要解除隐身的模块：mem=内存模块 brk=断点模块",
+                                 "\"enum\":[\"mem\",\"brk\"]")},
+             },
+             json{"module"}),
 
         // ---- AI 标注库（跨会话记忆） ----
         tool("gg_annotate_add",

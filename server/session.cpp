@@ -399,23 +399,23 @@ json tool_search(Session::CallCtx& c, const json& a) {
         c.params["value"] = a["value"];
         c.params["encoding"] = e;
         if (a.contains("substring")) c.params["substring"] = a["substring"];
-        if (!c.put_region(a.value("region", json()))) return c.fail(GGERR_BAD_REQUEST, "invalid region");
         if (!c.put_module(a.value("module", json())))
             return c.fail(GGERR_BAD_REQUEST, "module must be a non-empty string");
+        if (!c.put_region(a.value("region", json()))) return c.fail(GGERR_BAD_REQUEST, "invalid region");
         return c.send(GGCMD_SEARCH);
     }
     if (!c.put_type(a.value("type", json()))) return c.fail(GGERR_BAD_REQUEST, "invalid type");
     c.params["value"] = a["value"];
-    if (!c.put_region(a.value("region", json()))) return c.fail(GGERR_BAD_REQUEST, "invalid region");
     if (!c.put_module(a.value("module", json())))
         return c.fail(GGERR_BAD_REQUEST, "module must be a non-empty string");
+    if (!c.put_region(a.value("region", json()))) return c.fail(GGERR_BAD_REQUEST, "invalid region");
     return c.send(GGCMD_SEARCH);
 }
 json tool_search_unknown_init(Session::CallCtx& c, const json& a) {
     if (!c.put_type(a.value("type", json()))) return c.fail(GGERR_BAD_REQUEST, "invalid type");
-    if (!c.put_region(a.value("region", json()))) return c.fail(GGERR_BAD_REQUEST, "invalid region");
     if (!c.put_module(a.value("module", json())))
         return c.fail(GGERR_BAD_REQUEST, "module must be a non-empty string");
+    if (!c.put_region(a.value("region", json()))) return c.fail(GGERR_BAD_REQUEST, "invalid region");
     return c.send(GGCMD_SEARCH_UNKNOWN_INIT);
 }
 json tool_search_refine(Session::CallCtx& c, const json& a) {
@@ -675,9 +675,9 @@ json tool_search_range(Session::CallCtx& c, const json& a) {
     if (!c.put_type(a.value("type", json()))) return c.fail(GGERR_BAD_REQUEST, "invalid type");
     c.params["min"] = a["min"];
     c.params["max"] = a["max"];
-    if (!c.put_region(a.value("region", json()))) return c.fail(GGERR_BAD_REQUEST, "invalid region");
     if (!c.put_module(a.value("module", json())))
         return c.fail(GGERR_BAD_REQUEST, "module must be a non-empty string");
+    if (!c.put_region(a.value("region", json()))) return c.fail(GGERR_BAD_REQUEST, "invalid region");
     /* aligned（可选）：只扫自然对齐位置。agentd 侧默认 1，这里只在显式给出时
      * 转发。此前漏了这一行：schema 声明 aligned、agentd 也实现了（逐字节扫会
      * 让一个 8 字节值被命中 8 次），但 PC 侧从不传 —— aligned=false 静默失效，
@@ -1218,6 +1218,15 @@ json tool_shell(Session::CallCtx& c, const json& a) {
 }
 json tool_device_info(Session::CallCtx& c, const json&) { return c.send(GGCMD_DEVICE_INFO); }
 
+/* 解除内核模块隐身：让 rmmod 重新可用，换驱动版本不必重启设备。
+ * 只解除隐身，不卸载 —— 卸载要先停 agentd 再手工 rmmod。 */
+json tool_module_unhide(Session::CallCtx& c, const json& a) {
+    if (!a.contains("module"))
+        return c.fail(GGERR_BAD_REQUEST, "module required (\"mem\" or \"brk\")");
+    c.params["module"] = a["module"];
+    return c.send(GGCMD_MODULE_UNHIDE);
+}
+
 // ---- UI 联动（人和 AI 共用一个工作上下文）--------------------------------
 //
 // 前提：agentd 的 g_eng 是全局单例，UI 和 MCP 服务器各开一条连接时，
@@ -1347,8 +1356,14 @@ json tool_watch_inject(Session::CallCtx& c, const json& a) {
     }
     return c.send(GGCMD_WATCH);
 }
-json tool_watch_clear(Session::CallCtx& c, const json&) {
+json tool_watch_clear(Session::CallCtx& c, const json& a) {
     c.params["op"] = "clear";
+    /* 可选 addr：只清这一个断点；不给则全清。 */
+    if (a.contains("addr")) {
+        if (!put_addr_param(a, c.params))
+            return c.fail(GGERR_BAD_REQUEST,
+                          "addr must be a non-negative integer or numeric string");
+    }
     return c.send(GGCMD_WATCH);
 }
 json tool_disassemble(Session::CallCtx& c, const json& a) {
@@ -1445,6 +1460,7 @@ const ToolEntry kTools[] = {
     {"gg_status",           tool_status,           false},
     {"gg_shell",            tool_shell,            true},
     {"gg_device_info",      tool_device_info,      false},
+    {"gg_module_unhide",    tool_module_unhide,    true},
 
     {"gg_watch_set",        tool_watch_set,        true},
     {"gg_watch_poll",       tool_watch_poll,       false},

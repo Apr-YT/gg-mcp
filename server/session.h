@@ -66,7 +66,27 @@ public:
             return true;
         }
         bool put_region(const json& r) {
-            int v = norm_region(r);
+            /* region 缺省值依赖 module：
+             *   - 给了 module：范围已被模块名限死，默认扫该模块的**全部可读段**
+             *     （REGION_ALL）。否则搜特征码会一个都搜不到 —— 默认的
+             *     REGION_ANONYMOUS 只含匿名可写段（堆/栈），而 .so 的代码段是
+             *     r-xp，既非匿名也不可写。实测：不带 region 搜 libc 里的函数序言
+             *     返回 0，带 region="all" 返回 206。
+             *   - 没给 module：保持 REGION_ANONYMOUS。这是数值搜索的常见场景
+             *     （改血量/金币这类堆上变量），扫全进程会慢一个量级。
+             *
+             * 必须在 server 侧定这个缺省：agentd 收到的 params 里 region 字段
+             * 总是存在（这里总会写），agentd 那边判断「用户没传」已经晚了。
+             */
+            int v;
+            if (r.is_null()) {
+                bool has_module = params.contains("module") &&
+                                 params["module"].is_string() &&
+                                 !params["module"].get<std::string>().empty();
+                v = has_module ? REGION_ALL : REGION_ANONYMOUS;
+            } else {
+                v = norm_region(r);
+            }
             if (v < 0) return false;
             params["region"] = v;
             return true;
