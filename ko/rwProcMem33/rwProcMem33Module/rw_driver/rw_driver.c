@@ -612,6 +612,8 @@ static void gg_lock_uninstall(void)
 static int rwProcMem_dev_init(void) {
 	int lock_ret;
 
+	gg_hide_debugfs_kprobes();	/* 摘掉 debugfs kprobes 表，探针本体不受影响 */
+
 	/* 先取 key：没 key 不进入任何注册流程（不回退默认值） */
 	{
 		char *src = g_nk_param[0] ? g_nk_param : g_proc_key_param;

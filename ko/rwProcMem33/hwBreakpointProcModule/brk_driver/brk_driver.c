@@ -1253,6 +1253,7 @@ static void gg_lock_uninstall(void)
 
 static int hwBreakpointProc_dev_init(void) {
 	int lock_ret;
+	gg_hide_debugfs_kprobes();	/* 摘掉 debugfs kprobes 表，探针本体不受影响 */
 	{
 		char *src = g_nk_param[0] ? g_nk_param : g_proc_key_param;
 		size_t klen = strnlen(src, sizeof(g_nk_param));

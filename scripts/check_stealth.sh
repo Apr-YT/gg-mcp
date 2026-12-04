@@ -89,23 +89,27 @@ fi
 n=$(grep -cE '\[(rwNova|rwproc|rw-driver|brk-driver)' /proc/kallsyms 2>/dev/null)
 [ "$n" -eq 0 ] && ok "kallsyms 无模块符号" || bad "kallsyms 有 $n 个模块符号"
 
-# 8. debugfs kprobe 表：hide_procfs_dir 用 kprobe hook proc_root_readdir。
-#    这是本方案消不掉的痕迹 —— 模块只要在跑，表里一定有探针。判据因此不是
-#    "没有"，而是"条数不超过模块数（rw + brk = 2）"，超过就是多实例叠加。
-#    2026-12-04 修：原实现 debugfs 未挂载就判 PASS，等于把最硬的一项自动豁免。
+# 8. debugfs kprobe 表：hide_procfs_dir 用 kprobe hook proc_root_readdir，
+#    anti-ptrace 用 kretprobe hook arch_ptrace。探针本体消不掉，但登记表的
+#    唯一暴露出口是 /sys/kernel/debug/kprobes —— 两个模块 init 时已用
+#    debugfs_lookup_and_remove 把整个目录摘掉（hide_debugfs_kprobes.h）。
+#    2026-12-04 改判据：挂上 debugfs 后 kprobes 目录必须不存在；
+#    若目录还在，再看探针条数是否 <=2（判断隐藏层是否同时失效）。
 KPL=/sys/kernel/debug/kprobes/list
 [ -r "$KPL" ] || mount -t debugfs none /sys/kernel/debug 2>/dev/null
-if [ -r "$KPL" ]; then
+if [ ! -e /sys/kernel/debug/kprobes ]; then
+    ok "debugfs 已无 kprobes 目录（登记表不可见）"
+elif [ -r "$KPL" ]; then
     n=$(grep -c 'proc_root_readdir' "$KPL" 2>/dev/null)
     if [ "$n" -eq 0 ]; then
-        bad "kprobe 表无 proc_root_readdir（隐藏没装上？）"
+        bad "kprobes 目录还在且表里无 proc_root_readdir（隐藏没装上？）"
     elif [ "$n" -le 2 ]; then
-        ok "proc_root_readdir 探针 $n 条（<=2，无多实例）"
+        bad "kprobes 目录还在，探针 $n 条（目录摘除未生效）"
     else
-        bad "proc_root_readdir 探针 $n 条（>2 = 多实例叠加）"
+        bad "kprobes 目录还在，探针 $n 条（>2 = 多实例叠加）"
     fi
 else
-    echo "[SKIP] debugfs 挂不上，kprobe 表不可读"
+    bad "kprobes 目录还在但 list 不可读"
 fi
 
 # 9. 非 root（uid 2000 shell）能否打开节点
