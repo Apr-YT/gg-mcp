@@ -152,7 +152,7 @@ struct HWBP_HIT_ITEM {     // 312
 
 ### 2.4 已删除的三型后端（hook / dev / qx）
 
-2026-10-21 整条删除，只剩 rwproc33：三型都没有可用 KO、从未真机执行；hook 型自检用
+2026-10-21 整条删除，只剩 KO：三型都没有可用 KO、从未真机执行；hook 型自检用
 `process_vm_readv` 读自己必然成功，`state=ko-hook` 是假阳性；四套通道语义各写一遍，
 实际只有一套在跑。协议细节只留在 git 历史里。
 
@@ -175,7 +175,7 @@ cmd=3 (GET_NUM_BRPS) → 现役模块返回 6（执行断点槽数）
 
 | 场景 | state |
 |---|---|
-| 节点可打开 + 回环读写通过 | `kernel-driver (rwproc33)` = 1 |
+| 节点可打开 + 回环读写通过 | `kernel-driver` = 1 |
 | 其它一切（未 root / 未加载 / 节点名不对 / 读写失败） | `unavailable` = 4 |
 
 方法：`OPEN_PROCESS(getpid())` + 读写自身静态变量回环校验。

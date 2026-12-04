@@ -577,6 +577,37 @@ D9（63 个工具名统一，新旧名并存一个周期）、C1（`GHOST` → `
 前两波做完仓库就"能读"了；第 3 波影响可维护性；第 4 波改动面最大、收益最低，
 可以只做 D4 和 D9 的明显错位，其余按新增命令的新规则走，存量不动。
 
+### 第 5 波：去上游项目名（2026-12-05，已完成）
+
+上游项目名 `rwproc33` / `rwProcMem33` / `rwNova` 曾被用来指代「我们的 KO 后端」。
+本仓早已不是那个项目，改按实际模块名称呼。
+
+| 场景 | 旧 | 新 |
+|---|---|---|
+| 内存通道后端 | `rwproc33 后端` | `rw-driver 后端` / `KO 后端` |
+| 断点路径 | `rwproc33 路径` | `brk-driver 路径` |
+| 状态字符串 | `kernel-driver (rwproc33)` | `kernel-driver`（`driver_state_str()` 本来就只返回这个，文档多写的括号部分从来不存在） |
+| 工具描述（AI 读） | `rwproc33 hwbp 模块` | `brk-driver hwbp 模块` |
+| 启动日志 | `rwnova-boot.log` | `ko-boot.log` |
+
+**验证：三个二进制逐字节相同。** 改的全是注释与 PC 侧文案，重编后
+`rw-driver.ko`（`ED996D22…`）、`brk-driver.ko`（`7EC6203F…`）、`gg-agentd`
+（`457F0485…`）的 SHA256 与改前一致，CRC 修补 `patched=42 same=64 missing=0`。
+`gg-ghost-mcp.exe` / `gg-ui.exe` 有变化，因为改了 schema 里给人看的中文描述——预期内。
+
+**明确不动**（是契约与证据，不是遗留）：
+
+- `ANON_CHANNEL_MAGIC 0x41464549`（`"AFEI"`）：内存模块的 ABI，设备上正在跑；
+  改了要在跑的 `.ko` 认不出自己的 ctx。断点模块那边已是 `0x4E4F5641`（`"NOVA"`）。
+- `ko/{rw,brk}-driver/*.h` 里 `AFEI @0x...` 的地址级对照：逆向还原的依据，
+  删了以后没法复核那段逻辑是从哪抄来的。
+- `scripts/check_stealth.sh` 的 `rwproc33|rwNova` 模式：它就是要查出旧符号残留，
+  改成新名等于把检测面让出去。
+- `scripts/install_ko.sh` 的 `rwNova33*` 兼容分支：设备上可能还留着上一版 KO。
+- `docs/archive/`、`ko/upstream/`、`docs/research/`：历史留档与上游原样。
+- `build/rwProcMem33/` 及各脚本里的 `rwProcMem33Module/rw_driver`：上游克隆的目录形状
+  由上游决定，`PAIRS` 表负责与快照配对（见 D16 的同类论证）。
+
 ### 还剩一处不属于四波范围
 
 设备上跑的内存模块是 12:27 编的 `09dfd8f2…`，仓库里的产物是 13:45 编的 `ed996d22…`，

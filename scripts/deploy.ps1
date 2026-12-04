@@ -67,7 +67,7 @@ function Adb-Cmd {
     if ($LASTEXITCODE -ne 0) { throw "adb 失败: $($AdbArgs -join ' ')" }
 }
 
-Write-Host "== GG-MCP 部署（rwproc33）==" -ForegroundColor Cyan
+Write-Host "== GG-MCP 部署（KO）==" -ForegroundColor Cyan
 
 # 0) 设备检查（多设备且无 -Serial 时拒绝，避免误操作）
 # PS 5.1 会把 native 命令的 stderr（adb daemon 启动提示等）包装成终止性错误，
@@ -356,4 +356,4 @@ Write-Host ""
 Write-Host "== 部署完成 ==" -ForegroundColor Green
 Write-Host "启动 PC 端 MCP 服务器:"
 Write-Host "  build\pc\gg-ghost-mcp.exe --config configs\server.json --transport http --port 8788"
-Write-Host "然后调 gg_kernel_status 验证: 期望 state=kernel-driver (rwproc33)"
+Write-Host "然后调 gg_kernel_status 验证: 期望 state=kernel-driver"

@@ -22,7 +22,7 @@
 # 开机不加载的话每次重启都要手工 insmod。
 
 D=/data/adb/GG-Ghost
-LOG=$D/rwnova-boot.log
+LOG=$D/ko-boot.log
 CONF=$D/agentd.conf
 
 # 等用户态起来：模块本身不依赖用户态，但太早 insmod 会赶在

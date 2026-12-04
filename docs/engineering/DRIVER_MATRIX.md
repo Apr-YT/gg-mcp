@@ -1,6 +1,6 @@
 # DRIVER_MATRIX.md — 驱动能力与 KO 版本
 
-> 真机基准：Redmi myron / 6.12.69 / rwproc33。协议字段见 [PROTOCOL.md](PROTOCOL.md)，
+> 真机基准：Redmi myron / 6.12.69 / KO 通道。协议字段见 [PROTOCOL.md](PROTOCOL.md)，
 > 构建见 [TOOLCHAIN.md](TOOLCHAIN.md)。
 
 ## 1. 唯一驱动型
@@ -18,7 +18,7 @@
 
 | state | 常量 | 判定 |
 |---|---|---|
-| 1 | `ST_DRIVER` | `OPEN_PROCESS(self)` + 读写静态变量回环成功 → `kernel-driver (rwproc33)` |
+| 1 | `ST_DRIVER` | `OPEN_PROCESS(self)` + 读写静态变量回环成功 → `kernel-driver` |
 | 4 | `ST_UNAVAILABLE` | 通道不可用 |
 
 2/3/5 是已删除的降级态，枚举保留数字但不产生。
@@ -153,7 +153,7 @@ NULL，整页被静默丢弃——是否被丢取决于地址，所以表现为"
 
 | 链路 | 时间 | 原因 |
 |---|---|---|
-| GG 核心注入（`lib5_stub` + `libKernelGg.so`） | 2026-10-21 | 从未成功；唯一会改写用户 `lib5.so` 的动作；只认 qx/dev 协议，不支持 rwproc33 |
+| GG 核心注入（`lib5_stub` + `libKernelGg.so`） | 2026-10-21 | 从未成功；唯一会改写用户 `lib5.so` 的动作；只认 qx/dev 协议，不支持本仓 KO 通道 |
 | hook / dev / qx 三型后端 | 2026-10-21 | 都没有可用 KO、从未真机执行；hook 型自检用 `process_vm_readv` 读自己必然成功，是假阳性 |
 
 wire 命令码 28/29 保留占位，调用返回明确错误。

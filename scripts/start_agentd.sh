@@ -18,7 +18,7 @@ LOG=$DIR/agentd.log
 PIDFILE=$DIR/agentd.pid
 
 # 驱动配置
-# 后端只有 rwproc33 一种（hook / dev / qx 三型已于 2026-10-21 删除）。
+# 后端只有 KO 一种（hook / dev / qx 三型已于 2026-10-21 删除）。
 # KO 的 insmod 与版本选择由 install_ko.sh 负责，agentd 不参与加载。
 KO_TYPE=rwproc
 # 硬件断点（gg_watch_*）不需要 --hwbp：agentd 首次调用时探测模块命令码基准，

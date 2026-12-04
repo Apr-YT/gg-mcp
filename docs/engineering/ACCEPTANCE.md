@@ -22,7 +22,7 @@
 
 | # | 项 | 判据 |
 |---|---|---|
-| 1 | 驱动自检 | `gg_kernel_status` → `state=1 kernel-driver (rwproc33)`，`error` 空 |
+| 1 | 驱动自检 | `gg_kernel_status` → `state=1 kernel-driver`，`error` 空 |
 | 2 | 全链路 itest | `deploy.ps1` → `run_itest.ps1` **ALL PASS** |
 | 3 | 隐蔽性 | `check_stealth.sh` 12 项全 PASS（含"功能仍正常"那一项） |
 | 4 | 搜索 | 精确 / 区间 / AoB / 模糊 init+refine 各一条命中，数量与预期一致 |
