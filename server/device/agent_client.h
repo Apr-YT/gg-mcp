@@ -50,7 +50,11 @@ public:
     // 发请求并等待响应。返回 0 成功（out 为 {"r":...}），失败返回**正的** GGERR_*（枚举本身即 1..14）。
     // 注意不是负值：调用方一律用 rc != 0 判定，若照旧注释写成 rc < 0 会恒假。
     // 失败时 last_outcome 给出细分语义：只有 ConnectFailed 允许上层安全重放。
-    int call(uint16_t cmd, const json& params, json* out);
+    //
+    // budget_ms > 0 时用它替代 cfg_.io_timeout_ms 作为本次调用（建连+收发）的总预算。
+    // 用途：重放不该再给一份完整预算 —— 第一次 call 内部已经退避重试过，再等一轮会
+    // 让一次工具调用挂满 60 秒以上。
+    int call(uint16_t cmd, const json& params, json* out, int budget_ms = 0);
 
     std::string last_error;
     CallOutcome last_outcome = CallOutcome::Ok;

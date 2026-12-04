@@ -584,14 +584,16 @@ int AgentClient::read_full_frame(int fd, gg_wire_header_t* h, std::string* paylo
     return 0;
 }
 
-int AgentClient::call(uint16_t cmd, const json& params, json* out) {
+int AgentClient::call(uint16_t cmd, const json& params, json* out, int budget_ms) {
     std::lock_guard<std::mutex> lk(mtx_);
     last_outcome = CallOutcome::Ok;
 
     // 整体截止时间：io_timeout_ms 是整个请求的预算（建连 + 发送 + 收完响应），
     // 不是单次 recv/send 的上限。否则对端持续吐杂散帧或每次只给几个字节，
     // 就能把一次调用拖到远超预期。
-    const Clock::time_point deadline = Clock::now() + std::chrono::milliseconds(cfg_.io_timeout_ms);
+    // budget_ms > 0 用于"重放"路径：那次不该再拿一份完整预算（见头文件说明）。
+    const int eff_budget = (budget_ms > 0) ? budget_ms : cfg_.io_timeout_ms;
+    const Clock::time_point deadline = Clock::now() + std::chrono::milliseconds(eff_budget);
 
     if (fd_ < 0) {
         int cr = ensure_connected_retry(deadline);

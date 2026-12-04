@@ -230,7 +230,12 @@ int Session::device_call(uint16_t cmd, const json& req, json* out) {
     // 盲目重放会让 gg_write、gg_set_results、gg_freeze 这类有副作用的命令跑两次。
     if (rc != 0 && client_.last_outcome == CallOutcome::ConnectFailed) {
         client_.close();
-        rc = client_.call(cmd, req, out);
+        // 重放只值一次快速尝试，不能再给一份完整预算：第一次 call() 内部已经按
+        // kRetryBudget(30s) 退避重试过。这里若再等一轮，无设备或 agentd 停的时候
+        // 一次工具调用会挂满 60 秒以上（2026-12-05 实测：agentd 停时 150 秒仍未返回，
+        // 根因就是这两层预算叠加，见 tests/regression/test_edge_cases.py）。
+        // 5 秒足够覆盖"agentd 恰好在这期间恢复"，也不至于把调用拖死。
+        rc = client_.call(cmd, req, out, 5000);
     }
     return rc;
 }
