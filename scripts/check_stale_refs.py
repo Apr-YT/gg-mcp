@@ -33,10 +33,12 @@ SKIP_DIRS = (
     "docs/research/",
     "docs/audit/",
 )
-# NAMING 要引旧名做对照，账本自身当然也含旧名
+# NAMING 要引旧名做对照，账本自身当然也含旧名；本脚本的 docstring 要举实例，
+# 同样必须写出旧名，否则解释不了它在防什么。
 SKIP_FILES = (
     "docs/engineering/NAMING.md",
     "docs/engineering/RENAMES.json",
+    "scripts/check_stale_refs.py",
 )
 
 

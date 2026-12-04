@@ -1,43 +1,38 @@
 @echo off
-rem benchmark.bat - performance benchmark (PC-side search/memory throughput)
+rem benchmark.bat - end-to-end latency benchmark (PC server -> adb -> agentd -> KO)
 rem NOTE: ASCII-only on purpose (cmd parses .bat in the ANSI codepage).
 rem
-rem 2026-10-15: this script built tests\benchmark\memory_read.c, which does not
-rem exist anywhere in the repo (verified: `find tests -type f` lists no benchmark
-rem sources), so it always died at the compile step with a confusing "No such
-rem file or directory" from the compiler. It now states the real situation.
-rem To enable this stage, add a source at tests\benchmark\memory_read.c.
+rem 2026-10-15: this script used to build tests\benchmark\memory_read.c, which never
+rem existed anywhere in the repo, so it always died at the compile step.
+rem 2026-12-05: replaced by tests\bench\bench_mcp.py, which measures the real path
+rem an AI client takes: MCP tool call -> server -> adb -> agentd -> KO -> back.
+rem Requires: device attached, agentd running, adb forward established (deploy.ps1).
 setlocal
 set "ROOT=%~dp0.."
-set "BENCHMARK=%ROOT%\tests\benchmark"
-set "SRC=%BENCHMARK%\memory_read.c"
+set "SCRIPT=%ROOT%\tests\bench\bench_mcp.py"
 
-echo === GG-MCP benchmark ===
+echo === GG-MCP benchmark (end-to-end latency) ===
 echo.
 
-if not exist "%SRC%" goto :no_src
+if not exist "%SCRIPT%" (
+  echo [FAIL] benchmark script not found: tests\bench\bench_mcp.py
+  endlocal & exit /b 1
+)
 
-echo [1/3] Building benchmark...
-g++ -O2 -Wall -o "%BENCHMARK%\memory_read.exe" "%SRC%"
-if errorlevel 1 ( echo [FAIL] build failed & endlocal & exit /b 1 )
-echo [OK]
-echo.
+where python >nul 2>nul
+if errorlevel 1 (
+  echo [FAIL] python not found in PATH
+  endlocal & exit /b 1
+)
 
-echo [2/3] Running benchmark...
-"%BENCHMARK%\memory_read.exe"
-echo.
+python "%SCRIPT%" --out "%ROOT%\build\bench_last.md"
+if errorlevel 1 (
+  echo [FAIL] benchmark failed - is the device attached and agentd running?
+  endlocal & exit /b 1
+)
 
-echo [3/3] Saving results...
-"%BENCHMARK%\memory_read.exe" > "%ROOT%\benchmark_results.txt"
-echo [OK] results written to benchmark_results.txt
 echo.
+echo [hint] copy the table into docs\engineering\BENCH.md with device/kernel/ko context
 echo === benchmark done ===
 endlocal
 exit /b 0
-
-:no_src
-echo [FAIL] benchmark source not found: tests\benchmark\memory_read.c
-echo        No benchmark source exists in this repo, so this stage cannot run.
-echo        Add one at that path to enable it, or drop the stage from your workflow.
-endlocal
-exit /b 1
