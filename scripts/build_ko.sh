@@ -2,7 +2,8 @@
 # build_ko.sh — GG-mcp 内核模块统一构建入口
 #
 # 一条命令完成：内核树配置 → 布局探针 → 编译 → strip → CRC 修补 → 落位。
-# 两个旧脚本保留作回退，本脚本把它们的重复步骤收成一份；模块差异走配置表。
+# 模块差异走 mod_field() 配置表；两个旧脚本（build_rwproc_ko.sh /
+# build_hwbp_ko.sh）已于 2026-12-04 删除，回退看 git 历史。
 #
 # 为什么统一配树：rw-driver 旧脚本假定 KERN_SRC 已配好，brk-driver 旧脚本自己配一次。
 # 两个模块共用一棵树时必须先跑 brk-driver 再跑 rw-driver，这个顺序只写在注释里，
@@ -125,7 +126,7 @@ mod_field() {
         target) echo rw-driver ;;
         dir) echo "$ROOT/build/rwProcMem33/rwProcMem33Module/rw_driver" ;;
         mk) echo copy ;;
-        mksrc) echo "$ROOT/ko/rwProcMem33/rwProcMem33Module/rw_driver/Makefile" ;;
+        mksrc) echo "$ROOT/ko/rw-driver/Makefile" ;;
         stage) echo "" ;;
         out) echo "rw-driver_${KVER_TAG}.ko" ;;
       esac ;;

@@ -11,13 +11,14 @@
 server/    PC 端 gg-ghost-mcp（C++17）：MCP 协议 + 会话 + wire 客户端
 agentd/    设备端 gg-agentd（C, NDK arm64, root）：搜索/读写/冻结/监视 + 驱动对接
 shared/    wire_protocol.h — 双端协议唯一事实源（20B 头 + JSON 负载）
-ko/        内核模块源码快照（rwProcMem33 上游 + 本地改造）
-  rwProcMem33Module/rw_driver/        内存模块（页表直读物理内存）
-  hwBreakpointProcModule/brk_driver/  断点模块（perf_event 硬件断点）
+ko/        内核模块源码快照（构建用；工作副本在 build/rwProcMem33/）
+  rw-driver/    内存模块（页表直读物理内存）→ rw-driver.ko
+  brk-driver/   断点模块（perf_event 硬件断点）→ brk-driver.ko
+  upstream/     上游 afei 的文档与示例程序（不构建、不比对）
 tests/     unit（PC 可跑）/ integration（真机）/ regression
 scripts/   构建、部署、测试、KO 同步与校验
 configs/   server.example.json（模板）；server.json 由 deploy 生成、不入库
-ui/           PC 搜索界面（imgui），与 server 链接同一个 session.cpp
+ui/        PC 搜索界面（imgui），与 server 链接同一个 session.cpp
 docs/      engineering/ 活跃文档 + reference/ + research/ + archive/
 build/     构建产物（build/ko 例外：KO 是分发产物，随仓库走）
 ```

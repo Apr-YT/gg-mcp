@@ -26,15 +26,15 @@ import sys
 
 # 必须逐字一致的文件：(相对路径 A, 相对路径 B)
 MUST_MATCH = (
-    (os.path.join("hwBreakpointProcModule", "brk_driver", "cfi_bypass.h"),
-     os.path.join("rwProcMem33Module", "rw_driver", "cfi_bypass.h")),
-    (os.path.join("hwBreakpointProcModule", "brk_driver", "rw_symbol_lookup.h"),
-     os.path.join("rwProcMem33Module", "rw_driver", "rw_symbol_lookup.h")),
-    (os.path.join("hwBreakpointProcModule", "brk_driver", "hide_debugfs_kprobes.h"),
-     os.path.join("rwProcMem33Module", "rw_driver", "hide_debugfs_kprobes.h")),
+    (os.path.join("brk-driver", "cfi_bypass.h"),
+     os.path.join("rw-driver", "cfi_bypass.h")),
+    (os.path.join("brk-driver", "rw_symbol_lookup.h"),
+     os.path.join("rw-driver", "rw_symbol_lookup.h")),
+    (os.path.join("brk-driver", "hide_debugfs_kprobes.h"),
+     os.path.join("rw-driver", "hide_debugfs_kprobes.h")),
 )
 
-BASE_REL = os.path.join("ko", "rwProcMem33")
+BASE_REL = "ko"
 
 
 def sha256(path):

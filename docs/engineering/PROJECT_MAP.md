@@ -102,7 +102,7 @@ MCP client ──JSON-RPC──▶ gg-ghost-mcp ──20B 头 + JSON──▶ ad
 | | `anon_channel.h` + `cvector.h` + `arm64_register_helper.h` | 1005 | 通道、动态数组、寄存器 |
 | | `hide_procfs_dir.h` + `cfi_bypass.h` + `anti_ptrace_detection.h` | 728 | 隐蔽性 |
 
-快照与工作副本（`build/rwProcMem33/`）由 `check_ko_src_sync.py` 比对，当前 182 个源文件一致。
+快照（`ko/rw-driver` / `ko/brk-driver`）与工作副本（`build/rwProcMem33/` 下的两个子目录）由 `check_ko_src_sync.py` 按 `PAIRS` 表配对比对，当前 40 个源文件一致。
 
 ## 5. 工具面（63 个）
 

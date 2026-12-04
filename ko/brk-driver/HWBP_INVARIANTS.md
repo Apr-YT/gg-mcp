@@ -135,7 +135,7 @@ make M=/mnt/d/project/workbuddy/GG-mcp/build/rwProcMem33/hwBreakpointProcModule/
 
 ### 9.2 改代码前后必须做的校验
 
-1. 构建只走 `scripts/build_hwbp_ko.sh`，且 `DEVCONF` **必须是设备 `/proc/config.gz`**
+1. 构建只走 `scripts/build_ko.sh hwbp`，且 `DEVCONF` **必须是设备 `/proc/config.gz`**
    （当前 `/tmp/dev.config`）。脚本会 `cp` 覆盖 `/root/gki/.config` 再 `olddefconfig`；
    任何「先用别的 config 做偏移探针/别的实验」都会污染后续模块构建。
 2. 构建后抽 `.ko` 立即数或编译一个 `offsetof` 探针，与设备 BTF 对齐（本次用
@@ -144,7 +144,7 @@ make M=/mnt/d/project/workbuddy/GG-mcp/build/rwProcMem33/hwBreakpointProcModule/
 
 > **✅ 已落地（2026-11-27）**：上面 1–3 已不再只是人工纪律。
 > `scripts/ko_layout_assert.h` 把下列 12 项（§9.1 第三列）写成 `_Static_assert`，
-> `build_hwbp_ko.sh`（步骤 4.5）与 `build_rwproc_ko.sh`（构建前）各编一个探针模块
+> `build_ko.sh` 的两个模块分支各编一个探针模块
 > include 它 —— 任一项不等即编译失败，脚本打印 `GG_LAYOUT mismatch` 并 `exit 1`。
 > 本次两模块构建均输出 `OK: 12 项布局与设备 BTF 一致`。
 > 事故形态复盘：`DEVCONF` 传给脚本是对的，但此前有别的实验把 `/root/gki/.config`

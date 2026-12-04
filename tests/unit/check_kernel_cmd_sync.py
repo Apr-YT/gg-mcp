@@ -31,20 +31,18 @@ import os
 import re
 import sys
 
-KO_REL = os.path.join("ko", "rwProcMem33")
+KO_REL = "ko"
 AGENTD_HDR = os.path.join("agentd", "driver.h")
 
 MODULES = (
     # (标签, 驱动头文件, 驱动实现, agentd 前缀)
     ("mem",
-     os.path.join(KO_REL, "rwProcMem33Module", "rw_driver", "rw_driver.h"),
-     os.path.join(KO_REL, "rwProcMem33Module", "rw_driver", "rw_driver.c"),
+     os.path.join(KO_REL, "rw-driver", "rw_driver.h"),
+     os.path.join(KO_REL, "rw-driver", "rw_driver.c"),
      "MC_"),
     ("bp",
-     os.path.join(KO_REL, "hwBreakpointProcModule", "brk_driver",
-                  "brk_driver.h"),
-     os.path.join(KO_REL, "hwBreakpointProcModule", "brk_driver",
-                  "brk_driver.c"),
+     os.path.join(KO_REL, "brk-driver", "brk_driver.h"),
+     os.path.join(KO_REL, "brk-driver", "brk_driver.c"),
      "BC_"),
 )
 

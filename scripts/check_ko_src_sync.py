@@ -10,7 +10,7 @@ rwProcMem33-afei 的 git 克隆，被 .gitignore 整体排除。结果是：仓�
 为什么不做成 submodule：那个克隆有 4 个未推送提交 + 若干未提交修改，
 submodule 只记 commit 指针，克隆方拉不到这些内容，等于没入库。
 
-现在的做法：源码以**快照**形式提交在 ko/rwProcMem33/，工作副本仍留在
+现在的做法：源码以**快照**形式提交在 ko/rw-driver/ 与 ko/brk-driver/，工作副本仍留在
 build/rwProcMem33/（保留上游 history 与 remote）。本脚本负责发现两边漂移 ——
 改了工作副本却忘了同步快照，是这套方案的唯一失效模式。
 
@@ -32,9 +32,17 @@ SRC_NAMES = ("Makefile",)
 # 2026-11-27 起从快照删除，并在比较时排除。
 GENERATED_SUFFIXES = (".mod.c", ".mod.o")
 
-SNAP_REL = os.path.join("ko", "rwProcMem33")
 WORK_REL = os.path.join("build", "rwProcMem33")
 SKIP_DIRS = ("prebuilt", "assets")
+
+# 快照目录与工作副本目录的对应关系。快照在 2026-12-04 按产物名重排成
+# ko/rw-driver 与 ko/brk-driver（原来嵌在 ko/rwProcMem33/rwProcMem33Module/
+# rw_driver 这种四层里），工作副本仍是上游克隆的原样，所以两边不再同构，
+# 必须显式配对 —— 不能再靠"相对路径相同"遍历。
+PAIRS = (
+    ("rw-driver", os.path.join("rwProcMem33Module", "rw_driver")),
+    ("brk-driver", os.path.join("hwBreakpointProcModule", "brk_driver")),
+)
 
 
 def want(name):
@@ -87,45 +95,54 @@ def main():
         print("[ko-sync] usage: check_ko_src_sync.py <gg-root>", file=sys.stderr)
         return 2
     root = sys.argv[1]
-    snap = os.path.join(root, SNAP_REL)
-    work = os.path.join(root, WORK_REL)
+    work_base = os.path.join(root, WORK_REL)
 
-    if not os.path.isdir(snap):
-        print("[ko-sync] FAIL: 快照目录不存在: %s" % snap)
-        print("         ko/ 是 KO 源码的唯一入库副本，不能缺。")
-        return 1
+    for name, _ in PAIRS:
+        if not os.path.isdir(os.path.join(root, "ko", name)):
+            print("[ko-sync] FAIL: 快照目录不存在: ko/%s" % name)
+            print("         ko/ 是 KO 源码的唯一入库副本，不能缺。")
+            return 1
     if check_retired_ggtouch(root):
         return 1
 
-    if not os.path.isdir(work):
+    if not os.path.isdir(work_base):
         # 新克隆的机器上不会有工作副本：快照本身就是真相，按通过处理。
         print("[ko-sync] OK (no working copy at %s; snapshot is the only source)" % WORK_REL)
         return 0
 
-    a = collect(snap)
-    b = collect(work)
+    total = 0
+    failures = 0
+    for name, sub in PAIRS:
+        a = collect(os.path.join(root, "ko", name))
+        b = collect(os.path.join(work_base, sub))
+        total += len(a)
 
-    only_snap = sorted(set(a) - set(b))
-    only_work = sorted(set(b) - set(a))
-    differ = sorted(p for p in (set(a) & set(b)) if a[p] != b[p])
+        only_snap = sorted(set(a) - set(b))
+        only_work = sorted(set(b) - set(a))
+        differ = sorted(p for p in (set(a) & set(b)) if a[p] != b[p])
+        if not (only_snap or only_work or differ):
+            continue
 
-    if not (only_snap or only_work or differ):
-        print("[ko-sync] OK (%d source files identical)" % len(a))
+        failures += 1
+        print("[ko-sync] FAIL: %s 与工作副本不一致（%d 个文件）"
+              % (name, len(only_snap) + len(only_work) + len(differ)))
+        if only_work:
+            print("  只在工作副本（build/）里 —— 改了但没同步到 ko/：")
+            for p in only_work[:10]:
+                print("    + %s" % p)
+        if only_snap:
+            print("  只在快照（ko/）里 —— 工作副本被删或被回退：")
+            for p in only_snap[:10]:
+                print("    - %s" % p)
+        if differ:
+            print("  内容不同：")
+            for p in differ[:10]:
+                print("    ~ %s" % p)
+
+    if not failures:
+        print("[ko-sync] OK (%d source files identical)" % total)
         return 0
 
-    print("[ko-sync] FAIL: 工作副本与快照不一致（%d 个文件）" % (len(only_snap) + len(only_work) + len(differ)))
-    if only_work:
-        print("  只在工作副本（build/）里 —— 改了但没同步到 ko/：")
-        for p in only_work[:10]:
-            print("    + %s" % p)
-    if only_snap:
-        print("  只在快照（ko/）里 —— 工作副本被删或被回退：")
-        for p in only_snap[:10]:
-            print("    - %s" % p)
-    if differ:
-        print("  内容不同：")
-        for p in differ[:10]:
-            print("    ~ %s" % p)
     print("\n  如果你确认 build/ 里的是要保留的版本，执行：")
     print("    python scripts/sync_ko_src.py %s" % root)
     print("  如果是 build/ 被弄脏了，反向同步（用快照覆盖工作副本）请手动 cp，")

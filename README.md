@@ -55,7 +55,7 @@ docs/     engineering/ 活跃文档；archive/ 历史归档
 ```
 
 内核模块的工作副本在 `build/rwProcMem33/`（上游克隆，不入库），入库的是
-`ko/rwProcMem33/` 快照。改完工作副本要 `python scripts/sync_ko_src.py .` 回写，
+`ko/rw-driver/` 与 `ko/brk-driver/` 快照。改完工作副本要 `python scripts/sync_ko_src.py .` 回写，
 否则 `run_tests.bat` 的快照护栏会失败。
 
 文档入口：`docs/README.md`。改代码前按主题读 `AGENTS.md` 与三个分册。

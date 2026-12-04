@@ -22,7 +22,7 @@ PIDFILE=$DIR/agentd.pid
 # KO 的 insmod 与版本选择由 install_ko.sh 负责，agentd 不参与加载。
 KO_TYPE=rwproc
 # 硬件断点（gg_watch_*）不需要 --hwbp：agentd 首次调用时探测模块命令码基准，
-# 自编译模块（scripts/build_hwbp_ko.sh 产出、deploy.ps1 自动部署）返回 6 即放行。
+# 自编译模块（scripts/build_ko.sh 产出、deploy.ps1 自动部署）返回 6 即放行。
 # 只有探测不到、又想强行启用时才加 --hwbp（自担风险，旧的 afei prebuilt 会崩机）。
 # rwProcMem33 两模块的 proc 节点 auth key（与编译模块时的 CONFIG_PROC_NODE_AUTH_KEY 一致）。
 # 不再写死在本脚本里：autostart 会把它 cp 到 service.d / KernelSU 模块目录，

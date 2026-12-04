@@ -3,10 +3,10 @@
 
 工作副本 build/rwProcMem33/ 是上游克隆的落地处（有它自己的 .git、remote、
 未推送提交），日常改模块就在这里改；改完并**真机验证过**之后，用本脚本把
-源码同步到 ko/rwProcMem33/ 并提交。
+源码同步到 ko/rw-driver/ 与 ko/brk-driver/ 并提交。
 
 为什么方向是 work → snap，不是反过来：
-  build/ 是唯一被内核编译链路（scripts/build_rwproc_ko.sh 等）读取的位置，
+  build/ 是唯一被内核编译链路（scripts/build_ko.sh）读取的位置，
   快照只是仓库里的备份。反向覆盖会静默丢掉内核侧刚做的修改。
 
 用法: python scripts/sync_ko_src.py <gg-root> [--dry-run]
@@ -21,9 +21,14 @@ SRC_EXT = (".c", ".h", ".S")
 SRC_NAMES = ("Makefile",)
 # 与 check_ko_src_sync.py 保持一致：*.mod.c 是 modpost 生成物，不进快照。
 GENERATED_SUFFIXES = (".mod.c", ".mod.o")
-SNAP_REL = os.path.join("ko", "rwProcMem33")
 WORK_REL = os.path.join("build", "rwProcMem33")
 SKIP_DIRS = ("prebuilt", "assets")
+
+# 与 check_ko_src_sync.py 同一张表：快照目录名 → 工作副本里的子目录。
+PAIRS = (
+    ("rw-driver", os.path.join("rwProcMem33Module", "rw_driver")),
+    ("brk-driver", os.path.join("hwBreakpointProcModule", "brk_driver")),
+)
 
 
 def want(name):
@@ -49,15 +54,23 @@ def main():
         print("[ko-sync] usage: sync_ko_src.py <gg-root> [--dry-run]", file=sys.stderr)
         return 2
     root = args[0]
-    snap = os.path.join(root, SNAP_REL)
-    work = os.path.join(root, WORK_REL)
-    if not os.path.isdir(work):
-        print("[ko-sync] 工作副本不存在: %s" % work, file=sys.stderr)
+    work_base = os.path.join(root, WORK_REL)
+    if not os.path.isdir(work_base):
+        print("[ko-sync] 工作副本不存在: %s" % work_base, file=sys.stderr)
         return 2
-    if not os.path.isdir(snap):
-        print("[ko-sync] 快照目录不存在: %s" % snap, file=sys.stderr)
-        return 2
+    for name, _ in PAIRS:
+        if not os.path.isdir(os.path.join(root, "ko", name)):
+            print("[ko-sync] 快照目录不存在: ko/%s" % name, file=sys.stderr)
+            return 2
 
+    rc = 0
+    for name, sub in PAIRS:
+        rc |= sync_one(os.path.join(root, "ko", name),
+                       os.path.join(work_base, sub), dry)
+    return rc
+
+
+def sync_one(snap, work, dry):
     a, b = collect(snap), collect(work)
     added = sorted(b - a)
     removed = sorted(a - b)
@@ -67,7 +80,8 @@ def main():
             changed.append(p)
 
     if not (added or removed or changed):
-        print("[ko-sync] 已一致，无需同步 (%d files)" % len(a))
+        print("[ko-sync] %s 已一致，无需同步 (%d files)"
+              % (os.path.basename(snap), len(a)))
         return 0
 
     for p in added + changed:
@@ -89,8 +103,9 @@ def main():
                 d = os.path.dirname(d)
         print("  - %s" % p)
 
-    print("[ko-sync] %s: +%d ~%d -%d" % ("dry-run" if dry else "synced",
-                                         len(added), len(changed), len(removed)))
+    print("[ko-sync] %s %s: +%d ~%d -%d"
+          % (os.path.basename(snap), "dry-run" if dry else "synced",
+             len(added), len(changed), len(removed)))
     return 0
 
 

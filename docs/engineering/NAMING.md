@@ -20,37 +20,43 @@
 
 改动分四波，见 §6。**对外契约（63 个工具名、56 个命令值）只在第 4 波动，且加别名不改值。**
 
-> 第 0、1 波已落地。下文 §1–§4 各条按**审计时的原状**描述（保留问题现场便于对照），
-> 改后的名字在 §6 第 1 波那张表里。
+> 第 0、1、2 波已落地。下文 §1–§4 各条按**审计时的原状**描述（保留问题现场便于对照），
+> 已改的写在对应小节开头，改后名字的完整表在 §6。
 
 ---
 
 ## 1. 目录层
 
-### A1. 断点模块挂在内存模块的旧项目名下面
+### A1. 断点模块挂在内存模块的旧项目名下面（已改）
 
 ```
-ko/rwProcMem33/rwProcMem33Module/rw_driver/        → 产出 rw-driver.ko
-ko/rwProcMem33/hwBreakpointProcModule/brk_driver/  → 产出 brk-driver.ko
+原  ko/rwProcMem33/rwProcMem33Module/rw_driver/        → rw-driver.ko
+    ko/rwProcMem33/hwBreakpointProcModule/brk_driver/  → brk-driver.ko
+现  ko/rw-driver/                                       → rw-driver.ko
+    ko/brk-driver/                                      → brk-driver.ko
 ```
 
 两个平级的驱动，一个嵌在另一个的旧项目名里，中间还夹了一层与目录同名的 `rwProcMem33Module`。
 读的人第一反应是"断点是内存模块的子模块"，实际完全独立。
 
-**方案**：拆成 `ko/rw-driver/` 与 `ko/brk-driver/`。
+**落地情况**：`check_ko_src_sync.py` / `sync_ko_src.py` 原来靠"相对路径相同"遍历两棵树配对，
+快照拆平后两边不再同构，改成显式 `PAIRS` 表（`rw-driver` ↔ `rwProcMem33Module/rw_driver`，
+`brk-driver` ↔ `hwBreakpointProcModule/brk_driver`）。顺带一个好处：护栏不再去比上游那 142 个
+示例文件，覆盖范围从 182 个降到 40 个，正是参与构建的那份源码。
 
-**代价**：`scripts/check_ko_src_sync.py` 用 `ko/rwProcMem33`（快照）对比 `build/rwProcMem33`
-（上游 git clone 工作副本），两处常量 `SNAP_REL` / `WORK_REL` 必须同时改。`build_ko.sh` 的
-`dir)` / `mksrc)` 分支、`check_ko_shared.py` 的 `BASE_REL` 一并改。共 5 处常量 + 1 次 `git mv`。
+`build_ko.sh` 只改了 `mksrc`（快照 Makefile 的路径）；`dir)` 仍指 `build/rwProcMem33/`
+——那儿是上游克隆的落地处，重排快照不动它。
 
-### A2. 上游项目名占着目录名
+### A2. 上游项目名占着目录名（已改）
 
 `rwProcMem33` 是 afei 的项目名，仓库里还有五个回响：`ko/rwProcMem33/docs-afei/`（3 篇上游文档）、
-`ko/rwProcMem33/tools/`（只有 1 个 README）、文件名 `docs/archive/RWPROC33_PORTING.md` 与
-`docs/archive/audit/RWPROC33_2026-10-22.md`、脚本 `scripts/99-rwnova.sh`、代码前缀 `rwproc_`。
+`ko/rwProcMem33/tools/`、文件名 `docs/archive/RWPROC33_PORTING.md` 与
+`docs/archive/audit/RWPROC33_2026-10-22.md`、脚本 `scripts/99-rwnova.sh`（已改 `ko-boot.sh`）、
+代码前缀 `rwproc_`（第 4 波）。
 
-**方案**：上游归属写进 `ko/UPSTREAM.md` 一段话（来源仓库、commit、改了哪些、为什么 fork），
-不占目录名。`docs-afei/` 移到 `docs/upstream/`，两个 archive 文件名去掉 `RWPROC33_` 前缀。
+**落地情况**：上游的东西全部归到 `ko/upstream/`（`docs-afei/`、`tools/`、README、
+AFEI_CHANGES.md、7 个示例工程），目录名已不含项目名。`docs/archive/` 的两个文件名不动
+——那是历史留档，改名反而丢了对照价值。
 
 ### A3. UI 放在工具脚本目录里
 
@@ -73,15 +79,15 @@ ko/rwProcMem33/hwBreakpointProcModule/brk_driver/  → 产出 brk-driver.ko
 **方案**：`docs/audit/` 保留为"仍然有效的审查结论"，`docs/archive/audit/` 改名
 `docs/archive/audit-2026-10/`，让时间维度写在目录名上。
 
-### A6. `ko/` 快照里 75% 是上游示例程序
+### A6. `ko/` 快照里 75% 是上游示例程序（已改）
 
 `git ls-files ko/` 共 190 个文件，其中 142 个属于 `testKo` / `testCEServer` / `testDumpMem`
 （104 个文件、628K）/ `testMemSearch` / `testHwBp` / `testHwBpClient` / `testHwBpServer`。
 这些都不参与 `rw-driver.ko` / `brk-driver.ko` 的构建。
 
-**方案**：从快照里剔掉，或整体挪到 `ko/upstream-samples/` 并加一句"仅参考，不构建"。
-`check_ko_src_sync.py` 的快照比对不会因此误报（它只比两棵树的同名文件），但要把
-"哪些目录参与构建"写进脚本白名单，否则剔除的文件会被判成"工作副本多出来"。
+**落地情况**：全部移到 `ko/upstream/`，与 `ko/rw-driver`（23 文件）/ `ko/brk-driver`（17 文件）
+分开。副作用是 `check_ko_src_sync.py` 改为只比那两个目录，文件数从 182 降到 40
+——不再把示例程序的改动当成源码漂移。
 
 ---
 
@@ -472,14 +478,18 @@ case GGCMD_HEX_DUMP:    h_read_bytes(fd, h->cmd, seq, p); break;  /* 同 READ_BY
 `AGENTS.driver.md` 写明"这些 `.h` 就是实现，改一处两个模块都受影响"；给 5 个
 `*_auto_offset.h` 加文件头注释标明生成器与命令，避免有人以为可以手改。
 
-### D16. 四个头文件在两个模块里各存一份（B 类，最有价值的结构改动）
+### D16. 四个头文件在两个模块里各存一份（**明确不做**）
 
 `cfi_bypass.h`、`rw_symbol_lookup.h`、`hide_debugfs_kprobes.h`、`anon_channel.h`
-在 `rw_driver/` 与 `brk_driver/` 各有一份，靠 `scripts/check_ko_shared.py` 逐字节比对防漂移。
+在两个模块目录里各有一份，靠 `scripts/check_ko_shared.py` 逐字节比对防漂移。
 
-**方案**：建 `ko/common/`，两个 `Makefile` 加 `-I$(src)/../common`。两个 `.ko` 仍各自编译，
-只是源码不再重复。收益是删掉一条护栏（`check_ko_shared.py` 的 4 条比对），因为它防的问题
-从此不存在。**代价**：`check_ko_src_sync.py` 的快照白名单要加 `common/`。
+原来打算建 `ko/common/` 收成一份。看过构建链之后否了：`build_ko.sh` 把每个模块的源目录
+**单独拷进内核树**再 `make M=`，两个 `.ko` 是完全独立的编译单元；要共享一份头，只能让
+Makefile 指回仓库路径，那会把构建机绝对路径写进 `.ko` 的 `.rodata` —— 而这两个模块专门用
+`-ffile-prefix-map=$(src)=/build` 在抹掉构建机痕迹。为省 4 份头文件去破隐蔽性，不值。
+
+所以这条的结论是：**重复是有意的，护栏才是解法**。`check_ko_shared.py` 保 3 个头
+（`anon_channel.h` 两边实现本就不同，不该比），已纳入 `run_tests.bat`。
 
 ### D17. 上游示例程序（见 A6）
 
@@ -525,13 +535,29 @@ case GGCMD_HEX_DUMP:    h_read_bytes(fd, h->cmd, seq, p); break;  /* 同 READ_BY
 `.bat` / `.ps1` 被文本工具改写后掉了 CRLF，`^` 续行失效导致 `build_ndk.bat` 报
 `'ptimizations)' 不是内部或外部命令`，已按 `.gitattributes` 的 `eol=crlf` 复原。
 
-### 第 2 波：结构（`ko/` 重排）
+### 第 2 波：结构（`ko/` 重排，已完成）
 
-`ko/rwProcMem33/rwProcMem33Module/rw_driver/` → `ko/rw-driver/`，
-`ko/rwProcMem33/hwBreakpointProcModule/brk_driver/` → `ko/brk-driver/`，
-新建 `ko/common/` 放 4 个重复头（A1 + D16），上游示例移出（A6）。
-同步 6 个脚本常量，`check_ko_src_sync.py` 快照重算，重编两个 `.ko`。
-**这一波必须单独一个提交，且必须先上机验一次再动第 3 波。**
+| 原 | 现 | 说明 |
+|---|---|---|
+| `ko/rwProcMem33/rwProcMem33Module/rw_driver/` | `ko/rw-driver/` | 23 文件 |
+| `ko/rwProcMem33/hwBreakpointProcModule/brk_driver/` | `ko/brk-driver/` | 17 文件 |
+| `ko/rwProcMem33/{docs-afei,tools,README.md,AFEI_CHANGES.md}` + 7 个示例工程 | `ko/upstream/` | 148 文件，不构建不比对 |
+| — | `ko/common/` | **没建**，见 D16 |
+
+同步了 5 个脚本：`build_ko.sh`（`mksrc`）、`check_ko_shared.py`（`BASE_REL` + 3 对相对路径）、
+`check_ko_src_sync.py` 与 `sync_ko_src.py`（改成 `PAIRS` 显式配对）、
+`check_kernel_cmd_sync.py`（`KO_REL`）。`build_ko.sh` 的 `dir)` 不动——那里指工作副本。
+
+**怎么验的**：重排前后各编一次两个 `.ko`，二进制逐字节相同：
+
+```
+brk-driver.ko  7ec6203f03960f9464062d438555e9b7aac6b0a55154e8bdf424406757e1bf45
+rw-driver.ko   ed996d2281ebecdc8f0135b0b160ae144daad1e02e595de6fc053a85f0e223f4
+```
+
+所以这次没有"先上机验一次"的必要——设备上跑的东西一个字节都没变。真正待验的是
+`cf10f95` 那批新 `.ko`（设备上现在跑的是 12:27 的 `09dfd8f2…`，与仓库里的
+`ed996d22…` 不是同一份），那需要一次部署 + insmod，单独做。
 
 ### 第 3 波：文件拆分（只挪函数，不改行为）
 
@@ -546,6 +572,13 @@ D9（63 个工具名统一，新旧名并存一个周期）、C1（`GHOST` → `
 
 前两波做完仓库就"能读"了；第 3 波影响可维护性；第 4 波改动面最大、收益最低，
 可以只做 D4 和 D9 的明显错位，其余按新增命令的新规则走，存量不动。
+
+### 还剩一处不属于四波范围
+
+设备上跑的内存模块是 12:27 编的 `09dfd8f2…`，仓库里的产物是 13:45 编的 `ed996d22…`，
+大小相同内容不同——`cf10f95` 那次重新构建的 `.ko` 从未上过机。这不是命名问题，
+是"交付产物与在跑版本不一致"，需要一次部署 + insmod + `gg_self_test` 才算闭环。
+断点模块两边一致（`7ec6203f…`）。
 
 ---
 
