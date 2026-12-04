@@ -1,4 +1,4 @@
-﻿# run_itest.ps1 — 设备端集成测试（需已 root 设备 + adb）
+# run_itest.ps1 — 设备端集成测试（需已 root 设备 + adb）
 # 编译 itest → push → 以 root 运行 → 收集结果
 # adb 会把推送进度、守护进程提示写到 stderr。PS 5.1 在 $ErrorActionPreference='Stop'
 # 下会把 native 命令的 stderr 直接包装成终止性错误 —— 表现为「推送明明成功却报错退出」。
@@ -25,7 +25,7 @@ if (-not (Test-Path $cc)) { throw "NDK clang 未找到: $cc" }
 & $cc -O2 -Wall -I"$Root" -o "$Root\build\native\itest" `
     "$Root\tests\integration\itest.c" `
     "$Root\agentd\driver.c" "$Root\agentd\process.c" "$Root\agentd\search.c" `
-    "$Root\agentd\freeze.c" "$Root\agentd\version.c" "$Root\agentd\dump.c" `
+    "$Root\agentd\freeze.c" "$Root\agentd\ko_version.c" "$Root\agentd\dump.c" `
     "$Root\third_party\cJSON.c" -pie
 if ($LASTEXITCODE -ne 0) { throw "itest 编译失败" }
 

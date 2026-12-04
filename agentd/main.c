@@ -50,7 +50,7 @@ gg_watch_t  g_watch;   /* 硬件断点监视（CE 式"什么访问了这个地�
  * 历史：afei 的 prebuilt 有两处致命缺陷 —— 命令码从 0 起始（OPEN_PROCESS(1) 会落到
  * CLOSE_PROCESS → put_pid 解野指针），命中回调用 mutex 而非 raw_spinlock（调试异常
  * 上下文睡眠 → scheduling while atomic）。实测一调就整机重启。
- * 现在由 scripts/build_hwbp_ko.sh 自编译并修好四条缺陷，部署脚本会自动覆盖 prebuilt。
+ * 现在由 scripts/build_ko.sh all 自编译并修好四条缺陷，部署脚本会自动覆盖 prebuilt。
  * 探测见 g_hwbp_probe。 */
 int g_hwbp_allowed = 0;   /* --hwbp：跳过探测强制启用（自担风险） */
 

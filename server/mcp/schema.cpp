@@ -505,7 +505,7 @@ static const std::vector<ToolDef>& build() {
              "**可同时挂多个断点**：重复调用本工具即可，每次挂一个不同地址；"
              "同一地址重复调用会覆盖原断点。上限 8 个（ARM64 硬件槽位有限）。"
              "返回值 breakpoints 数组列出当前所有断点。\n"
-             "依赖自编译的 hwBreakpointProc 模块（scripts/build_hwbp_ko.sh 产出，"
+             "依赖自编译的 brk-driver 模块（scripts/build_ko.sh all 产出，"
              "由 deploy.ps1 自动部署）。agentd 首次调用时会探测模块命令码基准："
              "上游 afei 那份 prebuilt 是 0 起始枚举且回调用 mutex，发 INST 会打崩内核，"
              "探测不通过则返回 DEGRADED 并说明原因。",

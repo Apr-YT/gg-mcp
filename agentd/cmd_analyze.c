@@ -125,7 +125,7 @@ void h_watch(int fd, uint32_t seq, cJSON *p) {
                          "hwbp unavailable: GET_NUM_BRPS returned 4, which means the loaded "
                          "module uses a 0-based command enum (afei prebuilt), so INST would "
                          "panic the kernel. Deploy the self-built module "
-                         "(scripts/build_hwbp_ko.sh), or force with agentd --hwbp");
+                         "(scripts/build_ko.sh all), or force with agentd --hwbp");
             }
             return;
         }

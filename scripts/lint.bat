@@ -6,17 +6,16 @@ set ROOT=%~dp0..
 echo === GG-MCP lint ===
 echo.
 
-echo [1/4] Trailing whitespace + tab check (agentd/server/tools/native C sources)...
+echo [1/4] Trailing whitespace + tab check (agentd/server/ui C sources)...
 set FOUND=0
 for /R "%ROOT%\agentd" %%f in (*.c *.h) do call :check "%%f"
 for /R "%ROOT%\server" %%f in (*.cpp *.h) do call :check "%%f"
-for /R "%ROOT%\tools\gg-ui" %%f in (*.cpp *.h) do call :check "%%f"
-for /R "%ROOT%\native" %%f in (*.c *.h) do call :check "%%f"
+for /R "%ROOT%\ui" %%f in (*.cpp *.h) do call :check "%%f"
 if "%FOUND%"=="0" (echo   clean) else (echo   %FOUND% files flagged - fix or whitelist)
 echo.
 
 echo [2/4] TODO/FIXME markers...
-findstr /S /I "TODO FIXME" "%ROOT%\agentd\*.c" "%ROOT%\agentd\*.h" "%ROOT%\server\*.cpp" "%ROOT%\server\*.h" "%ROOT%\native\*.c" 2>nul
+findstr /S /I "TODO FIXME" "%ROOT%\agentd\*.c" "%ROOT%\agentd\*.h" "%ROOT%\server\*.cpp" "%ROOT%\server\*.h" 2>nul
 echo   (list above, if any)
 echo.
 
@@ -36,7 +35,7 @@ if errorlevel 1 goto :lint_nocppcheck
 cppcheck --enable=warning,performance --error-exitcode=2 -q ^
   --suppress=*:*third_party* ^
   -I "%ROOT%\third_party" -I "%ROOT%\shared" ^
-  "%ROOT%\agentd" "%ROOT%\server" "%ROOT%\tools\gg-ui" "%ROOT%\native"
+  "%ROOT%\agentd" "%ROOT%\server" "%ROOT%\ui"
 if errorlevel 2 goto :lint_cppcheck_fail
 echo   cppcheck clean
 goto :lint_cppcheck_done

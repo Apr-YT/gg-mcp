@@ -678,7 +678,7 @@ static ssize_t rwproc_write_mem(gg_driver_t *d, pid_t pid, uint64_t addr,
 /* ---------- GG-TOUCH 内核虚拟触摸（已下线） ----------
  * 驱动从未实现 TAP/SWIPE，原占 15/16 且 15 与 UNHIDE 撞号。命令号重排后两个号位
  * 永久释放，agentd 不再有对应常量。保留签名供上层调用，恒返回 -1。
- * 要真做的话见 docs/engineering/GG-GHOST.md。 */
+ * 要真做的话见 docs/engineering/TOUCH.md。 */
 int driver_touch_tap(gg_driver_t *d, uint32_t x, uint32_t y, uint32_t hold_ms) {
     (void)x; (void)y; (void)hold_ms;
     set_err(d, "GG-TOUCH unavailable: driver does not implement TAP; command slot retired");
