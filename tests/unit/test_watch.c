@@ -18,6 +18,10 @@
 #include <stdio.h>
 #include <string.h>
 
+/* watch.h 声明、main.c 定义（2026-12-04 --watch-ptrace 改造后）；
+ * 本测试只编 watch.c，这里补桩。 */
+int g_force_ptrace_watch = 0;
+
 static int fails = 0;
 static void check(int cond, const char *m) {
     printf("%s %s\n", cond ? "ok  :" : "FAIL:", m);
@@ -129,9 +133,14 @@ static void watch_init(gg_watch_t *w) {
     w->active = 1;
     w->use_driver = 2;           /* rwproc33 路径 */
     w->drv = (gg_driver_t *)w;   /* mock 不 deref, 任意非空 */
-    w->rwproc_bp_count = 1;
-    w->rwproc_bp_ids[0] = 0xAAAA;
-    w->rwproc_hit_consumed[0] = 0;
+    /* 2026-12-04 多断点重构后 poll 读 slots[]（每槽位 = 一个地址，
+     * bp_ids[] 是该地址的 per-线程句柄，hit_consumed[] 与之一一对应）。
+     * 旧的扁平字段只由 watch_start 向槽位 0 单向镜像，poll 不再写。 */
+    w->slots[0].used = 1;
+    w->slots[0].bp_count = 1;
+    w->slots[0].bp_ids[0] = 0xAAAA;
+    w->slots[0].addr = 0x10000;
+    w->slots[0].hit_consumed[0] = 0;
 }
 
 static int field_ok(const gg_watch_hit_t *h, int idx) {
@@ -159,7 +168,7 @@ int main(void) {
     check(n == 3, "1) 1bp real=3 -> poll 返回 3");
     check(field_ok(&out[0], 0) && field_ok(&out[1], 1) && field_ok(&out[2], 2),
           "1) 命中字段透传 (tid/pc/addr/r0/sp/lr)");
-    check(w.rwproc_hit_consumed[0] == 3, "1) consumed 推进到 3");
+    check(w.slots[0].hit_consumed[0] == 3, "1) consumed 推进到 3");
 
     /* === 2) cap 截断: 剩余命中下次 poll 补齐 === */
     mock_clear();
@@ -168,10 +177,10 @@ int main(void) {
     watch_init(&w);
     n = watch_poll(&w, w.drv, out, 4);
     check(n == 4, "2) real=10 cap=4 -> 返回 4");
-    check(w.rwproc_hit_consumed[0] == 4, "2) consumed 只推进 4");
+    check(w.slots[0].hit_consumed[0] == 4, "2) consumed 只推进 4");
     n = watch_poll(&w, w.drv, out, 64);
     check(n == 6 && field_ok(&out[0], 4), "2) 再 poll -> 返回剩余 6 (从 idx4 起)");
-    check(w.rwproc_hit_consumed[0] == 10, "2) consumed 推进到 10");
+    check(w.slots[0].hit_consumed[0] == 10, "2) consumed 推进到 10");
 
     /* === 3) 去重游标（真机行为固化）: 第二次 poll 只返回新增 === */
     mock_clear();
@@ -187,17 +196,17 @@ int main(void) {
     n = watch_poll(&w, w.drv, out, 64);
     check(n == 0, "3) poll#3 无新增 -> 0");
 
-    /* === 4) 多 bp 独立游标 === */
+    /* === 4) 同槽位多 bp（同地址多线程句柄）独立游标 === */
     mock_clear();
     for (int i = 0; i < 3; i++) mock_add(i, 5000 + i, 0xB000 + (uint64_t)i * 4, i);
     g_real = 3;
     watch_init(&w);
-    w.rwproc_bp_count = 2;
-    w.rwproc_bp_ids[1] = 0xBBBB;
-    w.rwproc_hit_consumed[1] = 0;
+    w.slots[0].bp_count = 2;
+    w.slots[0].bp_ids[1] = 0xBBBB;
+    w.slots[0].hit_consumed[1] = 0;
     n = watch_poll(&w, w.drv, out, 64);
     check(n == 6, "4) 2bp 各 3 条 -> 返回 6");
-    check(w.rwproc_hit_consumed[0] == 3 && w.rwproc_hit_consumed[1] == 3,
+    check(w.slots[0].hit_consumed[0] == 3 && w.slots[0].hit_consumed[1] == 3,
           "4) 两个 bp 游标各自推进 3");
 
     /* === 5) active=0 门控 === */
@@ -241,6 +250,43 @@ int main(void) {
     watch_init(&w);
     n = watch_poll(&w, w.drv, out, 64);
     check(n == 1 && w.degraded == 1, "9) flags 带 DEGRADED -> w.degraded=1");
+
+    /* === 10) 多槽位并存（多地址断点）: 槽位轮转、来源标注正确 === */
+    mock_clear();
+    for (int i = 0; i < 3; i++) mock_add(i, 8000 + i, 0xE000 + (uint64_t)i * 4, i);
+    g_real = 3;
+    watch_init(&w);
+    w.slots[1].used = 1;
+    w.slots[1].bp_count = 1;
+    w.slots[1].bp_ids[0] = 0xBBBB;
+    w.slots[1].addr = 0x20000;
+    w.slots[1].hit_consumed[0] = 0;
+    n = watch_poll(&w, w.drv, out, 64);
+    check(n == 6, "10) 双槽位各 3 条 -> 返回 6");
+    check(out[0].slot == 0 && out[2].slot == 0 && out[3].slot == 1 && out[5].slot == 1,
+          "10) 前 3 条 slot=0 后 3 条 slot=1");
+    check(out[0].bp_slot_addr == 0x10000 && out[3].bp_slot_addr == 0x20000,
+          "10) bp_slot_addr 标注各自来源地址");
+    check(w.slots[0].hit_consumed[0] == 3 && w.slots[1].hit_consumed[0] == 3,
+          "10) 两个槽位游标各自推进 3");
+
+    /* === 11) round-robin 配额: cap=4 两槽位均分, 不许第一槽吃满 ===
+     * （2026-12-04 修复的行为固化: 旧实现外层 n<cap 退出, 槽位 0 吃光配额） */
+    mock_clear();
+    for (int i = 0; i < 3; i++) mock_add(i, 9000 + i, 0xF000 + (uint64_t)i * 4, i);
+    g_real = 3;
+    watch_init(&w);
+    w.slots[1].used = 1;
+    w.slots[1].bp_count = 1;
+    w.slots[1].bp_ids[0] = 0xBBBB;
+    w.slots[1].addr = 0x20000;
+    w.slots[1].hit_consumed[0] = 0;
+    n = watch_poll(&w, w.drv, out, 4);
+    check(n == 4, "11) cap=4 双槽位 -> 2+2 均分");
+    check(w.slots[0].hit_consumed[0] == 2 && w.slots[1].hit_consumed[0] == 2,
+          "11) 两槽位游标各推进 2（无丢失, 剩余补齐）");
+    n = watch_poll(&w, w.drv, out, 64);
+    check(n == 2, "11) 再 poll -> 剩余 1+1");
 
     printf(fails ? "\n== FAILED: %d ==\n" : "\n== ALL PASS ==\n", fails);
     return fails ? 1 : 0;
