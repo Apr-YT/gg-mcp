@@ -9,14 +9,5 @@
   "result_cap": 100000,
   "export_dir": "exports",
   "max_save_bytes": 268435456,
-  "ko": {
-    "type": "rwproc",
-    "dir": "/data/adb/vendor_security",
-    "file": "",
-    "version_pattern": "6.12.*",
-    "strict": true,
-    "dev_path": "",
-    "qx_key": ""
-  },
   "wire_key": ""
 }
