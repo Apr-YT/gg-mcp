@@ -3,7 +3,7 @@
  * 域内命令：GGCMD_GHOST_TAP / GGCMD_GHOST_SWIPE
  *
  * 这两条**不依赖 attach** —— 触摸是系统级输入事件，跟目标进程无关
- * （driver_touch_tap 走的是 rwproc33 的内核注入通道）。
+ * （driver_touch_tap 走的是 rw-driver 的内核注入通道）。
  *
  * 一个已知缺口（schema 层没钳制）：坐标直接用 uint32 传给驱动，
  * 超出屏幕范围时由驱动那边决定行为。要在 schema 里加 max 约束的话，

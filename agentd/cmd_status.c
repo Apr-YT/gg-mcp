@@ -90,7 +90,7 @@ void h_kernel_status(int fd, uint32_t seq, cJSON *p) {
     cJSON_AddBoolToObject(r, "watch_active", w_active ? 1 : 0);
     cJSON_AddNumberToObject(r, "watch_pid", (double)w_pid);
     cJSON_AddNumberToObject(r, "watch_hits", (double)w_hits);
-    /* 0=ptrace 1=QX驱动 2=rwproc33驱动（见 watch.h use_driver 注释） */
+    /* 0=ptrace 1=QX驱动 2=brk-driver 驱动（见 watch.h use_driver 注释） */
     cJSON_AddNumberToObject(r, "watch_mode", (double)w_mode);
     /* 显式重连的结果：true 表示本次调用的 op=reconnect 成功，上面的
      * state/ko_loaded/anon 信息全部来自**重连之后**重新建立的通道。 */

@@ -110,7 +110,7 @@ int parse_u64_strict(const char *s, uint64_t *out) {
     return 1;
 }
 
-/* force 参数: 1 = 允许驱动临时改 PTE 强制读（rwproc33 的 is_force_read）。
+/* force 参数: 1 = 允许驱动临时改 PTE 强制读（rw-driver 的 is_force_read）。
  * 只接受 0/1，不把任意整数塞给驱动（那是未定义语义）。
  * 背景：PC 端 schema 与 handler 一直在传 force，agentd 早期把它丢掉了，
  * 表现为"读未驻留页失败，加 force 也没用"。 */
@@ -680,7 +680,7 @@ int main(int argc, char **argv) {
     }
     results_init(&g_eng.results, g_eng.result_cap);
 
-    /* 对接 rwproc33：模块由 install_ko.sh 预先 insmod，这里只做节点发现 + 打开。
+    /* 对接 KO：模块由 install_ko.sh 预先 insmod，这里只做节点发现 + 打开。
      * 不在 agentd 里 insmod —— 该模块 hide_by_default，重复 insmod 会 EEXIST。 */
     if (rwproc_attach(&g_eng.drv) != 0) {
         log_msg("rwproc_attach failed: %s", g_eng.drv.last_error);

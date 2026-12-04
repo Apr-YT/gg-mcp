@@ -66,7 +66,7 @@ typedef struct gg_watch_hit {
 /* 单个断点槽（多断点并存时 gg_watch.slots[] 里的一项）。
  *
  * 每个槽位对应一个被监视的地址，有自己的一组 perf_event 句柄
- * （rwproc33 路径下每个目标线程一个句柄）和独立的命中消费游标。
+ * （brk-driver 路径下每个目标线程一个句柄）和独立的命中消费游标。
  * 分槽的原因：句柄是 per-thread 的，一个断点对 N 线程目标就占 N 个
  * 内核句柄；多断点混在一个扁平数组里就没法知道哪个句柄属于哪个地址，
  * 命中也就无法标明来源。 */
@@ -84,7 +84,7 @@ typedef struct gg_watch_slot {
 typedef struct gg_watch {
     pid_t   pid;
     int     active;
-    int     use_driver;            /* 0=ptrace, 1=QX 驱动, 2=rwproc33 驱动 */
+    int     use_driver;            /* 0=ptrace, 1=QX 驱动, 2=brk-driver 驱动 */
     struct gg_driver *drv;         /* use_driver 时的驱动 */
     uint64_t bp_addr;              /* 断点地址（get_hits 用） */
     pid_t  *tids;                /* 已附加线程（ptrace 路径） */
@@ -94,7 +94,7 @@ typedef struct gg_watch {
     pthread_mutex_t mtx;
     gg_watch_hit_t hits[GG_WATCH_MAX_HITS];
     int  hit_count;
-    /* rwproc33 路径（brk_driver）:
+    /* brk-driver 路径:
      * 硬件断点默认只绑目标 pid 的 leader 线程（模块 CMD_INST 用 pid_task(PIDTYPE_PID)），
      * 而游戏写入常来自工作线程 → 命中率为 0。因此按线程注册: 最多 GG_RWPROC_MAX_BPS 个
      * 断点（主线程 + 最活跃线程），每个 bp 一个 perf_event + 独立命中消费游标

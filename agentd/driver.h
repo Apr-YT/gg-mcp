@@ -1,4 +1,4 @@
-/* driver.h — agentd 内核驱动抽象层（仅 rwproc33）
+/* driver.h — agentd 内核驱动抽象层（仅 rw-driver / brk-driver 两个 KO）
  *
  * 两个 LKM（rw_driver + brk_driver），各自创建 /proc/<AUTH_KEY>/<AUTH_KEY> 节点，
  * 用 read() 走 33 字节头协议（非 ioctl）。协议见 docs/engineering/PROTOCOL.md。
@@ -21,7 +21,7 @@ extern "C" {
 #define HW_BP_TYPE_RW  3
 #define HW_BP_TYPE_X   4
 
-/* ---- rwproc33（abcz316/rwProcMem33） ---- */
+/* ---- rw-driver / brk-driver（KO 通道） ---- */
 
 /* rw_driver / brk_driver 共用的 33 字节请求头（packed）：
  * read(fd, buf, 33+data_size)：头在 buf[0..32]，数据区在 buf[33..]；
@@ -107,11 +107,11 @@ typedef struct gg_driver {
 
     /* KO 加载信息 */
     int   ko_loaded;         /* 通道自检/节点打开成功即置位 */
-    char  ko_module[256];    /* 模块标识（固定 "rwproc33"） */
+    char  ko_module[256];    /* 模块标识（当前构造为 "rw-1"，不是模块真名） */
     char  ko_file[512];      /* 节点发现说明 */
     char  ko_version[64];    /* 驱动标识 */
 
-    /* rwproc33 后端 */
+    /* KO 后端 */
     int    rwproc_mem_fd;     /* rw_driver 节点 fd（-1=未打开） */
     /* 匿名 inode 通道 fd（anon_inode:rwproc）。>=0 时内存模块的所有命令改走
      * ioctl(fd, 33, buf)，proc fd 只作为引导/重连入口保留。
@@ -146,7 +146,7 @@ typedef struct gg_driver {
 
 extern int g_ring_enabled;
 
-/* 初始化 rwproc33 后端。mem_key/bp_key 为两模块的 proc 节点 auth key
+/* 初始化 KO 后端。mem_key/bp_key 为两模块的 proc 节点 auth key
  * （可 NULL/空 → 自动扫描 /proc 找 <key>/<key> 节点，但节点被隐藏时扫描不到）。 */
 int driver_init_rwproc(gg_driver_t *d, const char *mem_key, const char *bp_key);
 

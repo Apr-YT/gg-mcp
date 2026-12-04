@@ -191,7 +191,7 @@ int watch_start(gg_watch_t *w, gg_driver_t *drv, pid_t pid, uint64_t addr,
     w->bp_addr = addr;
     w->drv = drv;
 
-/* 路径 2: rwproc33 驱动硬件断点（brk_driver, perf_event, 无密钥门控）。
+/* 路径 2: brk-driver 硬件断点（perf_event, 无密钥门控）。
      * 驱动 read() 命令分发 + CMD 13 INST_PROCESS_HWBP_ALL: 驱动内 for_each_thread 枚举
      * 进程全部线程各注册一个断点（per-task 断点, 任务切换自动换装, 不受每 CPU WRP 4 槽限）。
      * 一次调用全覆盖, 不依赖用户态枚举线程。 */
@@ -227,7 +227,7 @@ int watch_start(gg_watch_t *w, gg_driver_t *drv, pid_t pid, uint64_t addr,
 
         w->use_driver = 2;
         w->drv = drv;
-        w->ntids = nb;          /* 显示修复: rwproc33 路径也写回 ntids（原只在 ptrace 路径赋值） */
+        w->ntids = nb;          /* 显示修复: brk-driver 路径也写回 ntids（原只在 ptrace 路径赋值） */
         w->active = 1;
 
         /* 槽位 0 的句柄同步到旧的扁平字段：只读单断点的调用方
@@ -326,7 +326,7 @@ void watch_stop(gg_watch_t *w) {
         return;
     }
     if (w->use_driver == 2) {
-        /* rwproc33 路径: 卸载全部槽位的全部线程断点 */
+        /* brk-driver 路径: 卸载全部槽位的全部线程断点 */
         for (int s = 0; s < GG_WATCH_MAX_SLOTS; s++) {
             for (int i = 0; i < w->slots[s].bp_count; i++) {
                 rwproc_hwbp_stop(w->drv, w->slots[s].bp_ids[i]);
@@ -462,7 +462,7 @@ static void enrich_hit(gg_driver_t *d, pid_t pid, gg_watch_hit_t *h) {
 int watch_poll(gg_watch_t *w, gg_driver_t *drv, gg_watch_hit_t *out, int cap) {
     if (!w->active) return 0;
     if (w->use_driver == 2) {
-        /* rwproc33 路径: 每个线程断点独立取命中; 模块命中累计不清零且只能从向量头取
+        /* brk-driver 路径: 每个线程断点独立取命中; 模块命中累计不清零且只能从向量头取
          * （无分页/无清除, 上限 1024）, 一次取大窗口并只上报 [consumed, real) 的新命中。
          * 多断点: 遍历所有槽位，每个槽位有自己的句柄数组与消费游标。 */
         enum { RWPROC_POLL_BATCH = 512 };

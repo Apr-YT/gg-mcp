@@ -1,6 +1,6 @@
 /* driver.c — 内核驱动抽象层
  *
- * 只有一种后端：rwproc33 系 KO（insmod 加载），两个模块各一个 /proc 节点。
+ * 只有一种后端：KO 系（rw-driver / brk-driver，insmod 加载），两个模块各一个 /proc 节点。
  * 通信是 read(fd, [33B 头][payload])，读内存/写内存/取句柄全走这条；
  * 装得上就升级成匿名 inode 通道（ioctl），绕开 proc 文件面。
  *
@@ -56,7 +56,7 @@ static void clear_err(gg_driver_t *d) {
     d->last_error_at = 0;
 }
 
-/* ---------- rwproc33 后端（proc read，33B 头协议） ----------
+/* ---------- KO 后端（proc read，33B 头协议） ----------
  *   read(fd, buf, 33 + size)：
  *     buf[0..32] 是 packed 头 {cmd, p1, p2, p3, buf_size}
  *     返回值 = 结果长度，负值 = -errno
@@ -692,7 +692,7 @@ int driver_touch_swipe(gg_driver_t *d, uint32_t x1, uint32_t y1,
     return -1;
 }
 
-/* ---------- rwproc33 硬件断点（brk_driver） ---------- */
+/* ---------- brk-driver 硬件断点 ---------- */
 
 int rwproc_hwbp_start(gg_driver_t *d, pid_t pid, uint64_t addr, int type, int len,
                       uint64_t *bp_id) {
@@ -868,7 +868,7 @@ int driver_self_test(gg_driver_t *d) {
      * 真实加载（节点在、ioctl 注册、数据可读），名字无关。 */
     d->ko_loaded = 0;
 
-    /* rwproc33 型：打开自身进程句柄 + 读回环自检。
+    /* KO 型：打开自身进程句柄 + 读回环自检。
      *
      * ⚠️ 自检不能当硬门禁：同一台设备同一个 KO，干净重启后第一次是 OK，之后会
      * 出现"读成功但内容全 0"（驱动对「目标 == 当前进程」这条路径有缺陷），而同
