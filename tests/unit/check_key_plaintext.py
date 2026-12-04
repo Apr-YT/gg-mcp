@@ -24,7 +24,10 @@ import sys
 
 ENV_KEYS = ("GG_PROC_MEM_KEY", "GG_PROC_BP_KEY")
 CONF_REL = os.path.join("configs", "agentd.local.conf")
-CONF_NAMES = ("RWPROC_MEM_KEY", "RWPROC_BP_KEY")
+# 当前键名在前，两代旧名在后：48f41cb 把 RWPROC_* 迁到 NK_*，本脚本没跟改，
+# 于是配置换成新名后 load_keys 一条都匹配不上，护栏静默降级成 SKIP。
+CONF_NAMES = ("NK_MEM", "NK_BRK",
+              "RWPROC_MEM_KEY", "RWPROC_BP_KEY", "GG_MEM_KEY", "GG_BRK_KEY")
 MIN_LEN = 16
 
 

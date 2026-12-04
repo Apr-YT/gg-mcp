@@ -24,9 +24,10 @@
 | PC 界面怎么用、怎么改 | [GG_UI.md](engineering/GG_UI.md) |
 | 指针链怎么搜、有什么限制 | [POINTER_PATH.md](engineering/POINTER_PATH.md) |
 | UE4 对象/坐标怎么定位 | [UE4_REFLECTION.md](engineering/UE4_REFLECTION.md) + [reference/UE4_ESP_TECH.md](reference/UE4_ESP_TECH.md) |
+| 某个名字为什么这么叫、要不要改 | [NAMING.md](engineering/NAMING.md) |
 | 某次改动当时怎么想的 | [archive/](archive/)（尤其 DELIVERY_LOG_2026H2.md） |
 
-## 工程文档（`engineering/`，14 篇）
+## 工程文档（`engineering/`，15 篇）
 
 **现状类**——事实必须准，数字一律指向 PROJECT_MAP：
 
@@ -50,6 +51,7 @@
 | [POINTER_PATH.md](engineering/POINTER_PATH.md) | `gg_pointer_path` 的编址约定、回溯算法、锚点选择、已知限制。 |
 | [UE4_REFLECTION.md](engineering/UE4_REFLECTION.md) | UE4 反射定位方法：签名→命中→反汇编→全局地址。 |
 | [DEVICE_PROBE.md](engineering/DEVICE_PROBE.md) | 绕过 MCP，直接用探针从设备读数据。 |
+| [NAMING.md](engineering/NAMING.md) | 命名审计：目录/文件/标识符/对外契约对不上的地方，四波改法与代价。 |
 
 `audit/REVIEW_2026-12-01.md` 是最近一次代码审查记录（未合并项在 BACKLOG）。
 

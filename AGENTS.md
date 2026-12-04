@@ -80,6 +80,8 @@ KO 构建只认设备配置：`scripts/ko_layout_assert.h` 把设备 BTF 的 12 
   `check_kernel_cmd_sync.py` 抓漏
 - 改了 `ko/` 工作副本，用 `scripts/sync_ko_src.py` 回写快照，
   `check_ko_src_sync.py` 比对两边
+- 改任何文件名/目录名/标识符前先看 `docs/engineering/NAMING.md`：哪些能改、哪些是
+  wire 契约不能改、改一次要同步哪几个脚本常量
 
 <!-- aoci:begin -->
 ## AOCI 仓库认知
