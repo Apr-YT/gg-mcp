@@ -69,7 +69,13 @@ def find_calls(src, name):
 
 
 def main():
-    root = sys.argv[1] if len(sys.argv) > 1 else "."
+    # 兜底不能用 "."：从别处无参调用时 cwd 不对，会静默 SKIP 成假绿
+    # （与 check_key_plaintext.py / check_dispatch_consistency.py 的推导方式一致）。
+    if len(sys.argv) > 1:
+        root = sys.argv[1]
+    else:
+        root = os.path.abspath(os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), "..", ".."))
     path = os.path.join(root, "agentd", "driver.c")
     if not os.path.exists(path):
         print("[scalar-cmd-check] SKIP: %s 不存在" % path)
