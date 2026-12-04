@@ -170,3 +170,47 @@ build/env 自动推导 → 布局断言 → clang 编译 → CRC 修补 → 拷�
 部署脚本几乎每个 `adb` 调用都要收输出（`Adb-Sh` 还要从输出解析 `GG_ADB_RC=`）；
 `su -c "..."` 再裹 `sh -c '...'` 的三段引号传参在 5.1 与 7 上规则不同，`&&`、`$?` 会被吃掉。
 实际症状是脚本跑到读 key 那步才报「缺少驱动节点 key」，排查成本远高于让用户装 pwsh。
+
+## 4. 逆向素材外置（`D:\compile\GG-mcp-assets`）
+
+目标库、设备厂商 KO、实验截图与一次性脚本约 510 MB，不属于源码树。2026-12-05 迁到
+仓库同级的 `GG-mcp-assets/`，源码树里只留**目录联接（junction）与硬链接**。
+
+```
+D:\compile\GG-mcp-assets\
+├── ue4/        libUE4.so                     168 MB  目标库，arm64_globals / ue4_* 用
+├── devmod/     all/ (408 .ko) + modules.tar  261 MB  CRC 映射源，build_ko.sh 用
+├── device/     _device_config.gz                     设备内核 config 备份
+├── shots/      ui_shot.bmp + game/ 42 张 + ui/ 21 张 逆向与 UI 验证截图
+└── scratch/    _submit*.py / _batch*.txt / orig/     一次性实验脚本与源码备份
+```
+
+仓库里保留下来的两个链接：
+
+| 仓库内路径 | 类型 | 指向 | 谁依赖 |
+|---|---|---|---|
+| `build/devmod` | Junction | `assets\devmod` | `build_ko.sh`（`DEV_KO_DIR` 默认值）、`patch_ko_versions.py` |
+| `build/libUE4.so` | HardLink | `assets\ue4\libUE4.so` | `scripts/arm64_globals.py` 的离线扫描 |
+
+WSL 侧经 `/mnt/d/` 能正常跟随 junction，实测迁移后 `build_ko.sh all` 仍得
+`missing=0`，与迁移前一致。硬链接同卷不占第二份空间：`dir` 里 `libUE4.so` 仍显示
+168 MB，但磁盘只存一份。
+
+**重建命令**（新机器或链接被清掉时）：
+
+```powershell
+New-Item -ItemType Junction -Path build\devmod -Target D:\compile\GG-mcp-assets\devmod
+New-Item -ItemType HardLink -Path build\libUE4.so -Target D:\compile\GG-mcp-assets\ue4\libUE4.so
+```
+
+**三个坑**：
+
+1. **`git clean -xdf` 会删掉这两个链接。** `build/` 整体在 `.gitignore` 里，git 分不清
+   链接与实体目录。删了不报错，下次 `build_ko.sh` 才在 CRC 映射那步失败。
+2. **不要对 `build/` 做 `Copy-Item -Recurse` 或 `robocopy` 备份**：会顺着 junction
+   把 500 MB 素材复制一遍，备份体积凭空翻倍。
+3. **删 junction 用 `[System.IO.Directory]::Delete()`**，不要用 `Remove-Item -Recurse`
+   —— 后者可能跟进目标目录去删真实内容。
+
+`hcr_practice.png` 故意留在 `build/`：`scripts/find_button.py` 的默认输入是
+`build/hcr_practice.png`（`sys.argv` 缺省值），移走会让那个工具默认跑空。
