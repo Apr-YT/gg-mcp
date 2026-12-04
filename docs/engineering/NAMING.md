@@ -4,7 +4,8 @@
 自研时期的 `rwNova`、改名后的 `rw-driver` / `brk-driver`、以及产品名 `gg-ghost-mcp`。
 每一代都留在文件系统里，所以同一个东西常有四个名字，不同东西常共用一个名字。
 
-本文只做两件事：列出对不上的地方，给出可执行的改法。数值口径见 [PROJECT_MAP.md](PROJECT_MAP.md)。
+本文只做两件事：列出对不上的地方，给出可执行的改法。共 42 条，分五层。
+数值口径见 [PROJECT_MAP.md](PROJECT_MAP.md)。
 
 ---
 
