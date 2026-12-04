@@ -299,6 +299,14 @@ rem Skipped (OK) when the working copy is absent.
 echo === ko source snapshot: ko/rw-driver,ko/brk-driver vs build/rwProcMem33 ===
 "%PYEXE%" "%ROOT%\scripts\check_ko_src_sync.py" "%ROOT%"
 if errorlevel 1 ( echo [FAIL] ko source snapshot drifted - run scripts\sync_ko_src.py & exit /b 1 )
+
+rem Stale reference guard: renamed or deleted paths must not survive in comments,
+rem docstrings, .gitignore or docs. Compilers, build scripts and symbol greps are
+rem all blind to that class of reference. Ledger: docs/engineering/RENAMES.json.
+echo === stale references: renamed/deleted paths ===
+"%PYEXE%" "%ROOT%\scripts\check_stale_refs.py" "%ROOT%"
+if errorlevel 1 ( echo [FAIL] stale references - see docs\engineering\RENAMES.json & exit /b 1 )
+
 goto :gg_guardrails_done
 
 :gg_skip_guardrails

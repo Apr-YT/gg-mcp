@@ -19,7 +19,7 @@ jobs:
           mkdir -p build/pc
           g++ -std=c++17 -O2 -Wall -Wextra -I third_party -I shared -I server \
             server/main.cpp server/mcp/protocol.cpp server/mcp/schema.cpp server/session.cpp \
-            server/annotations.cpp server/device/wire.cpp \
+            server/annotations.cpp server/device/agent_client.cpp \
             -o build/pc/gg-ghost-mcp -lpthread
           ls -lh build/pc/gg-ghost-mcp
 
@@ -137,7 +137,7 @@ jobs:
           /tmp/t_wire
 
           echo "== test_wire_io =="
-          g++ -std=c++17 $SAN $CXX_INC tests/unit/test_wire_io.cpp server/device/wire.cpp -o /tmp/t_wire_io -lpthread
+          g++ -std=c++17 $SAN $CXX_INC tests/unit/test_wire_io.cpp server/device/agent_client.cpp -o /tmp/t_wire_io -lpthread
           /tmp/t_wire_io
 
           echo "== test_results_page =="
