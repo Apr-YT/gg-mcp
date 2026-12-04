@@ -504,7 +504,7 @@ case GGCMD_HEX_DUMP:    h_read_bytes(fd, h->cmd, seq, p); break;  /* 同 READ_BY
 3. `agentd/engine_internal.h` → `agentd_internal.h`，删三个空宏（B9）
 4. `tests/unit/wtest.cpp` → `tools/wire_cli.cpp`（B12）
 5. `tools/gg-ui/` → `ui/`（A3）
-6. `tools/ggghost.py` → `client/python/gg_client.py`（A4/B22）
+6. `tools/ggghost.py` → `client/python/gg_client.py`（A4）
 7. `docs/engineering/GG-GHOST.md` → `TOUCH.md`（C1，只改文件名与交叉引用）
 8. `configs/gg-ghost.json` → `configs/server.json`（C1，含 `.gitignore` 与 `deploy.ps1`）
 9. 删 `build_hwbp_ko.sh` / `build_rwproc_ko.sh`（B13）
