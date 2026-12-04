@@ -17,7 +17,7 @@
     少填了一个字段。这个 bug 在真机上是靠设备端直连探针（hwbp_hits.c）才定位的。
 
 本护栏断言：
-    driver.c 里唯一一处 RWBP_CMD_GET_HWBP_HIT_DETAIL 调用，其 data_size 实参
+    driver.c 里唯一一处 BC_HIT_DETAIL 调用，其 data_size 实参
     不能是字面量 0（必须是承载条目字节数的表达式）。
 
 注意：护栏只钉「别再传 0」，不校验 resp_cap / out_cap 与 data_size 是否一致
@@ -30,7 +30,7 @@ import re
 import sys
 import os
 
-CMD = "RWBP_CMD_GET_HWBP_HIT_DETAIL"
+CMD = "BC_HIT_DETAIL"
 
 def main():
     if len(sys.argv) < 2:

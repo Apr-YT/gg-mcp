@@ -5,7 +5,11 @@
 ## 快速开始
 
 构建:
-  cd scripts && build_all.bat                  :: 仅 PC: build_all.bat -Target pc
+  cd scripts && build_all.bat                  :: PC + Android + 两个 KO
+  cd scripts && build_ko.bat                    :: 只编两个 KO（默认 all）
+  cd scripts && build_ko.bat release            :: 两个 KO + GG-release.sh
+
+其他目标: build_all.bat -Target pc|android|ko|release；build_ko.bat rw|brk
 
 部署:
   cd scripts && powershell -ExecutionPolicy Bypass -File deploy.ps1
@@ -21,7 +25,7 @@
 ## 项目结构
 - agentd/ - Android端agentd
 - server/ - PC端MCP服务
-- ko/     - 内核模块源码快照（rwNova33 内存模块 / rwNova 断点模块）
+- ko/     - 内核模块源码快照（rw-driver 内存模块 / brk-driver 断点模块）
 - shared/ - wire 协议唯一事实源 (wire_protocol.h)
 - tests/  - unit / integration / regression
 - scripts/- 构建、部署、测试、基准、KO 源码同步

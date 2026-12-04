@@ -1,4 +1,4 @@
-# hwBreakpointProc_module 不变量与验证清单
+# brk_driver 不变量与验证清单
 
 本文件只记「改这里必须守住的约束」和「还没被验证的假设」。改动前先读。
 
@@ -60,7 +60,7 @@
 
 ```bash
 cd <内核源码树>
-make M=/mnt/d/project/workbuddy/GG-mcp/build/rwProcMem33/hwBreakpointProcModule/hwBreakpointProc_module modules
+make M=/mnt/d/project/workbuddy/GG-mcp/build/rwProcMem33/hwBreakpointProcModule/brk_driver modules
 ```
 
 必须按顺序验：

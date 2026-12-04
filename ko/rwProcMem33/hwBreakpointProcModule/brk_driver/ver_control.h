@@ -8,8 +8,8 @@
 // 生成proc用户层交互节点文件
 #define CONFIG_USE_PROC_FILE_NODE
 // 隐蔽通信密钥
-/* 节点 key 不再编译期定义：改由 insmod 参数 proc_key=<hex> 传入
- * （见 hwBreakpointProc_module.c 的 module_param_string）。不要再放默认值。 */
+/* 节点 key 不再编译期定义：改由 insmod 参数 nk=<hex> 传入（proc_key 兼容别名）
+ * （见 brk_driver.c 的 module_param_string）。不要再放默认值。 */
 
 // 调试打印模式
 //#define CONFIG_DEBUG_PRINTK
@@ -25,7 +25,7 @@
 // 反PTRACE侦测模式
 // ★ 关闭：它要接管 g_hwbp_handle_info_mutex/_arr（已改为静态数组 + raw_spinlock），
 //   且内部 kprobe 路径在本内核上有崩溃风险（见 RWPROC33_ADAPTER.md 10.4）。
-//#define CONFIG_ANTI_PTRACE_DETECTION_MODE
+#define CONFIG_ANTI_PTRACE_DETECTION_MODE
 
 /* ============================================================================
  * 【AFEI 移植】运行时 CFI 绕过开关

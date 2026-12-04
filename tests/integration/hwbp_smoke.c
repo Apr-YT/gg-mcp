@@ -1,7 +1,7 @@
-/* hwbp_smoke.c — hwBreakpointProc_module 的 /proc 节点裸请求冒烟测试
+/* hwbp_smoke.c — brk_driver 的 /proc 节点裸请求冒烟测试
  *
- * 为什么不用 agentd：agentd/driver.h 只定义到 RWBP_CMD_15，CMD_CLEAR_HIT_BUF(16)
- * 与 SET_HOOK_PC(11) 在 agentd 里既无常量也无调用点；伪造 cookie、超大 buf_size、
+ * 为什么不用 agentd：agentd/driver.h 只定义到 BC_ANON_GET_FD(43)，BC_CLEAR_HIT_BUF(47)
+ * 与 BC_SET_HOOK_PC(31) 在 agentd 里既无常量也无调用点；伪造 cookie、超大 buf_size、
  * 双 fd 归属、并发 readdir 这些断言也必须直发节点才能覆盖。所以这里直接按
  * `struct ioctl_request` 的 33 字节头 + 数据区，用 read() 发命令。
  *
@@ -34,7 +34,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-#include "../../agentd/driver.h"    /* RWBP_CMD_* / rwproc_request_t / HW_BP_TYPE_W */
+#include "../../agentd/driver.h"    /* BC_* / rwproc_request_t / HW_BP_TYPE_W */
 
 #define REQ_HDR_SZ      ((size_t)sizeof(rwproc_request_t))   /* 33 */
 #define MAX_IO          (1024u * 1024u)
@@ -43,17 +43,17 @@
 #define NEW_KO_MAGIC    0x5049ULL    /* 高 16 位 = "PI" */
 
 /* 命令码统一引用 agentd/driver.h，不在这里另立一份数值（避免与驱动表漂移）。 */
-#define CMD_OPEN_PROCESS        RWBP_CMD_OPEN_PROCESS
-#define CMD_CLOSE_PROCESS       RWBP_CMD_CLOSE_PROCESS
-#define CMD_GET_NUM_BRPS        RWBP_CMD_GET_NUM_BRPS
-#define CMD_INST_PROCESS_HWBP   RWBP_CMD_INST_PROCESS_HWBP
-#define CMD_UNINST_PROCESS_HWBP RWBP_CMD_UNINST_PROCESS_HWBP
-#define CMD_SUSPEND_PROCESS_HWBP RWBP_CMD_SUSPEND_PROCESS_HWBP
-#define CMD_GET_HIT_COUNT       RWBP_CMD_GET_HWBP_HIT_COUNT
-#define CMD_GET_HIT_DETAIL      RWBP_CMD_GET_HWBP_HIT_DETAIL
-#define CMD_SET_HOOK_PC         RWBP_CMD_SET_HOOK_PC
-#define CMD_CLEAR_HIT_BUF       RWBP_CMD_CLEAR_HIT_BUF
-#define CMD_ANON_GET_FD         RWBP_CMD_ANON_GET_FD
+#define CMD_OPEN_PROCESS        BC_OPEN_PROCESS
+#define CMD_CLOSE_PROCESS       BC_CLOSE_PROCESS
+#define CMD_GET_NUM_BRPS        BC_NUM_BRPS
+#define CMD_INST_PROCESS_HWBP   BC_INST_HWBP
+#define CMD_UNINST_PROCESS_HWBP BC_UNINST_HWBP
+#define CMD_SUSPEND_PROCESS_HWBP BC_SUSPEND_HWBP
+#define CMD_GET_HIT_COUNT       BC_HIT_COUNT
+#define CMD_GET_HIT_DETAIL      BC_HIT_DETAIL
+#define CMD_SET_HOOK_PC         BC_SET_HOOK_PC
+#define CMD_CLEAR_HIT_BUF       BC_CLEAR_HIT_BUF
+#define CMD_ANON_GET_FD         BC_ANON_GET_FD
 
 #define PARAM3(len, type) ((uint64_t)((len) & 0xFF) | ((uint64_t)(type) << 8))
 #define HIT_ITEM_SZ 312u             /* HWBP_HIT_ITEM: 3×u64 + my_user_pt_regs(36×u64) */
@@ -449,7 +449,7 @@ int main(int argc, char **argv)
             snprintf(det, sizeof(det), "suspend=%lld (0=句柄在表内)", (long long)sus);
             chk(7, "chain: bp handle is registered", sus == 0, (long)sus, det);
             if (sus == 0)
-                bp_call(fd, RWBP_CMD_RESUME_PROCESS_HWBP, bp, 0, 0, 0, 0, NULL, 0);
+                bp_call(fd, BC_RESUME_HWBP, bp, 0, 0, 0, 0, NULL, 0);
         }
         {
             char det[80];

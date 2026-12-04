@@ -1,13 +1,13 @@
 /* ============================================================================
  * ⚠️ 本文件【不参与编译】（2026-10-23 标注）
  *
- * Makefile 里只有 `obj-m += hwBreakpointProc_module.o`，没有把本文件加进去，
+ * Makefile 里只有 `obj-m += brk_driver.o`，没有把本文件加进去，
  * 所以它里面这些代码**从来没有跑过**：
  *   - alloc_chrdev_region / cdev_add / class_create / device_create（cdev 通道）
  *   - hwBreakpointProc_open 里"第二个 fd 打开就销毁 /dev 节点"的逻辑
  *   - hwBreakpointProc_ioctl(cmd, arg) 那套"cmd 直接当命令号"的分发
  *
- * 现在的实际入口是 hwBreakpointProc_module.c 的 init_module()，走 proc 节点
+ * 现在的实际入口是 brk_driver.c 的 init_module()，走 proc 节点
  * （+ 匿名 inode 通道），**没有 /dev 节点**。
  *
  * 保留它的原因：里面有 AFEI 原始实现的 ioctl 语义参考（`hwBreakpointProc_read`

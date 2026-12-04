@@ -48,7 +48,7 @@
  *      munmap 拆环（vm_close → kthread_stop 会等旧请求做完）→ 回落 ioctl，
  *      直到重连。要继续用环就重新 open + mmap 拿新环
  *   7. CMD_INIT_DEVICE_INFO / CMD_ANON_GET_FD 在环上会被拒（-EPERM）：
- *      它们依赖真实进程的 current 上下文，见 rwProcMem_module.c 的说明
+ *      它们依赖真实进程的 current 上下文，见 rw_driver.c 的说明
  *
  * ── 生存期（两条撤销路径，都必须幂等）─────────────────────────────────────
  *   fd close  → ring_owner_detach()：停线程，**不释放内存**（vma 还映射着，

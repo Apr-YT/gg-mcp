@@ -30,7 +30,7 @@
 	               "GG_LAYOUT mismatch: " name                          \
 	               " != 设备真值；构建树 .config 与设备不一致，拒绝构建")
 
-/* 12 项：sizeof + 11 个关键字段（与 HWBP_INVARIANTS.md §9.1 第三列一一对应） */
+/* 16 项：task_struct 12 项 + vm_area_struct 4 项（与设备 BTF 真值一一对应） */
 GG_LAYOUT_ASSERT("sizeof(struct task_struct)", sizeof(struct task_struct), 5184UL);
 GG_LAYOUT_ASSERT("task_struct.pid",            offsetof(struct task_struct, pid),            1800UL);
 GG_LAYOUT_ASSERT("task_struct.tgid",           offsetof(struct task_struct, tgid),           1804UL);

@@ -8,7 +8,7 @@ rwproc_call_ex 把 read()/ioctl() 的返回值当成"内核回写了多少字节
     if (n > out_cap) -> "result overflow" 并返回 -1
 
 绝大多数命令确实如此（r = 32 位头 + payload 的长度）。但有几条命令的返回值
-是**标量本身**：CMD_ANON_GET_FD 直接返回 fd 号。fd=12 而 out_cap=4 时，
+是**标量本身**：MC_ANON_GET_FD 直接返回 fd 号。fd=12 而 out_cap=4 时，
 上面的检查会误报 overflow，调用方看到的是一句 "rwproc result overflow: got 12,
 cap 4"，完全指不到真正原因（本周排查 hwbp 匿名通道时就撞在类似现象上）。
 
@@ -32,8 +32,8 @@ import sys
 # 返回值是标量（不是回写长度）的命令。
 # 加新命令时同步更新 agentd/driver.c 里 rwproc_call_ex 上方的约定注释。
 SCALAR_CMDS = [
-    "RWPROC_CMD_ANON_GET_FD",
-    "RWBP_CMD_ANON_GET_FD",
+    "MC_ANON_GET_FD",
+    "BC_ANON_GET_FD",
 ]
 
 

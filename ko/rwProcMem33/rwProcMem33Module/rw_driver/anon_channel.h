@@ -3,10 +3,6 @@
 /* ============================================================================
  * anon_channel.h —— 匿名 inode 通信通道（AFEI same/paradise 同款移植）
  *
- * 【2026-10-23 从 rwProcMem33 模块复制】两者 DispatchCommand(hdr, buf) 签名与
- * 33 字节请求头完全一致，所以实现可以逐字复用。分开各持一份的原因：
- * 模块各自独立编译、static 符号不共享；改一份时另一份要同步（改动点很少）。
- *
  * ── 来源与依据 ────────────────────────────────────────────────────────────
  * 逆向样本：阿飞2.01 / assets/same-sdk36-6.12.ko
  *   same_anon_fops     @ .rodata+0xfc0（file_operations 表）
@@ -88,37 +84,21 @@ struct anon_ioctl_request {
 };
 #pragma pack(pop)
 
+/* 分发函数签名。定义在这里、而非文件下方的 typedef，
+ * 是因为 anon_ring.h 要用它声明自己的 dispatcher 槽位 ——
+ * 引入顺序：先布局/签名，再 ring，最后本文件的实现。 */
+typedef long (*anon_dispatch_fn)(struct anon_ioctl_request *req, char __user *buf);
+
+#include "anon_ring.h"
+
 /* 匿名通道会话上下文（按需裁剪，不做 AFEI 的 0xCC0 全量拷贝）*/
 struct anon_channel_ctx {
 	u32 magic;              /* 用于私有数据校验，防止 fd 混用 */
 	void *priv;             /* 对应 AFEI 的 4 字节小对象 */
+	struct ring_owner *ring;/* mmap 出来的共享控制环；未 mmap 时为 NULL */
 };
 
-/* ★模块专属 magic（2026-11-28）：本模块用 "NOVA"，内存模块仍是 "AFEI"。
- *
- * ★先说清它**挡不住什么**（这一条容易读错）：magic 挡不住「命令发到别的模块的
- *   匿名 fd」这一类。ctx 由 fd 的属主模块自己创建、自己校验自己的 magic ——
- *   一个内存模块的 fd 里存的必然是内存模块的 magic，断点模块的 cmd=3 发过去
- *   在 magic 这一步必然通过，然后被内存模块按它自己的命令表当成
- *   READ_PROCESS_MEMORY 执行（这正是 commit 24a0cfd 修的那个 -EFAULT）。
- *   那类 bug 的防护在用户态：agentd 的 rwproc_call_ex 按 fd 号分流 mem/bp，
- *   而不是另开一个"取哪个匿名 fd"的变量（见 agentd/driver.c 的注释）。
- *
- * ★它实际挡的是**外来 anon fd**：别的模块或内核对象造出来的匿名 inode 文件
- *   被误送进本 fops 时，private_data 布局与 anon_channel_ctx 不符，在 magic
- *   这一步就 -EINVAL，不会把未知结构当 ctx 解引用。属纵深防御，不是上面那类
- *   bug 的修复。
- *
- * ★内存模块那份拷贝保持 "AFEI" 不动：它已上机在跑，改它要连带重编重部署，
- *   而两者不等就够了。★本文件与内存模块的同名文件自此**有意分叉**（magic、
- *   owner 传递、release 回调），同步改动要人工对齐，不能再整体覆盖。 */
-#define ANON_CHANNEL_MAGIC 0x4E4F5641u   /* "NOVA"（断点模块专属） */
-
-/* release 回调：由调用模块注入，用来回收「装在这条通道上」的资源。
- * 参数是发起 close 的那个 file —— 与 INST 时记下的 owner 是同一个指针。
- * 注入后 anon_channel_release() 会先回调它、再释放 ctx。 */
-typedef void (*anon_release_fn)(void *owner);
-static anon_release_fn g_anon_release;
+#define ANON_CHANNEL_MAGIC 0x41464549u   /* "AFEI" */
 
 /* --------------------------------------------------------------------------
  * open：分配会话上下文
@@ -135,6 +115,7 @@ static int anon_channel_open(struct inode *inode, struct file *filp)
 		return -ENOMEM;
 
 	ctx->magic = ANON_CHANNEL_MAGIC;
+	ctx->ring  = NULL;   /* x_kmalloc 不清零，这里必须显式置空 */
 	ctx->priv  = x_kmalloc(4, GFP_KERNEL);
 	if (!ctx->priv) {
 		kfree(ctx);
@@ -146,13 +127,8 @@ static int anon_channel_open(struct inode *inode, struct file *filp)
 }
 
 /* --------------------------------------------------------------------------
- * release：先让模块回收通道上的资源，再释放会话上下文
+ * release：释放会话上下文
  * 对应 AFEI same_anon_release @0x490
- *
- * ★顺序不可颠倒：回收逻辑拿 filp 当归属键（clean_hwbp_owner(filp)），
- *   而 ctx 被 kfree 之后 filp->private_data 已经悬空。
- * ★这条回调是「关 fd 即回收断点」的唯一实现点 —— anon fd 的 release 是本
- *   函数，不是 hwBreakpointProc_release()，不回调就等于断点泄漏到卸载模块。
  * ------------------------------------------------------------------------*/
 static int anon_channel_release(struct inode *inode, struct file *filp)
 {
@@ -160,10 +136,10 @@ static int anon_channel_release(struct inode *inode, struct file *filp)
 
 	(void)inode;
 
-	if (g_anon_release)
-		g_anon_release(filp);
-
 	if (ctx) {
+		/* 先停控制环线程（幂等）。ring 内存不在这里释放 —— vma 仍映射着，
+		 * 由 vm_close 负责 vfree，详见 anon_ring.h 的生存期说明。 */
+		ring_owner_detach(&ctx->ring);
 		if (ctx->priv)
 			kfree(ctx->priv);
 		kfree(ctx);
@@ -177,35 +153,16 @@ static int anon_channel_release(struct inode *inode, struct file *filp)
  * 对应 AFEI same_anon_ioctl @0x254
  *
  * ★这里刻意**不**实现具体业务，只做分发转接 ——
- *   实际业务由 hwBreakpointProc_module.c 的 DispatchCommand 处理，
+ *   实际业务由 rw_driver.c 的 DispatchCommand 处理，
  *   保证 /proc 通道与匿名通道走同一套命令实现，不重复代码。
  *   由 anon_channel_set_dispatcher() 在 init 时注入。
- *
- * ★owner 参数（2026-11-28）：传发起本次 ioctl 的 filp，**不再是 NULL**。
- *   每条通道由 anon_channel_install_fd() 各自 anon_inode_getfile() 造出来，
- *   所以 filp 天然「每条通道唯一」，不是通配句柄：两个客户端各开一个 fd，
- *   各自装的断点互不可见（CLEAR_HIT_BUF / SET_HOOK_PC 的越权判断靠它）。
- *   传 NULL 会把 2026-11-27 收紧的归属隔离重新放开，务必不要回退。
- *
- * ★size 参数（2026-11-28）：就是 ioctl 的 cmd，用户态传「本次请求可用的缓冲区
- *   总长度」（含 33 字节头）。/proc 路径的 read(fd, buf, size) 也是这个语义，
- *   分发层用它做 `buf_size > size - sizeof(req)` 的回绕安全比较，与 proc 路径
- *   同一条判据。之前这里只传 sizeof(req)，第二条比较永远不成立 —— 通道一换
- *   就少一道闸门，别退回固定 33。
  * ------------------------------------------------------------------------*/
-typedef long (*anon_dispatch_fn)(struct anon_ioctl_request *req,
-                                 char __user *buf, void *owner, size_t size);
-
 static anon_dispatch_fn g_anon_dispatcher;
 
 static void anon_channel_set_dispatcher(anon_dispatch_fn fn)
 {
 	g_anon_dispatcher = fn;
-}
-
-static void anon_channel_set_release(anon_release_fn fn)
-{
-	g_anon_release = fn;
+	anon_ring_set_dispatcher(fn);   /* 控制环走同一条分发，避免两套命令表 */
 }
 
 static long anon_channel_ioctl(struct file *filp, unsigned int cmd,
@@ -220,9 +177,9 @@ static long anon_channel_ioctl(struct file *filp, unsigned int cmd,
 		return -EINVAL;
 
 	/*
-	 * 约定：cmd 传入本次请求可用的缓冲区总长度（>= 请求头），arg 是用户态
-	 * 缓冲区基址。用户态布局 = [struct anon_ioctl_request][payload...]
-	 * （与 /proc 通道的 read(fd, buf, size) 完全一致，便于复用）。
+	 * 约定：cmd 传入 sizeof(req)，arg 是用户态缓冲区基址。
+	 * 用户态布局 = [struct anon_ioctl_request][payload...]
+	 * （与 /proc 通道的 read() 写法完全一致，便于复用）
 	 */
 	if (cmd < sizeof(req))
 		return -EINVAL;
@@ -237,8 +194,33 @@ static long anon_channel_ioctl(struct file *filp, unsigned int cmd,
 	if (!g_anon_dispatcher)
 		return -ENOSYS;
 
-	/* filp 就是这条通道的身份：INST 时记成 owner_file，release 时拿它回收。 */
-	return g_anon_dispatcher(&req, ubuf + sizeof(req), filp, (size_t)cmd);
+	return g_anon_dispatcher(&req, ubuf + sizeof(req));
+}
+
+/* --------------------------------------------------------------------------
+ * mmap：把共享控制环映射给用户态（数据面，见 anon_ring.h）
+ *
+ * 为什么值得用：映射之后请求头/payload/结果全部是普通内存读写，
+ * ioctl 从数据路径上消失。但真实收益是"少一条 syscall 审计记录"，
+ * 不是提速 —— 现有 ioctl 路径本来就不做 payload 中转拷贝。
+ *
+ * ★ 一个 fd 只允许一个环。允许重复 mmap 会出现两个 owner 抢 ctx->ring
+ *   同一个槽位，且第二个环的请求没有线程处理（表现为永久超时）。
+ *   要换环就 munmap 后重来，或换 fd。
+ * ★ 映射后必须保持 fd 打开，环线程挂在 ctx 上。close(fd) 之后共享页
+ *   仍可读写，但不再有人处理请求。
+ * ------------------------------------------------------------------------*/
+static int anon_channel_mmap(struct file *filp, struct vm_area_struct *vma)
+{
+	struct anon_channel_ctx *ctx = filp->private_data;
+
+	if (!ctx || ctx->magic != ANON_CHANNEL_MAGIC)
+		return -EINVAL;
+
+	if (ctx->ring)
+		return -EBUSY;
+
+	return ring_owner_attach(&ctx->ring, vma);
 }
 
 /* 对应 AFEI same_anon_fops @.rodata+0xfc0 */
@@ -246,6 +228,7 @@ static const struct file_operations anon_channel_fops = {
 	.owner          = THIS_MODULE,
 	.open           = anon_channel_open,
 	.release        = anon_channel_release,
+	.mmap           = anon_channel_mmap,
 	.unlocked_ioctl = anon_channel_ioctl,
 #ifdef CONFIG_COMPAT
 	.compat_ioctl   = anon_channel_ioctl,
@@ -264,7 +247,7 @@ static const struct file_operations anon_channel_fops = {
  *   正解：`fd_install()` 装的是**发起该系统调用的进程**的 fd 表。
  *   因此本函数只能在"用户态主动触发的路径"里调用 ——
  *   即由用户态 ioctl 进来，这样 fd 落在用户态自己的进程里。
- *   见 rwProcMem_module.c 里 CMD_ANON_GET_FD 的处理。
+ *   见 rw_driver.c 里 CMD_ANON_GET_FD 的处理。
  *
  *   本函数只管"造 file + 装 fd"，不作业务判断，供上层复用。
  * ------------------------------------------------------------------------*/
@@ -285,12 +268,19 @@ static int anon_channel_install_fd(void)
 	 * /proc/<pid>/fd/N -> anon_inode:rwproc，看起来像内核对象。
 	 */
 	/* 名字会显示成 /proc/<pid>/fd/N -> anon_inode:<name>。
-	 * "[eventpoll]"：内核里 epoll 的匿名 inode 名就是这个，readlink 出来
-	 * 与真实 epoll fd 逐字符一致（方括号是内核命名习惯，别去掉）。
-	 * 之前用 "dmabuf" 是站不住的伪装——真正的 dma-buf fd 来自
-	 * /dev/dma_heap 或 /dev/kgsl，readlink 是设备路径，永远不会是
-	 * anon_inode:dmabuf，名字比对一扫就露馅（详见内存模块 anon_channel.h
-	 * 2026-10-24 的修正说明）。★只骗过名字比对，行为探测仍会暴露。 */
+	 *
+	 * 【2026-10-24 修正】原用 "dmabuf"，是个站不住的伪装：
+	 *   真正的 dma-buf fd 来自 open("/dev/dma_heap/<heap>") 或 /dev/kgsl-3d0，
+	 *   readlink 出来是那个设备路径，**永远不会**是 "anon_inode:dmabuf"。
+	 *   也就是说这个字符串本身不在合法 fd 形态集合里 —— 任何做
+	 *   「anon_inode: 前缀 → 与内核已知匿名对象名比对」的扫描器一行就能挑出来。
+	 *
+	 * 现在改成 "[eventpoll]"：内核里 eventpoll 的匿名 inode 名就是这个，
+	 * readlink 结果为 "anon_inode:[eventpoll]"，与真实 epoll fd 逐字符一致。
+	 * 方括号是内核真实命名习惯（[eventfd]/[timerfd]/[eventpoll]），别去掉。
+	 *
+	 * ★上限提醒：本项只骗过"名字比对"。若检测方对该 fd 做行为探测
+	 *   （例如发 EPOLL_CTL 期望特定返回值），仍会暴露 —— 提高门槛，不是隐身。 */
 	file = anon_inode_getfile("[eventpoll]", &anon_channel_fops, NULL, O_RDWR);
 	if (IS_ERR(file)) {
 		put_unused_fd(fd);

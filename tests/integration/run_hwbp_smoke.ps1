@@ -1,4 +1,4 @@
-﻿# run_hwbp_smoke.ps1 — hwBreakpointProc_module 裸请求冒烟（需已加载 KO 的 root 设备 + adb）
+# run_hwbp_smoke.ps1 — brk_driver 裸请求冒烟（需已加载 KO 的 root 设备 + adb）
 #
 # 与 run_itest.ps1 的区别：itest 走 agentd 的驱动封装；本脚本直发 /proc 节点的
 # 原始命令，覆盖 agentd 打不到的断言（伪造 cookie / buf_size 回绕 / 双 fd 归属 /

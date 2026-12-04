@@ -1,6 +1,6 @@
 """修补 modpost 在 __version_ext_names 为空时生成的非法初始化。
 
-现象：rwProcMem_module.mod.c 里出现
+现象：rw_driver.mod.c 里出现
 
     static const char ____version_ext_names[]
     __used __section("__version_ext_names") =

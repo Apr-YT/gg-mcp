@@ -2,12 +2,12 @@
 """check_kernel_cmd_sync.py — 驱动命令码三方同步护栏
 
 背景（2026-11-27）：驱动命令码在三个地方各写一份，靠人手对齐：
-  1) ko/ 头文件的 enum（驱动侧「声明」，rwProcMem_module.h / hwBreakpointProc_module.h）
+  1) ko/ 头文件的 enum（驱动侧「声明」，rw_driver.h / brk_driver.h）
   2) ko/ .c 的 switch case（驱动侧「实现」）
-  3) agentd/driver.h 的 enum（客户端侧，RWPROC_CMD_* / RWBP_CMD_*）
+  3) agentd/driver.h 的 enum（客户端侧，MC_* / BC_*）
 
 历史上吃过的亏：hwbp 模块首项从 0 起、agentd 从 1 起发，cmd=1 被当成 CLOSE_PROCESS，
-put_pid((struct pid*)1) 解引用野指针直接崩内核（见 hwBreakpointProc_module.h 顶部注释）。
+put_pid((struct pid*)1) 解引用野指针直接崩内核（见 brk_driver.h 顶部注释）。
 这种错在编译期完全看不出来 —— 只有把三份编号摆在一起比才能发现。
 
 规则：
@@ -37,30 +37,19 @@ AGENTD_HDR = os.path.join("agentd", "driver.h")
 MODULES = (
     # (标签, 驱动头文件, 驱动实现, agentd 前缀)
     ("mem",
-     os.path.join(KO_REL, "rwProcMem33Module", "rwProcMem_module", "rwProcMem_module.h"),
-     os.path.join(KO_REL, "rwProcMem33Module", "rwProcMem_module", "rwProcMem_module.c"),
-     "RWPROC_CMD_"),
+     os.path.join(KO_REL, "rwProcMem33Module", "rw_driver", "rw_driver.h"),
+     os.path.join(KO_REL, "rwProcMem33Module", "rw_driver", "rw_driver.c"),
+     "MC_"),
     ("bp",
-     os.path.join(KO_REL, "hwBreakpointProcModule", "hwBreakpointProc_module",
-                  "hwBreakpointProc_module.h"),
-     os.path.join(KO_REL, "hwBreakpointProcModule", "hwBreakpointProc_module",
-                  "hwBreakpointProc_module.c"),
-     "RWBP_CMD_"),
+     os.path.join(KO_REL, "hwBreakpointProcModule", "brk_driver",
+                  "brk_driver.h"),
+     os.path.join(KO_REL, "hwBreakpointProcModule", "brk_driver",
+                  "brk_driver.c"),
+     "BC_"),
 )
 
 # 已知分叉：key=(模块, 命令号)，value=(驱动名|None, agentd 名|None, 理由)
-KNOWN_DIVERGENCES = {
-    ("mem", 15): (
-        "CMD_UNHIDE_KERNEL_MODULE", "RWPROC_CMD_GGTOUCH_TAP",
-        "2026-12-01 实测：设备 /data/adb/GG-Ghost/ko/rwNova33_6.12.69.ko 与仓库 "
-        "build/ko 同名文件 SHA256 完全一致（9EAF1622...），两边 .ko 都搜不到 "
-        "gg-ghost / input_event / GGTOUCH —— 内核侧从未有过触摸实现。"
-        "后果：gg_ghost_tap 把 15 发出去 = 触发 UNHIDE（恢复模块可见性），"
-        "功能不对且副作用相反。修复前不要调用 gg_ghost_*。见 BACKLOG P0-1"),
-    ("mem", 16): (
-        None, "RWPROC_CMD_GGTOUCH_SWIPE",
-        "同上：驱动侧不存在 16 号命令，调用只会拿到未知命令错误"),
-}
+KNOWN_DIVERGENCES = {}  # 命令号重排后无已知分叉
 
 SCAN_EXT = (".c", ".h", ".cpp")
 SKIP_DIRS = {".git", "build", "node_modules", "__pycache__"}
@@ -141,9 +130,9 @@ def repo_texts(root, skip_names):
 
 
 def normalize(driver_name, agentd_prefix):
-    """CMD_ANON_GET_FD / RWPROC_CMD_ANON_GET_FD -> ANON_GET_FD"""
-    if driver_name and driver_name.startswith("CMD_"):
-        return driver_name[4:]
+    """MC_ANON_GET_FD / BC_ANON_GET_FD -> ANON_GET_FD"""
+    if driver_name and driver_name.startswith(agentd_prefix):
+        return driver_name[len(agentd_prefix):]
     if driver_name and driver_name.startswith(agentd_prefix):
         return driver_name[len(agentd_prefix):]
     return driver_name
@@ -168,8 +157,8 @@ def main():
 
     for label, hdr_rel, impl_rel, agentd_prefix in MODULES:
         try:
-            drv = parse_enum(read(os.path.join(root, hdr_rel)), "CMD_")
-            impl = parse_cases(read(os.path.join(root, impl_rel)), "CMD_")
+            drv = parse_enum(read(os.path.join(root, hdr_rel)), agentd_prefix)
+            impl = parse_cases(read(os.path.join(root, impl_rel)), agentd_prefix)
         except OSError as e:
             print("[check_kernel_cmd_sync] FAIL: %s: %s" % (label, e), file=sys.stderr)
             return 2

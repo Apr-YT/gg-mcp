@@ -28,8 +28,8 @@ KO_TYPE=rwproc
 # 不再写死在本脚本里：autostart 会把它 cp 到 service.d / KernelSU 模块目录，
 # 明文副本会越摊越多。密钥放 $DIR/agentd.conf（0600, root only），由 deploy.ps1 生成，
 # 格式两行 KEY=VALUE：
-#   RWPROC_MEM_KEY=<hex>
-#   RWPROC_BP_KEY=<hex>
+#   NK_MEM=<hex>
+#   NK_BRK=<hex>
 # 缺失时 start 直接报错退出，不再静默退化成"扫 /proc 找节点"（节点被隐藏时扫不到）。
 CONF=$DIR/agentd.conf
 
@@ -56,6 +56,21 @@ is_running() {
     [ "$(cat "/proc/$pid/comm" 2>/dev/null)" = "$(basename "$BIN")" ]
 }
 
+# 按 /proc 扫 comm 反查 agentd 的真实 pid。
+# 用途：$! 拿到的可能是 setsid 的短命 pid（见 start 分支的注释），必须从
+# /proc 里按进程名反查真身。agentd 启动后会清空 argv/environ，但 comm 保持
+# 二进制名（gdm），所以 comm 是可靠判据。
+find_agentd_pid() {
+    local base; base=$(basename "$BIN")
+    for _p in /proc/[0-9]*; do
+        [ -r "$_p/comm" ] || continue
+        [ "$(cat "$_p/comm" 2>/dev/null)" = "$base" ] || continue
+        echo "${_p#/proc/}"
+        return 0
+    done
+    return 1
+}
+
 # Magisk service.d 自启动: autostart 把本脚本 cp 进 service.d, Magisk 执行时 $1 为空,
 # 走 * 分支只会打印用法不启动。这里自判 $0 含 service.d 且无参 → 自动 start。
 case "$0" in
@@ -71,13 +86,16 @@ case "$1" in
     if [ ! -r "$CONF" ]; then
         echo "[FAIL] 缺少 $CONF（驱动节点密钥配置，权限须 600）"
         echo "       由 scripts/deploy.ps1 生成；或手工写入两行："
-        echo "       RWPROC_MEM_KEY=<hex>"
-        echo "       RWPROC_BP_KEY=<hex>"
+        echo "       NK_MEM=<hex>"
+        echo "       NK_BRK=<hex>"
         exit 1
     fi
     . "$CONF"
+    # 旧 conf 键名兼容（deploy.ps1 升级后写新名，存量设备仍是旧名）
+    [ -z "$NK_MEM" ] && [ -n "$RWPROC_MEM_KEY" ] && NK_MEM="$RWPROC_MEM_KEY"
+    [ -z "$NK_BRK" ] && [ -n "$RWPROC_BP_KEY" ] && NK_BRK="$RWPROC_BP_KEY"
     # 只接受十六进制，防止配置文件被写入奇怪内容（source 会执行其中的 shell）
-    for _k in "$RWPROC_MEM_KEY" "$RWPROC_BP_KEY"; do
+    for _k in "$NK_MEM" "$NK_BRK"; do
         case "$_k" in
             ''|*[!0-9a-fA-F]*) echo "[FAIL] $CONF 里的 key 不是十六进制或为空"; exit 1 ;;
         esac
@@ -96,11 +114,26 @@ case "$1" in
     fi
     # 只传 rwproc 的参数。agentd 对未知参数是 "unknown arg" + return 1（直接退出），
     # 所以绝不能再传 --dev / --qx-key 这类已删除的历史参数。
-    [ -n "$RWPROC_MEM_KEY" ] && ARGS="$ARGS --rwproc-key $RWPROC_MEM_KEY"
-    [ -n "$RWPROC_BP_KEY" ] && ARGS="$ARGS --rwproc-bp-key $RWPROC_BP_KEY"
+    [ -n "$NK_MEM" ] && ARGS="$ARGS --nk-mem $NK_MEM"
+    [ -n "$NK_BRK" ] && ARGS="$ARGS --nk-brk $NK_BRK"
     [ "$RING" = "1" ] && ARGS="$ARGS --ring"
     setsid nohup "$BIN" $ARGS --log "$LOG" >/dev/null 2>&1 < /dev/null &
+    # ★ `$!` 是 setsid 自己的 pid，不是 agentd 的：setsid 检测到已是组长时会
+    # fork 后父进程立刻退出，于是 $! 指向一个短命进程 —— pid 文件从此无效。
+    # 后果实测（2026-12-04）：start 打印"已启动"但设备上没有 agentd；
+    # 端口不通；后续 stop 杀不掉；下次 start 因为 is_running 对着死 pid
+    # 判断而行为错乱。改为按 /proc 扫 comm 反查真实 pid。
     echo $! > "$PIDFILE"
+    i=0
+    while [ $i -lt 10 ]; do
+        _realpid="$(find_agentd_pid)"
+        if [ -n "$_realpid" ]; then
+            echo "$_realpid" > "$PIDFILE"
+            break
+        fi
+        sleep 0.5
+        i=$((i+1))
+    done
     # 轮询就绪(最多 5s, 每 0.5s), 避免 KO 加载慢时过早判失败
     i=0
     while [ $i -lt 10 ]; do
@@ -115,15 +148,29 @@ case "$1" in
     exit 1
     ;;
   stop)
-    if is_running; then
-        kill "$(cat $PIDFILE)" && echo "已停止" || echo "kill 失败"
-        rm -f "$PIDFILE"
+    # 停之前先把真实 pid 找出来写进 pid 文件：pid 文件可能是 setsid 的短命 pid
+    # （见 start 分支注释），对着它 kill 杀不到真身，进程还活着 → 后续 cp 覆盖
+    # 二进制撞 "Text file busy" → 旧 agentd 留在设备上（2026-12-04 实测）。
+    _pid="$(find_agentd_pid)"
+    if [ -n "$_pid" ]; then
+        echo "$_pid" > "$PIDFILE"
+        kill "$_pid" 2>/dev/null && echo "已停止" || echo "kill 失败"
     else
-        echo "未在运行"; rm -f "$PIDFILE"
+        echo "未在运行"
     fi
-    # 等待进程真正退出, 防 deploy 连续 stop→start 时 PID 文件时序误判
+    rm -f "$PIDFILE"
+    # 等进程真正退出，否则后续 cp 同样会撞 Text file busy
     i=0
-    while is_running && [ $i -lt 20 ]; do sleep 0.2; i=$((i+1)); done
+    while [ $i -lt 20 ]; do
+        find_agentd_pid >/dev/null 2>&1 || break
+        sleep 0.2; i=$((i+1))
+    done
+    # 兜底：还在就强杀
+    _pid="$(find_agentd_pid)"
+    if [ -n "$_pid" ]; then
+        kill -9 "$_pid" 2>/dev/null
+        sleep 0.3
+    fi
     ;;
   status)
     if is_running; then

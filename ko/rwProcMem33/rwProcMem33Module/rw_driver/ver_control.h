@@ -1,4 +1,4 @@
-﻿#ifndef VERSION_CONTROL_H_
+#ifndef VERSION_CONTROL_H_
 #define VERSION_CONTROL_H_
 
 // 独立内核模块入口模式
@@ -7,8 +7,8 @@
 // 生成proc用户层交互节点文件
 #define CONFIG_USE_PROC_FILE_NODE
 // 隐蔽通信密钥
-/* 节点 key 不再编译期定义：改由 insmod 参数 proc_key=<hex> 传入
- * （见 rwProcMem_module.c 的 module_param_string）。这里保留占位说明，
+/* 节点 key 不再编译期定义：改由 insmod 参数 nk=<hex> 传入（proc_key 兼容别名）
+ * （见 rw_driver.c 的 module_param_string）。这里保留占位说明，
  * 不要再放任何默认值 —— 留兜底等于没改。 */
 
 /* ============================================================================

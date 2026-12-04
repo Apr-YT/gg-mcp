@@ -1,4 +1,4 @@
-/* bptest.c — hwBreakpointProc_module 最小直连测试（绕过 agentd/MCP）
+/* bptest.c — brk_driver 最小直连测试（绕过 agentd/MCP）
  *
  * 用法: bptest <mode> [addr]
  *   mode 0: 裸读节点（read 33 字节空头, 触发 proc_read 间接调用）

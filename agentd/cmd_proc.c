@@ -185,7 +185,7 @@ void h_attach(int fd, uint32_t seq, cJSON *p) {
     cJSON_AddNumberToObject(r, "pid", pid);
     cJSON_AddStringToObject(r, "name", g_eng.session_name);
     cJSON_AddNumberToObject(r, "arch", 64);
-    cJSON_AddNumberToObject(r, "driver_state", g_eng.drv.state);
+    cJSON_AddNumberToObject(r, "drv_state", g_eng.drv.state);
     send_ok(fd, GGCMD_ATTACH, seq, r);
     cJSON_Delete(r);
 }

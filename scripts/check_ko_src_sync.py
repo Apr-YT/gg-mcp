@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """check_ko_src_sync.py — KO 模块源码快照与工作副本的一致性护栏
 
-背景（2026-10-23）：整套系统的地基是两个内核模块（rwNova33 内存通道 /
-rwNova 断点），但它们的源码长期只存在于 build/rwProcMem33/ —— 那是上游
+背景（2026-10-23）：整套系统的地基是两个内核模块（rw-driver 内存通道 /
+brk-driver 断点），但它们的源码长期只存在于 build/rwProcMem33/ —— 那是上游
 rwProcMem33-afei 的 git 克隆，被 .gitignore 整体排除。结果是：仓库里的
 .gitignore 只跟踪了一个产物 .ko，源码（含四条真机修复）在任何一台新机器上
 都无法重建。
@@ -69,41 +69,18 @@ def _read_text(path):
         return ""
 
 
-def check_ggtouch_declaration(root):
-    """GG-TOUCH 能力登记：agentd 声明了触摸命令，内核快照里必须有实现。
+def check_retired_ggtouch(root):
+    """GG-TOUCH 已下线：用户态与内核快照都不该再出现它的命令宏。
 
-    2026-12-01 发现：agentd/driver.h 有 RWPROC_CMD_GGTOUCH_TAP=15 / SWIPE=16，
-    但 ko/ 快照与 build/rwProcMem33 工作副本里没有任何 input 子系统调用
-    （input_register_device / input_event），仓库里所有 .ko 也搜不到 gg-ghost
-    设备名。真机上的 .ko 有这份补丁，仓库没有 —— 按仓库源码重编后触摸注入会
-    静默消失，且报错看起来像"驱动不支持"，排查会跑偏。这里把它显式喊出来。
+    2026-12-03 命令号重排时，TAP/SWIPE 的 15/16 号位永久释放（15 与 UNHIDE
+    撞号，发 15 会恢复模块可见性）。如果哪天这两处又冒出来，说明有人把死
+    代码复活了，必须先核对内核侧是否有实现，否则会重现误触发 UNHIDE。
     """
-    if "RWPROC_CMD_GGTOUCH_TAP" not in _read_text(os.path.join(root, "agentd", "driver.h")):
-        return
-    snap = os.path.join(root, SNAP_REL)
-    hits = []
-    for dirpath, dirnames, filenames in os.walk(snap):
-        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS and d != ".git"]
-        for fn in filenames:
-            if not fn.endswith((".c", ".h", ".S")):
-                continue
-            text = _read_text(os.path.join(dirpath, fn))
-            if "GGTOUCH" in text or "input_register_device" in text or "input_event" in text:
-                hits.append(os.path.relpath(os.path.join(dirpath, fn), root).replace("\\", "/"))
-    if hits:
-        print("[ggtouch] OK: agentd declares GG-TOUCH and the ko/ snapshot implements it (%d site(s)): %s"
-              % (len(hits), ", ".join(hits[:3])))
-        return
-    # 输出保持 ASCII：run_tests.bat 在 cmd 的 GBK 代码页下跑，中文会变乱码。
-    print("[ggtouch] WARN: agentd declares RWPROC_CMD_GGTOUCH_TAP/SWIPE "
-          "but the ko/ snapshot has no input-subsystem implementation.")
-    print("          Known gap (logged 2026-12-01, see the warning at the top of GG-GHOST.md):")
-    print("          the .ko on the device carries the GG-TOUCH patch, the repo source and")
-    print("          the repo .ko do not. Rebuilding rwNova33.ko from this tree silently")
-    print("          drops gg_ghost_tap/swipe (driver returns an error instead).")
-    print("          Before deploying, check where the device .ko came from and do not")
-    print("          overwrite a working one.")
-
+    hdr = _read_text(os.path.join(root, "agentd", "driver.h"))
+    if "MC_GGTOUCH" in hdr or "RWPROC_CMD_GGTOUCH" in hdr:
+        print("[ggtouch] FAIL: agentd/driver.h 又出现 GGTOUCH 命令宏（号位已释放）")
+        return 1
+    return 0
 
 def main():
     if len(sys.argv) < 2:
@@ -117,7 +94,8 @@ def main():
         print("[ko-sync] FAIL: 快照目录不存在: %s" % snap)
         print("         ko/ 是 KO 源码的唯一入库副本，不能缺。")
         return 1
-    check_ggtouch_declaration(root)
+    if check_retired_ggtouch(root):
+        return 1
 
     if not os.path.isdir(work):
         # 新克隆的机器上不会有工作副本：快照本身就是真相，按通过处理。

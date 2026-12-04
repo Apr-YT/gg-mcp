@@ -1,4 +1,4 @@
-﻿#ifndef PHY_MEM_H_
+#ifndef PHY_MEM_H_
 #define PHY_MEM_H_
 //声明
 //////////////////////////////////////////////////////////////////////////
@@ -10,7 +10,7 @@
 #include "ver_control.h"
 
 /* ── 【AFEI 移植】fast 路径前置声明 ─────────────────────────────────────
- * 包含顺序：rwProcMem_module.h 先 include phy_mem.h，后 include phy_mem_fast.h，
+ * 包含顺序：rw_driver.h 先 include phy_mem.h，后 include phy_mem_fast.h，
  * 而 phy_mem.h 的实现里要用 fast_*_paddr，故在此前置声明，
  * 实现在 phy_mem_fast.h（已被 ver_control.h 的开关保护）。
  * 只有开关打开时才需要，关闭时不引用，避免"未声明"错误。

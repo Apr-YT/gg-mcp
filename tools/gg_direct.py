@@ -65,7 +65,7 @@ def main():
         print(call("PING"))
     elif op == "status":
         r = call("KERNEL_STATUS")
-        for k in ("state", "state_str", "ko_type", "ko_loaded", "ko_module",
+        for k in ("state", "state_str", "ko_type", "drv_ready", "drv_id",
                   "ioctl_read", "ioctl_write", "error"):
             print(f"  {k}: {r.get(k)}")
     elif op == "list":

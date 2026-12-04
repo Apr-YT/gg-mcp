@@ -371,8 +371,8 @@ static void apply_connect(ConnectJob* j) {
         return;
     }
     g_app.connected = true;
-    g_app.driver_state = j->tr.data.value("driver_state", -1);
-    g_app.status = j->tr.data.value("driver_state_str", std::string("?"));
+    g_app.driver_state = j->tr.data.value("drv_state", -1);
+    g_app.status = j->tr.data.value("drv_state_str", std::string("?"));
     logf("[连接] 成功 driver_state=%d (%s)", g_app.driver_state, g_app.status.c_str());
     post_refresh_procs();
     ui_publish("connect");
@@ -1367,7 +1367,7 @@ void ui_publish(const char* action) {
     c["ts"] = gg::ctx::now_secs();
     c["ui_pid"] = (int)GetCurrentProcessId();
     c["connected"] = g_app.connected;
-    c["driver_state"] = g_app.driver_state;
+    c["drv_state"] = g_app.driver_state;
     c["last_action"] = g_app.last_action;
 
     c["target"] = json{{"pid", g_app.target_pid}, {"name", g_app.target_name}};
