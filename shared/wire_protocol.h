@@ -238,7 +238,7 @@ enum gg_region {
 
 /* 会话/引擎状态，供 KERNEL_STATUS / STATUS 使用 */
 enum gg_engine_state {
-    ST_DRIVER = 1,       /* 内核驱动通道可用（rwproc33） */
+    ST_DRIVER = 1,       /* 内核驱动通道可用（KO） */
     ST_UNAVAILABLE = 4   /* 通道不可用；2/3/5 为已删除的降级态，不再产生 */
 };
 

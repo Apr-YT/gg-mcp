@@ -499,7 +499,7 @@ static const std::vector<ToolDef>& build() {
 
         // ---- 硬件断点监视（CE 式"什么访问了这个地址"） ----
         tool("gg_watch_set",
-             "对目标进程某地址设置硬件写监视点（rwproc33 hwbp 模块，CE 式「什么访问了这个地址」）。"
+             "对目标进程某地址设置硬件写监视点（brk-driver hwbp 模块，CE 式「什么访问了这个地址」）。"
              "设置成功后可监视目标代码对该地址的访问，用 gg_watch_poll 取命中（含 pc 与寄存器），"
              "据此定位写者指令 → 反查权威变量。\n"
              "**可同时挂多个断点**：重复调用本工具即可，每次挂一个不同地址；"
@@ -507,7 +507,7 @@ static const std::vector<ToolDef>& build() {
              "返回值 breakpoints 数组列出当前所有断点。\n"
              "依赖自编译的 hwBreakpointProc 模块（scripts/build_hwbp_ko.sh 产出，"
              "由 deploy.ps1 自动部署）。agentd 首次调用时会探测模块命令码基准："
-             "afei 那份 prebuilt 是 0 起始枚举且回调用 mutex，发 INST 会打崩内核，"
+             "上游 afei 那份 prebuilt 是 0 起始枚举且回调用 mutex，发 INST 会打崩内核，"
              "探测不通过则返回 DEGRADED 并说明原因。",
              json{
                  {"addr", prop("string", "要监视的地址（十六进制 0x...）")},
@@ -612,7 +612,7 @@ static const std::vector<ToolDef>& build() {
         // ---- GG-TOUCH 内核虚拟触摸 ----
         tool("gg_ghost_tap",
              "内核虚拟触摸注入：单点 tap（display 坐标，横屏 2608x1200 逻辑像素；"
-             "经 rwproc33 驱动注册的 gg-touch 虚拟 input 设备注入，无新设备暴露在 InputManager 之外的标准管线）",
+             "经 rw-driver 驱动注册的 gg-touch 虚拟 input 设备注入，无新设备暴露在 InputManager 之外的标准管线）",
              json{
                  {"x", prop("integer", "display X（横屏 0-2607）")},
                  {"y", prop("integer", "display Y（横屏 0-1199）")},

@@ -1,6 +1,6 @@
 /* test_watch.c — watch_poll 单测（T6）
  *
- * 核心: rwproc33 路径的命中去重游标（rwproc_hit_consumed[]）。
+ * 核心: brk-driver 路径的命中去重游标（rwproc_hit_consumed[]）。
  * 真机验证过的行为: poll#1=12 → poll#2=6（只新增）→ poll#3=6，此处固化为回归护栏。
  * 另覆盖: cap 截断/剩余补齐、多 bp 独立游标、active 门控、QX 失败、ptrace 内部队列。
  *
@@ -131,7 +131,7 @@ static void mock_add(int idx, uint64_t tid, uint64_t pc, uint64_t r0) {
 static void watch_init(gg_watch_t *w) {
     memset(w, 0, sizeof(*w));
     w->active = 1;
-    w->use_driver = 2;           /* rwproc33 路径 */
+    w->use_driver = 2;           /* brk-driver 路径 */
     w->drv = (gg_driver_t *)w;   /* mock 不 deref, 任意非空 */
     /* 2026-12-04 多断点重构后 poll 读 slots[]（每槽位 = 一个地址，
      * bp_ids[] 是该地址的 per-线程句柄，hit_consumed[] 与之一一对应）。

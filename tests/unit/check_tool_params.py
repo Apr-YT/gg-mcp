@@ -307,7 +307,7 @@ WARN_ALLOW = {
 }
 
 # 已知的「handler 读但 schema 未声明」白名单：理论上不该有，留着记录历史例外。
-# 注意 force：schema 已按 AGENTS 27 永久摘除 force 参数（rwproc33 is_force_read
+# 注意 force：schema 已按 AGENTS 27 永久摘除 force 参数（rw-driver is_force_read
 # 在本机内核 panic），handler 仍读它**是故意的** —— 旧客户端/直连脚本传了必须
 # 明确报错，静默忽略会让调用方以为强制读生效了。
 ERR_ALLOW = {

@@ -7,7 +7,7 @@
      且必须实际调用 rwproc_read_mem / rwproc_write_mem。
   2) driver_self_test 同上，且必须用 rwproc 回环自检。
 
-  背景（2026-10-21）：hook / dev / qx 三型已删除，全仓只剩 rwproc33。
+  背景（2026-10-21）：hook / dev / qx 三型已删除，全仓只剩 KO 通道。
   旧规则要求「专用驱动分支内不得降级」，现在没有分支了，改成「整个函数不得出现
   用户态通道」，等价且更强。
 

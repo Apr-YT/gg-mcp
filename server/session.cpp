@@ -168,7 +168,7 @@ static json force_guard(Session::CallCtx& c, const json& a) {
         return c.fail(GGERR_BAD_REQUEST, "force must be 0 or 1");
     if (!f) return json();
     return c.fail(GGERR_BAD_REQUEST,
-                  "force is permanently disabled: rwproc33 is_force_read panics this kernel "
+                  "force is permanently disabled: rw-driver is_force_read panics this kernel "
                   "on live pages. Remove the force parameter (plain reads are unaffected).");
 }
 

@@ -6,7 +6,7 @@ cfm_coord_read.py —— 穿越火线手游(CFM, com.tencent.tmgp.cf) 坐标无�
 设计前提（来自 docs/research/CF-ESP代码框架.md + 坐标加密对抗方法.md）：
   * CFM = Unity/il2cpp 引擎，坐标值是**明文 Vec3**，存于运行时提取的字段偏移，
     没有 DFM(三角洲/Unreal) 那种 shellcode 值加密 —— 无需 Unicorn 解密。
-  * 读取走 gg 内核驱动(rwproc33/apr_dlkm)，经 MCP(http://127.0.0.1:8788/mcp)：
+  * 读取走 gg 内核驱动(KO：rw-driver / brk-driver)，经 MCP(http://127.0.0.1:8788/mcp)：
       - gg_attach 在当前 kernel-driver 模式仅登记 session_pid，**不注入**（见 agentd main.c h_attach），
         内核直读对 ACE/TPRT 完全不可见（TPRT 不 hook 读取路径、process_vm=0）。
       - 铁律：只读不写/不冻结；CFM 坐标读取不触发注入，安全。

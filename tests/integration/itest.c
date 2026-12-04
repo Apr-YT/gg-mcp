@@ -158,7 +158,7 @@ int main(void) {
     if (g_child < 0) { printf("FATAL: fork failed\n"); return 1; }
     usleep(200000);
 
-    /* 2) 驱动初始化 + 自检（仅 rwproc33；hook/dev/qx 三型已于 2026-10-21 删除）
+    /* 2) 驱动初始化 + 自检（仅 KO 通道；hook/dev/qx 三型已于 2026-10-21 删除）
      * key 从环境变量取，未设置时由 driver_init_rwproc 自动扫描 /proc
      * （模块未隐藏时可见）。 */
     gg_driver_t drv;
@@ -176,7 +176,7 @@ int main(void) {
     }
     int st = driver_self_test(&drv);
     printf("driver self-test: %d (%s)\n", st, driver_state_str(drv.state));
-    CHECK(st > 0, "rwproc33 channel available");
+    CHECK(st > 0, "ko channel available");
     if (st <= 0) {
         /* 通道不可用则后续搜索/读写全部无意义，早退比一路报错清楚 */
         printf("FATAL: rwproc channel unavailable: %s\n", drv.last_error);

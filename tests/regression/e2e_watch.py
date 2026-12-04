@@ -6,7 +6,7 @@ agentd → KO 驱动。覆盖今天改动过的面：多断点并存/按址清�
 module 搜索默认 REGION_ALL、节点打开（attach 即打开 /proc/<key>）。
 
 前置：
-  - 设备 root、两 KO 已加载（rwnova-boot.log rc=0）
+  - 设备 root、两 KO 已加载（ko-boot.log rc=0）
   - agentd 在跑：su -c sh /data/adb/GG-Ghost/start_agentd.sh start
   - watchtest 已推 /data/local/tmp/watchtest（tests/watchtest.c 编译）
 
