@@ -52,7 +52,13 @@ def _write_isolated_cfg():
         except Exception:
             cfg = {}
     cfg["transport"] = "stdio"
-    cfg["agent_port"] = 9   # discard：connect 必然被拒，走 NO_DEVICE 分支
+    cfg["agent_port"] = 9   # discard：connect 必然被拒
+    # 只把端口指到 discard 是不够的：server 连不上时会自己执行 `adb forward tcp:9`，
+    # 于是 9 端口真的被建成转发 —— 只要真机连着，device 就"在"，server 仍会退避
+    # 重试满预算（30s），断言等的 25s 必然先到。
+    # 所以同时把 serial 指成一个不存在的设备：server 用 `adb devices` 判断设备在不在，
+    # 匹配不上就立即失败（-4 不重试）。这才是真正的"无设备"路径。
+    cfg["serial"] = "nosuchdevice"
     os.makedirs(os.path.dirname(ISOLATED_CFG), exist_ok=True)
     with open(ISOLATED_CFG, "w", encoding="utf-8") as f:
         json.dump(cfg, f)

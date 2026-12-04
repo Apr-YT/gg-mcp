@@ -130,6 +130,33 @@ static std::string run_cmd(const std::string& cmd) {
     return out;
 }
 
+/* 设备是否还在（`adb devices` 里有没有一行以 "\tdevice" 结尾）。
+ *
+ * 为什么需要这个判断：连接失败有两种完全不同的原因，上层看到的都是"连不上"——
+ *   1) 设备在线，只是 agentd 没起来或 forward 没建（重启窗口）→ 值得退避重试（P0-6）
+ *   2) adb 根本没有设备                                    → 重试 30 秒毫无意义
+ * 不做区分时，第 2 种会退避满整个重连预算，AI 侧一次工具调用要挂 30 秒才报错。
+ *
+ * 只认 "\tdevice"：unauthorized / offline / "no permissions" 都不可用，不能算有设备。 */
+static bool adb_device_present(const std::string& adb_bin, const std::string& serial) {
+    std::string out = run_cmd(adb_bin + " devices");
+    static const char kTail[] = "\tdevice";
+    const size_t tail_len = sizeof(kTail) - 1;
+    size_t pos = 0;
+    while (pos < out.size()) {
+        size_t eol = out.find('\n', pos);
+        if (eol == std::string::npos) eol = out.size();
+        std::string line = out.substr(pos, eol - pos);
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+        if (line.size() > tail_len && line.compare(line.size() - tail_len, tail_len, kTail) == 0) {
+            if (serial.empty()) return true;
+            if (line.compare(0, serial.size(), serial) == 0) return true;
+        }
+        pos = eol + 1;
+    }
+    return false;
+}
+
 int AgentClient::ensure_connected() {
     std::lock_guard<std::mutex> lk(mtx_);
     return ensure_connected_locked();
@@ -140,7 +167,10 @@ int AgentClient::ensure_connected() {
  * AI 侧所有请求变错误，长流程只能人工重来。
  *
  * 策略：连接失败后指数退避（200ms→400→800…单次上限 2s），总预算 min(30s, 截止剩余)。
- * 鉴权被拒(-2)不进循环 —— 密钥不匹配是配置问题，重试只会把错误掩盖成 30 秒卡顿。
+ * 不进循环的三种失败，都是"重试不会变好"的：
+ *   -2 鉴权被拒   —— 密钥不匹配是配置问题，重试只会把错误掩盖成 30 秒卡顿
+ *   -3 握手协议错 —— 同一对端会回同样的坏帧
+ *   -4 设备不在   —— adb devices 为空，等 30 秒设备也不会自己出现
  *
  * 放这里而不是上层：上层分不清"连接失败"和"请求执行失败"，盲目重试有副作用
  * （write 可能执行两次）；只有这里能识别 ConnectFailed（一个字节都没发出去）。 */
@@ -151,7 +181,7 @@ int AgentClient::ensure_connected_retry(Clock::time_point deadline) {
 
     int delay_ms = 200;
     int rc = ensure_connected_locked();
-    while (rc != 0 && rc != -2 && rc != -3) {
+    while (rc != 0 && rc != -2 && rc != -3 && rc != -4) {
         int remain = static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(
                                           budget_end - Clock::now()).count());
         if (remain <= 0) break;
@@ -280,6 +310,15 @@ int AgentClient::ensure_connected_locked() {
     }
     last_error = "connect 127.0.0.1:" + std::to_string(cfg_.agent_port) +
                  " failed (is gg-agentd running? adb forward ok?)";
+    /* 两种连接方式都失败了。区分原因决定要不要让上层退避：
+     *   设备在   → +2，允许重试（agentd 重启窗口，P0-6 的场景）
+     *   设备不在 → -4，立刻失败。重试预算 30 秒对"没有设备"没有任何意义，
+     *              只会让每一次无设备的工具调用都挂成假死。 */
+    if (!adb_device_present(cfg_.adb, cfg_.serial)) {
+        GG_LOG(1, "[wire] no adb device attached - failing fast instead of retrying (%s)\n",
+               last_error.c_str());
+        return -4;
+    }
     return GGERR_NO_DEVICE;
 }
 
