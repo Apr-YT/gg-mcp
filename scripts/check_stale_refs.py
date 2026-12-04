@@ -87,13 +87,23 @@ def main():
     exempt = set(x for x in (ledger.get("exempt") or []) if ":" in x)
 
     # 只保留「旧路径已经不在了」的条目。还在的（上游工作副本等）跳过。
+    # 账本条目支持两种写法：
+    #   "old": "new"                              —— 只要新名
+    #   "old": {"to": "new", "why": "..."}        —— 新名 + 为什么（推荐）
+    # 带 why 的价值不在于本脚本，而在于半年后有人想「为什么要改、能不能改回去」。
     stale = []
     still_exists = []
-    for old, new in renamed.items():
+    for old, val in renamed.items():
+        if isinstance(val, dict):
+            new = val.get("to")
+            why = val.get("why", "")
+        else:
+            new = val
+            why = ""
         if os.path.exists(os.path.join(root, old.rstrip("/"))):
             still_exists.append(old)
             continue
-        stale.append((old, new))
+        stale.append((old, new, why))
     if not stale:
         print("[stale-refs] OK (账本 %d 条，旧路径都还在，无需扫描)" % len(renamed))
         return 0
@@ -117,12 +127,12 @@ def main():
         except OSError:
             continue
         for lineno, line in enumerate(lines, 1):
-            for old, new in stale:
+            for old, new, why in stale:
                 if old not in line:
                     continue
                 if ("%s:%s" % (rel, old)) in exempt:
                     continue
-                hits.append((rel, lineno, old, new, line.strip()[:120]))
+                hits.append((rel, lineno, old, new, why, line.strip()[:120]))
 
     if not hits:
         print("[stale-refs] OK (%d 个跟踪文件，%d 条已失效旧名，无过期引用)"
@@ -130,10 +140,12 @@ def main():
         return 0
 
     print("[stale-refs] FAIL: %d 处引用仍指向已改名/已删除的路径" % len(hits))
-    for rel, lineno, old, new, text in hits[:40]:
+    for rel, lineno, old, new, why, text in hits[:40]:
         print("  %s:%d" % (rel, lineno))
         print("     旧: %s" % old)
         print("     现: %s" % (new if new else "(已删除)"))
+        if why:
+            print("     因: %s" % why)
         print("     %s" % text)
     if len(hits) > 40:
         print("  ... 另有 %d 处未列出" % (len(hits) - 40))

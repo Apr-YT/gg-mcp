@@ -5,24 +5,70 @@
     "才把仓库里对它的引用判为过期（stale）——这样 build/rwProcMem33/ 这类",
     "「名义上是旧名、实际上是上游工作副本」的合法路径不会被误报。",
     "改名/删除时先往这里加一行，再跑一次护栏，漏跟的引用当场红。",
+    "带 why 的写法推荐：半年后有人想「为什么要改、能不能改回去」全靠它。",
     "不查 docs/archive/、ko/upstream/、docs/research/ 与 NAMING.md 本身。"
   ],
   "renamed": {
-    "agentd/version.c": "agentd/ko_version.c",
-    "agentd/version.h": "agentd/ko_version.h",
-    "agentd/engine_internal.h": "agentd/agentd_internal.h",
-    "server/device/wire.cpp": "server/device/agent_client.cpp",
-    "server/device/wire.h": "server/device/agent_client.h",
-    "tools/gg-ui/": "ui/",
-    "tools/ggghost.py": "tools/gg_client.py",
-    "tests/unit/wtest.cpp": "tools/wire_cli.cpp",
-    "docs/engineering/GG-GHOST.md": "docs/engineering/TOUCH.md",
-    "configs/gg-ghost.json": "configs/server.json",
-    "configs/gg-ghost.example.json": "configs/server.example.json",
-    "scripts/99-rwnova.sh": "scripts/ko-boot.sh",
-    "scripts/build_hwbp_ko.sh": null,
-    "scripts/build_rwproc_ko.sh": null,
-    "docs/engineering/RWPROC33_ADAPTER.md": "docs/archive/RWPROC33_PORTING.md"
+    "agentd/version.c": {
+      "to": "agentd/ko_version.c",
+      "why": "名字太泛。它只做 KO 版本串（vermagic）解析与匹配，供 driver.c 选模块文件，不是通用 version。"
+    },
+    "agentd/version.h": {
+      "to": "agentd/ko_version.h",
+      "why": "同上，与 .c 一起改。"
+    },
+    "agentd/engine_internal.h": {
+      "to": "agentd/agentd_internal.h",
+      "why": "仓库里没有 engine.c，g_eng 定义在 main.c。它只是跨翻译单元的共享声明，叫 engine 会让人去找一个不存在的实现。"
+    },
+    "server/device/wire.cpp": {
+      "to": "server/device/agent_client.cpp",
+      "why": "wire.h 的主角是 AgentClient（连接、帧、重连、七态失败语义），与 shared/wire_protocol.h 的「协议定义」撞概念。"
+    },
+    "server/device/wire.h": {
+      "to": "server/device/agent_client.h",
+      "why": "同上。"
+    },
+    "tools/gg-ui/": {
+      "to": "ui/",
+      "why": "UI 是独立进程与产品组件，混在一次性逆向脚本堆里读不出层次；PROJECT_MAP 早已把它单列。"
+    },
+    "tools/ggghost.py": {
+      "to": "tools/gg_client.py",
+      "why": "它是 Python 客户端库（被 6 个任务脚本 import），不是工具脚本；同时统一产品名为 gg-。"
+    },
+    "tests/unit/wtest.cpp": {
+      "to": "tools/wire_cli.cpp",
+      "why": "自述是诊断工具、不被 run_tests.bat 执行，却占着 test_ 前缀且与 test_wire.cpp 撞名。"
+    },
+    "docs/engineering/GG-GHOST.md": {
+      "to": "docs/engineering/TOUCH.md",
+      "why": "ghost 一名三指（产品 / 未实现的触摸模块 / 仓库名）。这份文档讲的是触摸域，产品层保留 gg-mcp。"
+    },
+    "configs/gg-ghost.json": {
+      "to": "configs/server.json",
+      "why": "同上，配置服务的是 PC server，不是「ghost」这个概念。"
+    },
+    "configs/gg-ghost.example.json": {
+      "to": "configs/server.example.json",
+      "why": "同上。"
+    },
+    "scripts/99-rwnova.sh": {
+      "to": "scripts/ko-boot.sh",
+      "why": "名字带已废弃的模块名 rwNova；设备端落地名同时改为 service.d/99-gg-ko.sh。"
+    },
+    "scripts/build_hwbp_ko.sh": {
+      "to": null,
+      "why": "被 build_ko.sh 的 mod_field() 配置表统一取代（2026-12-04 删除）。名字里带废弃模块名 hwBreakpointProc。"
+    },
+    "scripts/build_rwproc_ko.sh": {
+      "to": null,
+      "why": "同上，被 build_ko.sh 取代。"
+    },
+    "docs/engineering/RWPROC33_ADAPTER.md": {
+      "to": "docs/archive/RWPROC33_PORTING.md",
+      "why": "2026-11-27 下沉归档并改名：它记录的是移植过程与踩坑，属于历史留档而非现状文档。改名后三处引用曾漏跟，连带 .gitignore 里「改动前先读那一节」指空。"
+    }
   },
   "exempt": [
     "格式 <文件>:<旧名>。只用于「有意保留的历史说明」——例如解释某个脚本为什么被删。新增豁免要能说出理由，否则就该改名。",
