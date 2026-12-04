@@ -125,9 +125,9 @@ MCP client ──JSON-RPC──▶ gg-ghost-mcp ──20B 头 + JSON──▶ ad
 63 个工具里 8 个是纯 PC 本地实现（标注 5 + `status` + `ui_command` + `context`），
 其余 55 个下发到 agentd。
 
-**wire 枚举 56 条命令值**（不含哨兵 `GGCMD_MAX`），其中 5 条是已删占位
+**wire 枚举 57 条命令值**（不含哨兵 `GGCMD_MAX`），其中 5 条是已删占位
 （`LOAD_GG`、`CORE_VERSIONS`、`SUBSCRIBE_EVENTS`、`UNSUBSCRIBE_EVENTS`、`RELAY_EVENT`），
-有效 51 条。命令数少于工具数是因为多工具共用一条命令
+有效 52 条。命令数少于工具数是因为多工具共用一条命令
 （`read_bytes`/`hex_dump` 共用 `READ_BYTES`，`watch_*` 共用 `WATCH`，
 `search_undo` 复用 `SEARCH_REFINE` 的 `op=undo`）。
 
