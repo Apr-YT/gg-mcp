@@ -1,16 +1,15 @@
-/* dump.h — 内存区域快照（region dump/restore）的纯函数层
+/* dump.h — 内存区域快照（dump/restore）的纯函数层
  *
- * 文件格式（/data/adb/GG-Ghost/dumps/<name>.bin）：
- *   偏移 0   u32 magic   = GG_DUMP_MAGIC（"GGRD" 小端）
- *   偏移 4   u32 version = 1
- *   偏移 8   u64 orig_addr   dump 时的起始地址（restore 缺省 addr 时写回这里）
- *   偏移 16  u64 payload_len 数据区字节数
- *   偏移 24  u32 checksum    数据区 FNV-1a（流式，seed=0）
- *   偏移 28  u32 reserved = 0
+ * 文件格式（<deploy>/dumps/<name>.bin），头部定长 32 字节、小端：
+ *   0   u32 magic = GG_DUMP_MAGIC（"GGRD"）
+ *   4   u32 version = 1
+ *   8   u64 orig_addr    dump 时的起始地址（restore 缺省 addr 时写回这里）
+ *   16  u64 payload_len  数据区字节数
+ *   24  u32 checksum     数据区 FNV-1a（流式，seed=0）
+ *   28  u32 reserved = 0
  *
- * 头部定长 32 字节、小端：ARM64 与 x86_64 同为小端，不做字节序转换；
- * 头部自身不参与校验和（restore 先验 magic/len 再流式校验数据）。
- */
+ * ARM64 与 x86_64 同为小端，不做字节序转换；头部自身不参与校验和
+ * （restore 先验 magic/len，再流式校验数据）。 */
 #ifndef GG_DUMP_H
 #define GG_DUMP_H
 
@@ -44,15 +43,14 @@ int gg_dump_header_unpack(const uint8_t *buf, size_t bufsz,
 #define GG_FNV_OFFSET_BASIS 0x811c9dc5u
 uint32_t gg_fnv1a32(const uint8_t *data, size_t len, uint32_t seed);
 
-/* ---------------- 核心循环（依赖 driver，但无 cJSON/引擎单例，itest 可直测） ----------------
+/* ---------------- 核心循环（依赖 driver，无 cJSON/引擎单例，itest 可直测） ----------------
  *
- * 放在这层而非 cmd_mem.c handler 的理由：handler 只该做参数解析和发帧，
- * 分块读写 + 文件 IO 的语义（残缺即失败、FNV 先验后写）要在设备端集成测试里
- * 直接驱动 —— 塞在 handler 里就永远测不到，只能等线上翻车。
+ * 放在这层而不是 handler 里：handler 只该做参数解析和发帧，分块读写 + 文件 IO 的
+ * 语义（残缺即失败、FNV 先验后写）要在设备端集成测试里直接驱动 —— 塞在 handler
+ * 里就永远测不到。
  *
- * 两函数共用约定：成功返回 0；失败返回 -1 并把人类可读原因写进 err
- * （err 可为 NULL）。文件中途失败一律 remove(path)，不留半成品。
- */
+ * 约定：成功返回 0；失败返回 -1 并把原因写进 err（可 NULL）。中途失败一律
+ * remove(path)，不留半成品。 */
 
 /* 读 [addr, addr+len) 分块落盘 path（含 32B 头部）。len 上限 GG_DUMP_MAX_BYTES。
  * 短读（页被回收/is_force=0 读不了）即失败删文件 —— 不补 0：补零备份恢复时
@@ -85,16 +83,12 @@ int gg_dump_list(const char *dir, gg_dump_entry_t *out, size_t cap);
 
 /* ---------------- 区域差异比较（gg_region_diff） ----------------
  *
- * CE "compare memory" 对应物。三个典型用途：
- *   1. dump vs 当前内存 —— 备份到现在这块区域被改成什么样了（restore 前
- *      看清改动范围，restore 后确认真的写回去了）
- *   2. 两个 dump 对比 —— 同区域两次快照间哪些字节变了
- *   3. 结构体变化定位 —— 只改一个字段，看差异区间落在哪个偏移
+ * CE "compare memory" 的对应物。三个用途：dump vs 当前内存（restore 前后确认改动
+ * 范围）、两个 dump 对比、只改一个字段看差异落点。
  *
- * 按"区间"报告而非逐字节：相邻差异间隔 ≤ gap_merge 个相同字节时合并成
- * 一个区间（多字节数值一次写 4/8 字节，逐字节报告会把信息淹掉）。
- * 区间 span 含中间被合并进来的未变字节，diff_bytes 才是精确差异计数。
- */
+ * 按"区间"报告而非逐字节：相邻差异间隔 ≤ gap_merge 个相同字节时合并成一个区间
+ * （多字节数值一次写 4/8 字节，逐字节报告会把信息淹掉）。区间 span 含合并进来的
+ * 未变字节，diff_bytes 才是精确差异计数。 */
 
 #define GG_DIFF_PREFIX 16
 
@@ -114,11 +108,9 @@ typedef struct gg_diff_state {
     uint8_t  b_pre[GG_DIFF_PREFIX];
 } gg_diff_state_t;
 
-/* 区间回调。addr/span 是该区间的绝对范围；a_pre/b_pre 为区间起点起
- * 连续 pre_len 字节的内容副本（跨块的长区间前缀只覆盖起始块内剩余部分，
- * 可能短于 GG_DIFF_PREFIX —— 前缀是为了"一眼看出改了什么"，
- * 要完整内容用 gg_hex_dump）。
- * 回调内不要调用 driver 或做重活：它在扫描热循环里被调用。 */
+/* 区间回调。addr/span 是绝对范围；a_pre/b_pre 为区间起点起连续 pre_len 字节的
+ * 副本（跨块长区间的前缀可能短于 GG_DIFF_PREFIX，要完整内容用 gg_hex_dump）。
+ * 回调在扫描热循环里，不要在里面调 driver 或做重活。 */
 typedef void (*gg_diff_cb)(void *ud, uint64_t addr, uint64_t span,
                            const uint8_t *a_pre, const uint8_t *b_pre, size_t pre_len);
 
@@ -135,11 +127,9 @@ size_t gg_diff_feed(gg_diff_state_t *st, const uint8_t *a, const uint8_t *b,
 /* 收尾：把最后一个未关闭的区间吐出来。返回区间总数。 */
 size_t gg_diff_finish(gg_diff_state_t *st, gg_diff_cb cb, void *ud);
 
-/* 两个 dump 文件对比。要求原址与长度一致 —— 不同区域/不同长度的逐字节
- * 比较没有意义，直接在头部阶段拒绝。两文件的 FNV 在扫描过程中顺便验证
- * （坏文件拒绝对比，而不是吐满屏假差异）。
- * max_regions 达到后停止扫描，*out_truncated=1。
- * err 可传 NULL；out_* 均可传 NULL。成功 0，失败 -1。 */
+/* 两个 dump 文件对比。要求原址与长度一致（不同区域逐字节比较没有意义），两文件的
+ * FNV 在扫描过程中顺便验证。max_regions 达到后停止扫描并置 *out_truncated=1。
+ * err / out_* 均可 NULL。成功 0，失败 -1。 */
 int gg_region_diff_files(const char *path_a, const char *path_b,
                          size_t gap_merge, size_t max_regions,
                          gg_diff_cb cb, void *ud,

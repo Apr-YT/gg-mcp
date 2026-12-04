@@ -1,12 +1,10 @@
 /* watch.c — 硬件断点监视实现（ptrace + ARM64 NT_ARM_HW_WATCH）
  *
- * 流程: 枚举 /proc/<pid>/task 全部线程 → PTRACE_ATTACH（全部停住）
- * → 每线程 PTRACE_SETREGSET(NT_ARM_HW_WATCH) 设 4 字节写监视点
- * → PTRACE_CONT 全部恢复 → 后台线程 waitpid 收 SIGTRAP(TRAP_HWBKPT)
- * → 记录 {tid, pc, x0-x4} → CONT 继续（写操作在 trap 后照常执行）。
+ * 流程：枚举 /proc/<pid>/task 全部线程 → PTRACE_ATTACH 全部停住 → 每线程
+ * PTRACE_SETREGSET(NT_ARM_HW_WATCH) 设监视点 → PTRACE_CONT 恢复 → 后台线程 waitpid
+ * 收 SIGTRAP(TRAP_HWBKPT) → 记录 {tid, pc, x0-x4} → 继续（写操作在 trap 后照常执行）。
  *
- * 说明: 附加期间目标被暂停仅数毫秒；命中线程的 SIGTRAP 由本模块吞掉，
- * 目标进程无感知（不会崩）。其他信号原样转交。
+ * 附加期间目标暂停仅数毫秒；命中线程的 SIGTRAP 由本模块吞掉，目标无感知，其他信号转交。
  */
 #define _GNU_SOURCE
 
@@ -170,10 +168,8 @@ static void *watch_loop(void *arg) {
 
 int watch_start(gg_watch_t *w, gg_driver_t *drv, pid_t pid, uint64_t addr,
                 int type, int len) {
-    /* 累积式：不再 memset 整个结构 —— 多个断点可以并存，每次 set 只
-     * 新增/覆盖一个槽位。旧实现每次 memset，把之前的断点连同它的
-     * 内核句柄一起丢掉（句柄没被 UNINST，等于泄漏），而且用户无法
-     * 同时监视多个地址。
+    /* 累积式：不 memset 整个结构 —— 多个断点可并存，每次 set 只新增/覆盖一个槽位。
+     * 旧实现每次 memset，把之前的断点连同内核句柄一起丢掉（句柄没 UNINST，等于泄漏）。
      * 首次调用时才做整体初始化（mtx / pid）。 */
     static int g_watch_inited = 0;
     if (!g_watch_inited) {
@@ -474,13 +470,9 @@ int watch_poll(gg_watch_t *w, gg_driver_t *drv, gg_watch_hit_t *out, int cap) {
                                                sizeof(rwproc_hwbp_hit_item_t));
         if (!items) return 0;
         int n = 0;
-        /* 多断点：每个槽位轮流取，总量受 cap 限制。
-         *
-         * 不能写成「外层 n < cap 就退出」—— 那样第一个槽位填满 cap 条后，
-         * 后面的槽位一次都轮不到（实测：挂 3 个断点，只有第 1 个有命中）。
-         * 也不能让第一个槽位吃光配额：按槽位数均分，每个槽位取配额，
-         * 剩下的名额留给还有货的槽位（round-robin）。
-         */
+        /* 多断点：每个槽位轮流取，总量受 cap 限制。不能写成「外层 n < cap 就退出」——
+         * 那样第一个槽位填满后后面的槽位一次都轮不到（实测挂 3 个断点只有第 1 个有命中）。
+         * 按槽位均分，剩下的名额留给还有货的槽位（round-robin）。 */
         int live_slots = 0;
         for (int s = 0; s < GG_WATCH_MAX_SLOTS; s++)
             if (w->slots[s].used) live_slots++;

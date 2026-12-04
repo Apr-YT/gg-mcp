@@ -1,18 +1,13 @@
-/* cmd_mem.c — 内存读写 / 冻结 / 暂停恢复（自 main.c 拆出，2026-10-22）
+/* cmd_mem.c — 内存读写 / 冻结 / 暂停恢复
  *
- * 域内命令（wire 层）：
- *   GGCMD_READ / GGCMD_READ_BYTES / GGCMD_HEX_DUMP / GGCMD_WRITE /
- *   GGCMD_FREEZE / GGCMD_UNFREEZE / GGCMD_FREEZE_RESULTS /
- *   GGCMD_PAUSE / GGCMD_RESUME
+ * 命令：READ / READ_BYTES / HEX_DUMP / WRITE / FREEZE / UNFREEZE / FREEZE_RESULTS /
+ * PAUSE / RESUME。
  *
- * 三个容易改错的地方（都在下面的注释里标了）：
- *   - h_read_bytes 的 cmd 由调用方传入：READ_BYTES 与 HEX_DUMP 共用它，
- *     响应帧必须回填请求里的那个 cmd（旧实现硬编码成 READ_BYTES）。
- *   - 写类命令（write / freeze）逐条校验 vt_size，0 字节会被计成"成功"。
+ * 三个容易改错的地方：
+ *   - h_read_bytes 的 cmd 由调用方传入（READ_BYTES 与 HEX_DUMP 共用），响应帧必须回填
+ *     请求里的那个 cmd。
+ *   - 写类命令逐条校验 vt_size，0 字节会被计成"成功"。
  *   - safe_mode 是只读闸门：write / freeze 必须在入口拒绝。
- *
- * 拆分纪律：只消费 engine_internal.h（g_eng / send_ok / send_err / 参数解析）
- * 与 freeze.h / search.h（vt_size / encode_value_local），引擎耦合仅 g_eng.drv。
  */
 #include "engine_internal.h"
 #include "freeze.h"
@@ -23,7 +18,6 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
-
 
 void h_read(int fd, uint32_t seq, cJSON *p) {
     if (g_eng.session_pid <= 0) { send_err(fd, GGCMD_READ, seq, GGERR_NO_SESSION, "no session"); return; }
@@ -172,18 +166,14 @@ void h_unfreeze(int fd, uint32_t seq, cJSON *p) {
 
 /* 批量冻结当前结果集（GGCMD_FREEZE_RESULTS）。
  *
- * 语义由是否带 value 分岔：
- *   - 带 value：结果集全部冻结成该值；
- *   - 不带 value：逐条读**当前值**再冻结（"锁住现状"），AI 把候选收敛到几十个后最常用。
+ * 带 value：全冻成该值。不带：逐条读当前值再冻结（"锁住现状"），候选收敛到几十个后最常用。
  *
- * 三条不能随手改的约束：
- *   1. 冻结表只有 GG_FREEZE_MAX(256) 槽。超出的条目**不冻结**并在响应里回报 truncated ——
- *      静默丢弃会让调用方以为全冻上了，后续看到值还在变也查不出原因。
- *   2. 不要为了"能冻更多"去调大 GG_FREEZE_MAX：freeze_loop 是 100ms 全量重写，
- *      256 条已经是 2560 次驱动写/秒；表再大，单轮耗时就会超过周期，反过来拖慢目标进程。
- *   3. 短读的条目 skip 掉。冻结一个读不到的值等于凭空造值 —— 下一轮循环会把这个假值
- *      写进目标内存（比不冻结危险得多）。
- */
+ * 三条不能随手改：
+ *   1. 冻结表只有 GG_FREEZE_MAX(256) 槽，超出的不冻结并回报 truncated —— 静默丢弃会让
+ *      调用方以为全冻上了，看到值还在变也查不出原因。
+ *   2. 别为了"能冻更多"调大上限：freeze_loop 是 100ms 全量重写，256 条已是 2560 次驱动
+ *      写/秒，表再大单轮就超过周期，反过来拖慢目标进程。
+ *   3. 短读的条目 skip。冻结一个读不到的值等于凭空造值，下一轮会把这个假值写进目标内存。 */
 void h_freeze_results(int fd, uint32_t seq, cJSON *p) {
     if (g_eng.safe_mode) { send_err(fd, GGCMD_FREEZE_RESULTS, seq, GGERR_SAFE_MODE, "safe mode: freeze denied"); return; }
     if (g_eng.session_pid <= 0) { send_err(fd, GGCMD_FREEZE_RESULTS, seq, GGERR_NO_SESSION, "no session"); return; }
@@ -351,18 +341,16 @@ void h_freeze_load(int fd, uint32_t seq, cJSON *p) {
     cJSON_Delete(r);
 }
 
-/* ---------------- 内存区域快照（GGCMD_REGION_DUMP / GGCMD_REGION_RESTORE） ----------------
+/* ---------------- 内存区域快照（GGCMD_REGION_DUMP / REGION_RESTORE） ----------------
  *
- * 与结果集 save/load（cmd_search.c）同走设备端落盘：大区域走 wire 回 PC 按 2.8MB/s
- * 要几十秒，本地 /data 直接写。文件格式与 FNV 见 dump.h。
+ * 与结果集 save/load 一样落设备端：大区域走 wire 回 PC 要几十秒，本地 /data 直接写。
+ * 文件格式与 FNV 见 dump.h。
  *
- * 残缺即失败是本对命令的核心语义：
- *   - dump 遇短读（页被回收 / is_force=0 读不了）直接报错删文件，不补 0 ——
- *     备份不完整没有恢复价值，而"补 0 的完整长度"会让 restore 把假零写回目标进程。
- *     注意 force 读在这台内核上会 panic（AGENTS 27），所以不做 force 逃生口；
- *   - restore 前先完整校验 FNV，文件落盘后损坏（重启/写穿/手工编辑）就拒绝写回，
- *     把坏数据写进目标内存比不恢复危险得多。
- */
+ * 残缺即失败是这对命令的核心语义：
+ *   - dump 遇短读直接报错删文件，不补 0 —— 备份不完整没有恢复价值，而"补 0 的完整长度"
+ *     会让 restore 把假零写回目标进程。force 读在这台内核上会 panic，所以不留逃生口。
+ *   - restore 前完整校验 FNV，文件落盘后损坏就拒绝写回 —— 把坏数据写进目标内存比不恢复
+ *     危险得多。 */
 
 static void region_dump_path(char *out, size_t outsz, const char *name) {
     gg_deploy_path(out, outsz, "dumps/%s.bin", name);

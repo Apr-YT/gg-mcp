@@ -1,8 +1,8 @@
-/* search.c — 内存搜索引擎实现
+/* search.c — 内存搜索引擎
  *
- * 精确/区间搜索：分块读 + 逐字节模式匹配（任意对齐）。
- * 模糊搜索：位图（1 bit/元素）+ 全量快照；refine 逐元素数值比较收缩。
- * 快照内存上限 GG_FUZZY_MAX_BYTES（默认 256MB），超出部分不纳入扫描。
+ * 精确/区间：分块读 + 逐字节模式匹配（任意对齐）。
+ * 模糊：位图（1 bit/元素）+ 全量快照，refine 逐元素比较收缩。
+ * 快照上限 GG_FUZZY_MAX_BYTES（默认 256MB），超出的区域不扫。
  */
 #include "search.h"
 #include "process.h"
@@ -24,11 +24,8 @@
  * driver_read 为独立 ioctl, 线程安全; handler 级 g_eng.mtx 已保证搜索互斥。 */
 #define GG_SEARCH_NTHREADS 4
 
-/* 实现在 main.c。只在诊断路径用（init/refine 的读失败统计），不引入额外依赖。
- *
- * 这里给一个 **weak** 默认实现：单元测试往往只链接 search.c、没有 main.c，
- * 否则每个链接 search.c 的测试都得各补一份 shim（已经踩了两次）。
- * 产品构建里 main.c 的强符号会覆盖它。 */
+/* 实现在 main.c。这里给 weak 默认实现：单测常常只链接 search.c、没有
+ * main.c，否则每个测试都得补一份 shim。产品构建里 main.c 的强符号会覆盖它。 */
 __attribute__((weak)) void log_msg(const char *fmt, ...) { (void)fmt; }
 
 /* 前向声明（定义在本文件后部, worker 先引用） */
@@ -68,21 +65,17 @@ static inline int w_push(search_worker_t *w, uint64_t addr) {
 #define GG_PAGE_SIZE 4096u
 #define GG_PAGE_MASK  (GG_PAGE_SIZE - 1u)
 
-/* ---- pagemap 驻留筛选（2026-10-23）----------------------------------------
- * 病灶：rw-p 堆里大量页是"映射了但从未 touch"，驱动读它们失败，而
- * gg_fault_advance 每次只前进一页 —— 一次全量搜索产生 25 万次 syscall
- * （驱动内实测 reads=258400 / pages=55002，平均每次只读到 0.21 页，
- *  而每页在驱动里只花 916ns：walk 357ns + 物理读 559ns）。
- * 所以瓶颈是请求次数，不是驱动内部。
+/* ---- pagemap 驻留筛选 ------------------------------------------------------
+ * 病灶：rw-p 堆里大量页"映射了但从未 touch"，驱动读它们失败，而故障推进每次
+ * 只前进一页 —— 一次全量搜索 25 万次 syscall，平均每次只读到 0.21 页。
+ * 瓶颈是请求次数，不是驱动内部。
  *
- * 用 /proc/<pid>/pagemap 的 present 位（bit63）批量判断：一次 pread
- * 8 字节/页、最多 64 页（256KB），把"逐页探测"变成"按驻留段整块读"。
- * 本机实测 present 准确（pfn 也没被屏蔽，但这里只用 present）。
+ * 用 /proc/<pid>/pagemap 的 present 位（bit63）批量判断：一次 pread 8 字节/页、
+ * 最多 64 页，把"逐页探测"变成"按驻留段整块读"。本机实测 present 准确。
  *
- * 为什么不用"连续失败就大步跳过"（X4 试过、已否决）：大步会过冲混合
- * region 末端可读页。pagemap 不猜 —— 只有确定为 absent 的页才跳，
- * 因此**不漏**：absent 页本来就读不到，跨它的模式匹配本来也不存在。
- * 打不开 pagemap 时（权限/内核配置），pmfd<0，退回原逐页探测逻辑。
+ * 不用"连续失败就大步跳过"：大步会过冲混合 region 末端的可读页。pagemap 不猜，
+ * 只有确定 absent 的页才跳，因此不漏 —— absent 页本来就读不到。
+ * 打不开 pagemap 时 pmfd<0，退回逐页探测。
  * ------------------------------------------------------------------------- */
 #define GG_PM_BATCH_PAGES 64u
 
@@ -148,10 +141,8 @@ static size_t pm_try_skip(int pmfd, uint64_t va, size_t rd, size_t len) {
 
 #else  /* !__linux__ —— 主机单测 */
 
-/* 退化成"pagemap 不可用"：pm_open 返回 -1，三个查询函数返回 0。
- * 这条路径在设备上真实存在（pagemap 打不开时），单测跑的就是它，
- * 所以不是"假实现骗过测试"，而是**测 fallback 分支**。
- * 真正的 present 位判断只能靠真机 itest + 集合比对验证（见 AGENTS 30）。 */
+/* 退化成"pagemap 不可用"：pm_open 返回 -1，查询函数返回 0。这条路径在设备上
+ * 真实存在，单测跑的就是它 —— 测的是 fallback 分支，不是假实现骗过测试。 */
 static int pm_open(pid_t pid) { (void)pid; return -1; }
 static size_t pm_present_run(int fd, uint64_t va, size_t maxlen) {
     (void)fd; (void)va; (void)maxlen;
@@ -232,13 +223,10 @@ static void *search_worker_main(void *arg) {
             } else if (w->mode == 1) {
                 size_t total = carry + rd;
                 /* 步进策略：
-                 *   aligned=1（默认）只扫自然对齐位置。逐字节扫会让一个 8 字节
-                 *     值在区间内被命中 8 次（i..i+7 的未对齐窗口都落在区间里），
-                 *     结果数虚高 8 倍、cap 秒满，命中的还是"未对齐窗口起点"。
-                 *     ARM64 的 int/指针/float 天然按 sz 对齐，社区实现（CE/ptrscan）
-                 *     默认也是对齐扫描。
-                 *   aligned=0 保留逐字节。packed 结构、以及跨块边界的非对齐元素
-                 *     需要它 —— 单测 9z 就是构造了一个 2 字节跨块的 dword。
+                 *   aligned=1（默认）只扫自然对齐位置。逐字节扫会让一个 8 字节值
+                 *     在区间内被命中 8 次，结果虚高 8 倍、cap 秒满，命中的还是
+                 *     未对齐窗口起点。ARM64 的 int/指针/float 天然按 sz 对齐。
+                 *   aligned=0 保留逐字节，给 packed 结构与非对齐元素用。
                  *
                  * 对齐模式下起点要对齐到真实地址（addr-carry 是 chunk[0] 的真实
                  * 地址）：块尾 carry 进来时 chunk[0] 不再是 sz 的倍数，直接 i+=sz
@@ -272,11 +260,8 @@ static void *search_worker_main(void *arg) {
                 if (keep) memmove(chunk, chunk + total - keep, keep);
                 carry = keep;
             } else {
-                /* aob: carry 缓冲跨块匹配
-                 *
-                 * 无通配时走 memcmp（快）；有通配时逐字节按位比较 ——
-                 * 社区签名大量使用半字节通配（如 frida's "?8 ?? ?? ?? 08 01"），
-                 * 不支持通配等于一个签名都用不了。 */
+                /* AoB: carry 缓冲跨块匹配。无通配走 memcmp（快）；有通配逐字节
+                 * 比 —— 社区签名大量用半字节通配（"?8 ?? 08 01"），不支持等于都用不了。 */
                 size_t total = carry + rd;
                 if (!w->pat_has_wild) {
                     for (size_t i = 0; i + w->pat_len <= total; i++) {
@@ -312,14 +297,12 @@ static void *search_worker_main(void *arg) {
     return NULL;
 }
 
-/* 并行执行: 调用方已填好 ws[i].rbegin/rend/hit_cap; 创建线程 → join → 合并到 r。
- * 返回合并总数; err 置 1 表示结果截断（达到 cap）。
- * worker_fail 置为创建失败的 worker 数（0 = 全部正常）。
+/* 并行执行：调用方已填好 ws[i].rbegin/rend/hit_cap，创建线程 → join → 合并。
+ * 返回合并总数；err 置 1 表示结果截断。worker_fail 为创建失败的 worker 数。
  *
- * ⚠ 只能 join **创建成功** 的线程。原实现不看 pthread_create 返回值就无条件
- * join 栈上的 pthread_t 数组 —— 创建失败时那个槽位是未初始化的垃圾值，
- * pthread_join 会把它当线程对象指针解引用（bionic 上就是 SIGSEGV），
- * 一次 EAGAIN 能把整个 root 守护进程带崩。 */
+ * ⚠ 只能 join 创建成功的线程。不看 pthread_create 返回值就无条件 join，
+ * 创建失败时槽位是未初始化垃圾值，pthread_join 会当指针解引用（bionic 上
+ * SIGSEGV），一次 EAGAIN 能把整个守护进程带崩。 */
 static uint64_t search_run_parallel(search_worker_t *ws, pthread_t *ths, size_t nt,
                                     gg_results_t *r, int *err, int *worker_fail) {
     int started[GG_SEARCH_NTHREADS];
@@ -369,19 +352,12 @@ static void search_split_regions(search_worker_t *ws, size_t nt, size_t nreg) {
     }
 }
 
-
-/* 故障推进：恒逐页前进（最多漏一页 4KB，C2 语义：同 region 内故障页之后的可读字节
- * 不可漏）。X4 曾尝试"连续 64 页失败后大步 1MB 跳过"，但大步会过冲混合 region
- * （可读+连续故障，如 rw-p 堆中段未驻留洞）末端可读页，违背 C2"两端可读都找到"；
- * 真实性能问题已由根因优化解决：region_matches 排除 ---p(PROT_NONE) 区域
- * （zygote64 实测 12.9GB/17GB 是 PROT_NONE，搜索它们纯浪费，782 万次驱动读
- *   → 过滤后大幅下降）。fail_streak 参数保留以最小化调用处改动。
+/* 故障推进：恒逐页前进（最多漏一页 4KB）。
  *
- * ⚠ 2026-10-23 再修正：过滤 PROT_NONE 后仍有 25 万次 read —— 真因是 rw-p 堆里
- *   大量页"映射了但从未 touch"（absent），每次失败只前进一页。
- *   现在由上面的 pm_* 系列先用 pagemap 的 present 位批量判断并跳过，
- *   **正常路径不会再走到这里**；本函数只作为 pagemap 不可用时的兜底。
- *   别再试图把它改成"连续失败就大步跳过"（X4 否决过，会过冲混合 region）。 */
+ * 不用"连续失败就大步跳过"：大步会过冲混合 region（可读+连续故障）末端的可读页。
+ * 真实的性能问题另有根因：region_matches 已排除 PROT_NONE 区域，正常路径由上面
+ * 的 pm_* 系列按 present 位批量跳过，**走不到这里**。本函数只是 pagemap 不可用
+ * 时的兜底。fail_streak 参数保留以最小化调用处改动。 */
 static inline uint64_t gg_fault_advance(uint64_t addr, uint64_t len, size_t rd,
                                         int *fail_streak) {
     (void)len; (void)fail_streak;
@@ -458,14 +434,12 @@ static inline void bm_clr(uint8_t *bm, uint64_t i)      { bm[i >> 3] &= (uint8_t
 
 /* 把 [byte_off, byte_off+len) 覆盖的元素从候选里清掉。
  *
- * 用于「这段字节读不到」：读不到就无法比较，而原来只把快照填 0、位图原封不动，
- * 这些元素就成了**永久候选** —— 每轮 refine 都会失败、每轮都不会被剔除，
- * 结果集永远收敛不到。真机实测（登山赛车 / sleep）：256MB 可写区里大量页
- * 未驻留（rwproc 的 is_force=0 不换入页面），refine 后 remaining 卡在
- * 5300 万，几乎等于没细化。
+ * 用于「这段字节读不到」：读不到就无法比较。原来只把快照填 0、位图不动，这些
+ * 元素就成了永久候选 —— 每轮 refine 都失败、每轮都不剔除，结果集永远收敛不到
+ * （真机实测 remaining 卡在 5300 万）。
  *
- * 取舍：宁可漏（暂时读不到的页不参与）也不要假候选 —— 假候选会让整个
- * 模糊搜索失去意义，而漏掉的页在页驻留后重新 init 就能拿回来。 */
+ * 取舍：宁可漏（暂时读不到的页不参与）也不要假候选。漏掉的页在页驻留后
+ * 重新 init 就能拿回来。 */
 static void bm_clear_span(uint8_t *bm, uint64_t elem_base, uint64_t byte_off,
                           uint64_t elem_total, uint64_t len, int sz) {
     uint64_t e0 = byte_off / (uint64_t)sz;
@@ -590,20 +564,15 @@ int64_t search_exact(gg_driver_t *d, pid_t pid, gg_results_t *r,
 
 /* ---------- 组合搜索（group search）----------
  *
- * "v1;v2;v3::span"：n 个值（同一类型）顺序无关地出现在 span 字节窗口内，
- * 对应真实世界里"血量/护盾/弹药在对象里并排摆放"。这是 GG 的招牌功能，
- * 也是 AI 用多次区间搜索近似不出来的（三次搜索各自几万候选，
- * 无法表达"它们挨着"这个约束）。
+ * "v1;v2;v3::span"：n 个同类型值顺序无关地落在 span 字节窗口内，对应"血量/
+ * 护盾/弹药在对象里并排摆放"。这是多次区间搜索近似不出来的约束。
  *
- * 语义与实现要点：
- * - 锚点 = v1：结果集存的是 **v1 的地址**，refine/undo 全部按 v1 工作
- *   （GG 工作流：值变了 → refine 收缩；锚点语义让这条链路直接可用）。
- * - 窗口验证：对每个锚点候选 addr，读 [addr-span, addr+span+sz)，
- *   其余值各自找一个与锚点同对齐（x ≡ span mod sz）且未被占用的位置。
- *   "与锚点同对齐"是因为同一结构的字段按类型宽度对齐排放，
- *   顺带把窗口内检查次数压到 2*span/sz+1 个而不是逐字节。
- * - 重复值（"5;5;3::20"）靠位置占用保证对应不同槽位，不许一个位置
- *   同时认领两个值。
+ * 要点：
+ * - 锚点是 v1：结果集存 v1 的地址，refine/undo 都按 v1 工作。
+ * - 窗口验证：对每个锚点候选 addr 读 [addr-span, addr+span+sz)，其余值各找一个
+ *   与锚点同对齐（x ≡ span mod sz）且未被占用的位置 —— 同结构字段按类型宽度
+ *   对齐排放，顺带把检查次数压到 2*span/sz+1。
+ * - 重复值（"5;5;3::20"）靠位置占用区分槽位，一个位置不许认领两个值。
  * - exact_vals 是 addrs 的并行数组，压缩时必须同步。 */
 int64_t search_group(gg_driver_t *d, pid_t pid, gg_results_t *r,
                      const uint64_t *vals, size_t nvals, int vtype,
@@ -722,14 +691,12 @@ int parse_hex_pattern(const char *s, uint8_t *out, size_t max) {
 
 /* 字符串搜索的字节序列化（走 AoB 路径）。
  *
- * 为什么需要：搜玩家名/公会名/道具名是找对象头的经典入口，但把
- * "abc中文" 手工转成 UTF-16LE hex 极易错（大小端、终止符、代理对），
- * AI 调用方十次里错三次。转码放 agentd 侧做，调用方只发原始文本。
+ * 搜玩家名/公会名/道具名是找对象头的经典入口，但把 "abc中文" 手工转成
+ * UTF-16LE hex 极易错（大小端、终止符、代理对）。转码放 agentd 侧做，
+ * 调用方只发原始文本。
  *
- * utf16=0: UTF-8 原样字节；utf16=1: UTF-16LE（>0xFFFF 走代理对）。
- * append_nul=1 时附加终止符 —— 游戏内 C 字符串以 \0 收尾，
- * 不带终止符会命中长字符串中间的子串（"Gold" 命中 "GoldenSword"），
- * 带上才能把"完整等于这个词"的位置挑出来；要搜子串就传 0。
+ * utf16=0 原样 UTF-8；utf16=1 UTF-16LE（>0xFFFF 走代理对）。append_nul=1 附加
+ * 终止符 —— 不带会命中长字符串中间的子串（"Gold" 命中 "GoldenSword"）。
  * 返回字节数；非法 UTF-8 / 超 max 返回 -1。 */
 int gg_str_to_pattern(const char *s, int utf16, int append_nul,
                       uint8_t *out, size_t max) {
@@ -853,21 +820,17 @@ int64_t search_range(gg_driver_t *d, pid_t pid, gg_results_t *r,
     r->worker_fail = 0;
 
     /* double 输入本身受 2^53 限制；worker 内整数类型走 u64 比较不丢精度。
-     *
-     * 负数下界必须钳掉：worker 比的是 u64，(uint64_t)(-1.0) 会变成 0xFFFF...
-     * 于是 [min,max] 静默退化成"只匹配 ≥2^64-1"，调用方看到 0 条还以为区间没问题。
-     * vmax<0 则是空区间 —— 置成 ilo>ihi 走完整流程（照样清旧结果），不特判返回。 */
+     * 负数下界必须钳掉：(uint64_t)(-1.0) 是 0xFFFF...，[min,max] 会静默退化成
+     * "只匹配 ≥2^64-1"。vmax<0 是空区间 —— 置 ilo>ihi 走完整流程（照样清旧结果）。 */
     int is_float = (vtype == VT_FLOAT || vtype == VT_DOUBLE);
     uint64_t ilo = 0, ihi = 0;
     if (!is_float) {
         if (vmax < 0) {
             ilo = 1; ihi = 0;                       /* 空区间：必然 0 命中 */
         } else {
-            /* 上/下界都先与 2^64 比大小再转换。2^64 是 double 能表示的、最小的
-             * "转成 uint64 即溢出"的值；不能写成
-             *   vmax >= 18446744073709551615.0 ? 18446744073709551615.0 : vmax
-             * ——该常量在 double 里会被舍入成 2^64，转换仍是 UB
-             * （cppcheck: floatConversionOverflow）。 */
+            /* 先把上下界与 2^64 比大小再转换。2^64 是 double 能表示的、最小的
+             * "转 uint64 即溢出"的值。不能写成与 18446744073709551615.0 比 ——
+             * 该常量在 double 里会被舍入成 2^64，转换仍是 UB。 */
             double lo = vmin < 0 ? 0 : vmin;
             ilo = (lo >= 18446744073709551616.0) ? UINT64_MAX : (uint64_t)lo;
             ihi = (vmax >= 18446744073709551616.0) ? UINT64_MAX : (uint64_t)vmax;
@@ -904,10 +867,9 @@ int64_t search_range(gg_driver_t *d, pid_t pid, gg_results_t *r,
     }
     free(regs);
 
-    /* 只定类型不定基线：区间搜索的候选值各不相同，无法像精确搜索那样拿单一
-     * 值填快照。exact_vt 在此设置是为了 h_get_results 按 vtype 宽度读值
-     * （旧实现不设 → 永远按 dword 读，qword 指针只显示低 32 位）。
-     * 基线由 refine 第一轮建立（exact_vals_valid=0）。 */
+    /* 只定类型不定基线：区间搜索的候选值各不相同，无法用单一值填快照。
+     * exact_vt 用于 get_results 按类型宽度读值（不设就永远按 dword 读，
+     * qword 指针只显示低 32 位）。基线由 refine 第一轮建立。 */
     r->exact_vt = vtype;
     r->exact_value = 0;
     r->exact_vals_valid = 0;
@@ -931,10 +893,9 @@ int64_t search_unknown_init(gg_driver_t *d, pid_t pid, gg_results_t *r,
     results_clear(r);
     results_init(r, keep_cap);
 
-    /* 收集区域直到快照上限。被截掉的部分记进 skipped_*（见 search.h 注释），
-     * 由调用方透传给 UI/AI —— 静默截断 = 模糊搜索漏扫一大片还以为扫完了。
-     * 放不下的大 region 跳过后继续尝试后面的（原实现直接 break，
-     * 按地址序扫到一个巨大 region 就提前收工，哪怕后面还有能塞进的小 region）。 */
+    /* 收集区域到快照上限为止。截掉的部分记进 skipped_*，由调用方透传给 UI/AI
+     * —— 静默截断等于漏扫一大片还以为扫完了。放不下的大 region 跳过继续试后面
+     * 的（原来直接 break，按地址序扫到巨大 region 就提前收工）。 */
     uint64_t total = 0;
     uint64_t n_used = 0;
     uint64_t skipped_bytes = 0, skipped_from = 0;
@@ -1039,10 +1000,9 @@ int64_t search_unknown_init(gg_driver_t *d, pid_t pid, gg_results_t *r,
             }
             fail_streak = 0;
             if ((size_t)got < rd) {
-                /* 短读：只拿到前 got 字节（rwproc 遇到不可读页就停，实测请求
-                 * 64KB 只回 8KB）。**不能清位图** —— 下一轮从 off+got 继续读，
-                 * 没读到的部分还会被读到；清掉等于把可读元素误杀（曾经这么
-                 * 写过，结果 unchanged 直接归零）。只把快照补 0，等下一轮覆盖。 */
+                /* 短读：只拿到前 got 字节（驱动遇到不可读页就停）。
+                 * **不能清位图** —— 下一轮从 off+got 继续读，没读到的还会读到，
+                 * 清掉等于误杀可读元素（unchanged 会直接归零）。只补快照 0。 */
                 memset(r->fuzzy_snapshot + snap_off + off + (size_t)got, 0, rd - (size_t)got);
                 short_reads++;
             }
@@ -1108,9 +1068,8 @@ int64_t search_refine_undo(gg_results_t *r) {
 }
 
 /* 增量比较（REFINE_*_BY）：|Δ| 与 by 的差落在相对容差内才保留。
- * float→double 转换 + double 减法对非二进小数有累积误差
- * （1.1f/0.1f 之类），精确等值会漏报；容差 1e-6 相对值覆盖 float
- * 精度又不会把相邻整数混进来（整数域 by 至少差 1，容差 << 1）。 */
+ * float→double 转换与减法对非二进小数有累积误差（1.1f/0.1f 之类），精确等值会
+ * 漏报；1e-6 相对容差覆盖 float 精度，又不会把相邻整数混进来。 */
 static int refine_match_by(int op, double a, double b, double by) {
     double d = b - a;
     if (op == REFINE_DECREASED_BY) d = -d;
@@ -1127,10 +1086,9 @@ int64_t search_refine_by(gg_driver_t *d, pid_t pid, gg_results_t *r, int op, dou
     if (!r->fuzzy_active || !r->fuzzy_bitmap || !r->fuzzy_snapshot || !r->fuzzy_regions) return -1;
     int sz = vt_size(r->fuzzy_vt);
     if (sz <= 0) return -1;
-    /* 读缓冲用堆分配而不是 static：static 缓冲的正确性完全依赖"所有 handler 都在
-     * g_eng.mtx 内执行"这个隐式前提，护栏（check_rwproc_locking.py）只覆盖
-     * driver.c 的 rwproc_buf，覆盖不到这里。一旦有人把某个 handler 挪出锁，
-     * 表现不是报错而是"读到别的地址的数据"。每次 refine 一次 malloc 的代价可忽略。 */
+    /* 读缓冲用堆分配而不是 static：static 的正确性依赖"所有 handler 都在
+     * g_eng.mtx 内"这个隐式前提，护栏只覆盖 driver.c 的 rwproc_buf，覆盖不到这里。
+     * 有人把 handler 挪出锁，表现不是报错而是读到别的地址的数据。 */
     uint8_t *chunk = malloc(GG_SEARCH_CHUNK);
     if (!chunk) return -1;
     /* 先存走这一步之前的位图：refine 只减不增，搜错就没有回头路，
@@ -1257,14 +1215,12 @@ int64_t search_refine_undo_exact(gg_results_t *r) {
 
 /* ---------- 手动刷新（重置 refine 基线）----------
  *
- * 动机：exact_vals 停留在"搜索/refine 时刻"的快照，游戏里值已经变了几轮后，
- * refine 比较的是老基线；GG 工作流里对应"refresh"——重新读一遍现值，
- * 之后的 increased/decreased 从"现在"起算。与 refine 的区别：不筛选，
- * 只报告 changed（有基线时）/dropped，所有还读得到的候选都保留。
+ * exact_vals 停留在"搜索/refine 时刻"的快照，游戏里值变了几轮后 refine 比的是
+ * 老基线。refresh 重新读一遍现值，之后的变化从"现在"起算。与 refine 的区别：
+ * 不筛选，只报告 changed（有基线时）/dropped，读得到的候选全保留。
  *
- * 建基线路径同时是缺口修补：区间/AoB/模糊物化后的结果集没有 exact_vt 基线，
- * 此前只能靠"第一次 refine 只建基线不筛选"这个隐式行为 —— refresh 把它
- * 变成显式操作（响应里 changed=0 一眼可见）。 */
+ * 同时补上缺口：区间/AoB/模糊物化的结果集没有基线，此前靠"第一次 refine 只建
+ * 基线不筛选"这个隐式行为 —— refresh 把它变成显式操作。 */
 int64_t results_refresh(gg_driver_t *d, pid_t pid, gg_results_t *r,
                         size_t *out_dropped) {
     if (out_dropped) *out_dropped = 0;
@@ -1289,10 +1245,8 @@ int64_t results_refresh(gg_driver_t *d, pid_t pid, gg_results_t *r,
     uint8_t *buf = malloc(GG_SEARCH_CHUNK);
     if (!buf) { if (!have_baseline) free(vals); return -1; }
 
-    /* 刷新前的快照进 undo 栈：刷错基线可回退（与 refine 同约定）。
-     * 无基线路径（本函数就是在建基线，没有旧快照可回退）不压栈 ——
-     * 与 refine 建基线路径的约定一致；压了反而会恢复出"全零基线+valid"，
-     * 让后续 refine 拿 0 做比较产生噪声。 */
+    /* 刷新前的快照进 undo 栈：刷错基线可回退。无基线路径不压栈 —— 压了会恢复出
+     * "全零基线+valid"，后续 refine 拿 0 比较产生噪声。 */
     if (have_baseline) exact_undo_push(r);
 
     int64_t changed = 0;
@@ -1355,12 +1309,10 @@ int64_t search_refine_exact_by(gg_driver_t *d, pid_t pid, gg_results_t *r, int o
     int sz = vt_size(r->exact_vt);
     if (sz <= 0) return -1;
 
-    /* 区间/AoB 搜索没有 t0 快照（候选值各不相同，单一值填充会全错）。
-     * 本轮只建立基线：逐地址读当前值填 exact_vals，不按 op 筛选、
-     * count 不变（读失败的候选被剔除——后续 refine 对它们同样读不到）。
-     * 下一轮 refine 才有"变化"可比较。不 push undo（没发生筛选）。
-     * 这意味着区间搜索后第一次 refine 是"建基线"，第二次起才收敛——
-     * 与精确搜索（搜索即基线）不同，MCP 工具说明里已注明。 */
+    /* 区间/AoB 搜索没有 t0 快照。本轮只建基线：逐地址读当前值填 exact_vals，
+     * 不按 op 筛选、count 不变（读失败的候选剔除 —— 后续 refine 对它们同样读不到）。
+     * 不 push undo（没发生筛选）。所以区间搜索后第一次 refine 是建基线，第二次起
+     * 才收敛 —— 与精确搜索（搜索即基线）不同，工具说明里已注明。 */
     if (!r->exact_vals_valid) {
         uint64_t *vals = malloc(r->count * sizeof(uint64_t));
         uint8_t *buf = malloc(GG_SEARCH_CHUNK);
@@ -1478,17 +1430,15 @@ int64_t search_refine_exact_by(gg_driver_t *d, pid_t pid, gg_results_t *r, int o
 
 /* 结果集内过滤：只保留**当前值**满足条件的条目（原地压缩，只减不增，可 undo）。
  *
- * 与 search_refine_exact 的分工：那个比「变化方向」，这个比「绝对值区间」。
- * 用途是搜出两万条之后把候选砍到几十条 —— 不做这一步，AI 只能分页看两百轮。
+ * 与 refine 的分工：那个比「变化方向」，这个比「绝对值区间」。搜出两万条后用它
+ * 砍到几十条，否则 AI 只能分页看两百轮。
  *
- * 边界与取舍：
- *   - 整型走 u64 精确比较（入参是 double，>2^53 会失真，与 search_range 同）；
- *     float/double 走浮点 + isfinite。
- *   - exclude_nan 只对 float/double 有意义，整型忽略。NaN 参与任何比较都是 false，
- *     所以区间过滤本身已经排除它；这个开关是给「不限区间、只要非 NaN」用的。
- *   - 读不到的条目**直接剔除**：无法判定是否满足条件，留着会污染后续 set/freeze。
- *   - 压缩必须同步 exact_vals，否则 undo 恢复后 refine 会拿错快照。
- */
+ * 边界：
+ *   - 整型走 u64 精确比较（入参与 search_range 同，>2^53 失真）；浮点走 isfinite。
+ *   - exclude_nan 只对浮点有意义。NaN 参与任何比较都是 false，区间过滤本身已排除它，
+ *     这个开关是给「不限区间、只要非 NaN」用的。
+ *   - 读不到的条目直接剔除：无法判定就留着，会污染后续 set/freeze。
+ *   - 压缩必须同步 exact_vals，否则 undo 恢复后 refine 拿错快照。 */
 int64_t search_filter_exact(gg_driver_t *d, pid_t pid, gg_results_t *r,
                             int has_min, double vmin, int has_max, double vmax,
                             int exclude_nan, int nonzero) {
@@ -1561,15 +1511,15 @@ int64_t search_filter_exact(gg_driver_t *d, pid_t pid, gg_results_t *r,
     return (int64_t)n;
 }
 
-/* 值分布摘要（top-N）。按命中数降序，聚合键是值的**位模式**（float 不会因 double 精度被合并）。
+/* 值分布摘要（top-N）。按命中数降序，聚合键是值的位模式（float 不会因 double
+ * 精度被合并）。
  *
- * 为什么不返回完整直方图：两万条候选的完整分布可能有上万个 bin，返回给 AI 又大又没用；
- * top-N 刚好回答"是不是绝大多数都是同一个值"这个问题。
+ * 不返回完整直方图：两万条候选的完整分布可能上万 bin，给 AI 又大又没用；top-N
+ * 刚好回答"是不是绝大多数都是同一个值"。
  *
- * 溢出语义：桶容量是 4×max_bins，满了就替换当前命中数最小的桶。此时**唯一值总数不再准确**
- * （*unique_exact=0），但 top-N 通常仍正确 —— 只有真实高频值在替换时被踢掉才会失真。
- * 调用方必须把 unique_exact=0 当成"至少这么多"，不能当精确值用。
- */
+ * 桶容量 4×max_bins，满了替换命中数最小的桶，此时唯一值总数不再准确
+ * （*unique_exact=0），但 top-N 通常仍对。调用方必须把 unique_exact=0 当
+ * "至少这么多"。 */
 static int hist_cmp_desc(const void *a, const void *b) {
     const gg_hist_bin_t *x = a, *y = b;
     if (x->hits == y->hits) return 0;
@@ -1666,15 +1616,14 @@ size_t results_materialize(gg_results_t *r) {
 
 /* ---------- 结果集持久化（save/load）----------
  *
- * 动机：结果集活在 agentd 进程内存里，agentd 重启/崩溃/断线重连后全丢 ——
- * 几百候选收敛到一半的长任务直接报废。落盘成 JSON，跨会话恢复。
+ * 结果集活在进程内存里，重启/崩溃/断线全丢，收敛到一半的长任务直接报废。
+ * 落盘成 JSON，跨会话恢复。
  *
- * 保存语义：地址 + 「最近一轮的值」（exact_vals 就是这个；fuzzy 先物化）。
- * 恢复语义：加载成 exact 结果集（exact_vt + exact_vals=保存值 + valid=1），
- * refine（含 increased_by 等）从保存值继续比较，链路完整。
+ * 保存：地址 + 最近一轮的值（fuzzy 先物化）。恢复：加载成 exact 结果集
+ * （exact_vt + exact_vals + valid=1），refine 从保存值继续比，链路完整。
  *
- * 序列化/反序列化是纯函数（search.c 内不碰文件），文件 IO 在 cmd_search.c
- * 的薄壳里 —— 这样 round-trip 能在 PC 上单测（tests/unit/test_search.c）。 */
+ * 序列化是纯函数（不碰文件），文件 IO 在 cmd_search.c 的薄壳里 —— 这样
+ * round-trip 能在 PC 上单测。 */
 
 /* 手工拼 JSON 而不是 cJSON：10 万条结果 cJSON 逐节点构造又慢又费内存，
  * 地址数组直接 snprintf 拼接（hex 定长，无转义问题）。 */
@@ -1766,14 +1715,13 @@ int gg_safe_result_name(const char *name) {
     return 1;
 }
 
-/* 批量读连续地址段：addrs[0..n) 中从 idx 起收集连续段（步长 sz，段长 ≤ GG_SEARCH_CHUNK），
- * 一次 driver_read 拉整段，逐项写入 vals[]。返回段内元素数；段读失败返回 0（调用方回退逐项）。
+/* 批量读连续地址段：从 idx 起收集连续段（步长 sz，段长 ≤ GG_SEARCH_CHUNK），
+ * 一次 driver_read 拉整段写入 vals[]。返回段内元素数；段读失败返回 0（调用方回退逐项）。
  *
- * ⚠ max_n 是调用方缓冲区还能容纳的元素数，必须参与循环条件。
- *   历史缺陷（2026-10-21 修复）：原来的条件只有「结果集剩余」和「段长 ≤ GG_SEARCH_CHUNK」，
- *   完全不看调用方的 limit —— 而搜索结果天然大量连续地址，于是 bulk 段会按 256KB 上限
- *   一口气写 seg_n（vt=DWORD 时最多 65536 个 u64 = 512KB）进只有 limit*8 字节的缓冲区，
- *   单次 gg_get_results(limit=100) 即可造成堆溢出。agentd 是 root 进程，影响面极大。 */
+ * ⚠ max_n 是调用方缓冲区还能容纳的元素数，必须进循环条件。历史缺陷：原来只看
+ * 结果集剩余和段长上限，不看调用方 limit —— 搜索结果天然大量连续地址，bulk 段会
+ * 一次写 65536 个 u64 进只有 limit*8 字节的缓冲，单次 get_results(limit=100)
+ * 即堆溢出。 */
 static size_t bulk_read_segment(gg_driver_t *d, pid_t pid, const uint64_t *addrs,
                                 size_t n, size_t idx, int vtype,
                                 uint8_t *bigbuf, uint64_t *vals, size_t max_n) {
@@ -1900,11 +1848,10 @@ size_t pointer_scan(gg_driver_t *d, pid_t pid, const uint64_t *targets, size_t n
     uint8_t *chunk = malloc(GG_SEARCH_CHUNK);
     if (!chunk) { free(sorted); free(regs); return 0; }
 
-    /* pagemap 跳过 absent 页。可写区里绝大多数是 malloc 保留但从未触碰的页，
-     * 逐块 driver_read 会一路读失败、再靠 gg_fault_advance 一页页推进 ——
-     * 2026-10-23 靶场实测：微信（585MB）扫 2852 个目标耗 11.7s，其中 90% 是
-     * 在读不存在的页。搜索路径（X2）早就接了这套跳过，指针扫描当时漏了。
-     * pmfd<0（pagemap 打不开）时 pm_try_skip 恒返回 0，退回原逐页探测。 */
+    /* pagemap 跳过 absent 页。可写区里绝大多数是 malloc 保留但从未触碰的页，逐块
+     * driver_read 会一路失败再靠故障推进一页页挪 —— 实测 90% 的时间花在读不存在的
+     * 页。搜索路径早就接了这套跳过，指针扫描当时漏了。
+     * pmfd<0 时 pm_try_skip 恒返回 0，退回逐页探测。 */
     int pmfd = pm_open(pid);
 
     for (size_t k = 0; k < nreg && hits < cap; k++) {

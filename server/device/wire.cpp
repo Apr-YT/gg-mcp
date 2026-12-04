@@ -135,18 +135,15 @@ int AgentClient::ensure_connected() {
     return ensure_connected_locked();
 }
 
-/* 断线重连退避（2026-11-03，BACKLOG P0-6）。
- * 背景：agentd 重启/断连时旧实现只做一次「reconnect and replay once」，
- * 失败立即把整次调用判 GGERR_NO_DEVICE —— 部署脚本重启 agentd 的几秒窗口内，
- * AI 侧所有请求都变成错误，长流程（搜索收敛到一半）只能人工重来。
+/* 断线重连退避（BACKLOG P0-6）。
+ * 场景：agentd 重启的几秒窗口内，旧实现只重试一次，失败即判 GGERR_NO_DEVICE ——
+ * AI 侧所有请求变错误，长流程只能人工重来。
  *
- * 策略：连接失败后指数退避重试（200ms→400→800…单次上限 2s），
- * 总预算 min(30s, 截止时间剩余)。鉴权被拒（-2）不进循环 —— 密钥不匹配
- * 是配置问题，重试只会把错误掩盖成 30 秒的卡顿。
+ * 策略：连接失败后指数退避（200ms→400→800…单次上限 2s），总预算 min(30s, 截止剩余)。
+ * 鉴权被拒(-2)不进循环 —— 密钥不匹配是配置问题，重试只会把错误掩盖成 30 秒卡顿。
  *
- * 为什么放在 AgentClient 而不是上层：上层（Session）不知道「连接失败」和
- * 「请求执行失败」的区别，盲目重试请求有副作用（write 类命令可能执行两次）；
- * 只有这里能区分 CallOutcome::ConnectFailed（一个字节都没发出去，安全）。 */
+ * 放这里而不是上层：上层分不清"连接失败"和"请求执行失败"，盲目重试有副作用
+ * （write 可能执行两次）；只有这里能识别 ConnectFailed（一个字节都没发出去）。 */
 int AgentClient::ensure_connected_retry(Clock::time_point deadline) {
     const auto kRetryBudget = std::chrono::seconds(30);
     auto budget_end = Clock::now() + kRetryBudget;
@@ -238,11 +235,9 @@ int AgentClient::ensure_connected_locked() {
              * GGWF_ENC 的旧 agentd 后，残留 true 会让每条请求带上加密标志，对端解析
              * 全败，表现为所有命令 ProtocolError 直到进程重启。 */
             enc_on_ = false;
-            // 握手：必须在任何业务命令之前，否则 agentd 会以 GGERR_PERM 拒绝。
-            // -2 = 被明确拒绝（密钥不匹配，配置问题，不重试）；
-            // -1 = 传输失败（agentd 重启窗口内 AUTH 应答前断连的典型情形，
-            //      必须允许上层退避重试 —— 2026-11-04 修复：此前两种都归 -2，
-            //      断线被误报成 GGERR_PERM 且永不重连）。
+            // 握手必须在任何业务命令之前，否则 agentd 回 GGERR_PERM。
+            // -2 = 被明确拒绝（密钥不匹配，不重试）；
+            // -1 = 传输失败（agentd 重启窗口内应答前断连），必须允许上层退避重试。
             int ar = auth_locked(Clock::now() + std::chrono::milliseconds(cfg_.connect_timeout_ms));
             if (ar != 0) {
                 GG_CLOSE_SOCK(static_cast<sock_t>(fd_));
@@ -504,11 +499,9 @@ int AgentClient::read_frame(int fd, gg_wire_header_t* h, std::string* payload, C
     return 0;
 }
 
-// 读一个完整响应，必要时拼装 GGWF_MORE 分片。
-//
-// 分片只在客户端 AUTH 时声明 "frag":1 后才会出现（见 wire_protocol.h），
-// 所以旧 agentd 永不触发这条路径。拼接上限 GGWM_MAX_REASSEMBLED 是必要的：
-// 对端（或中间人）可以一直发 MORE 帧，不能无限吃内存。
+// 读一个完整响应，必要时拼装 GGWF_MORE 分片。分片只在客户端 AUTH 声明 "frag":1
+// 后出现，旧 agentd 永不触发。上限 GGWM_MAX_REASSEMBLED 是必需的 —— 对端可以
+// 一直发 MORE 帧，不能无限吃内存。
 int AgentClient::read_full_frame(int fd, gg_wire_header_t* h, std::string* payload, Clock::time_point deadline,
                                size_t* partial_bytes) {
     if (partial_bytes) *partial_bytes = 0;
@@ -584,16 +577,13 @@ int AgentClient::call(uint16_t cmd, const json& params, json* out) {
 
     uint32_t seq = ++seq_;
     int wr = write_frame(fd_, cmd, seq, payload, deadline);
-    /* 发送失败 → 这一帧**没有完整交给内核**，对端不可能执行完整请求，
-     * 可以安全重连重放一次（wr == -4 是本地负载超限，重放没有意义）。
+    /* 发送失败 → 这一帧没有完整交给内核，对端不可能执行完整请求，可安全重连重放一次
+     * （wr == -4 是本地负载超限，重放没意义）。
      *
-     * 判据为什么不是「一个字节都没发」：实测 agentd 重启后，帧头那 20 字节
-     * 往往能塞进仍有余量的发送缓冲（send 成功），失败发生在 payload 阶段。
-     * 只看 wr == -3 会漏掉这个最常见的情形。
-     * 真正的安全边界是「整帧是否发完」：发完（wr == 0）绝不重放，因为对端可能
-     * 已执行，重放会让 gg_write 做两次；没发完则对端连帧都解析不出来，不会执行。
-     *
-     * 只重放一次，且必须换新 seq：两次请求不能共用一个序号。 */
+     * 判据不是「一个字节都没发」：agentd 重启后帧头 20 字节往往能塞进发送缓冲，失败
+     * 发生在 payload 阶段。真正的边界是「整帧是否发完」—— 发完（wr == 0）绝不重放，
+     * 对端可能已执行，重放会让 write 做两次；没发完则对端连帧都解析不出来。
+     * 只重放一次，且必须换新 seq。 */
     if (wr < 0 && wr != -4) {
         GG_CLOSE_SOCK(static_cast<sock_t>(fd_));
         fd_ = -1;

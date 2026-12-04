@@ -1,10 +1,7 @@
-/* main.c — 设备端内核守护进程
+/* main.c — 设备端守护进程
  *
- * 监听 127.0.0.1:<port>，经 adb forward 供 PC 端 gg-mcp-server 调用。
- * 协议见 shared/wire_protocol.h（20 字节二进制头 + JSON 负载）。
- *
- * 用法: [--port 34127] [--driver ioctl|supercall|auto]
- *                [--supercall 45] [--log /path/log] [--safe]
+ * 监听 127.0.0.1:<port>，经 adb forward 供 PC 端调用。协议见 shared/wire_protocol.h
+ * （20 字节头 + JSON 负载）。参数以 print_usage() 为准。
  */
 #include "../shared/wire_protocol.h"
 #include "disasm.h"
@@ -48,32 +45,22 @@
 gg_engine_t g_eng;
 gg_watch_t  g_watch;   /* 硬件断点监视（CE 式"什么访问了这个地址"） */
 
-/* 硬件断点：默认由运行时探测把关，不再无条件关闭。
+/* 硬件断点：默认由运行时探测把关，不无条件关闭。
  *
- * 历史：afei 的 hwBreakpointProc prebuilt 有两处致命缺陷 —— 命令码从 0 起始
- * （driver.h 按 1 起始发，OPEN_PROCESS(1) 会落到 CLOSE_PROCESS →
- * put_pid((struct pid*)1) 解引用野指针），命中回调用 mutex 而非 raw_spinlock
- * （调试异常上下文里睡眠 → scheduling while atomic）。实测一调
- * rwproc_hwbp_start 就整机重启。
- *
- * 现在用 scripts/build_hwbp_ko.sh 自编译并修好四条缺陷（含执行断点命中后
- * 不挪位导致的无限重复触发），deploy.ps1 会自动用它覆盖 prebuilt。
- * 探测见下方 g_hwbp_probe。 */
+ * 历史：afei 的 prebuilt 有两处致命缺陷 —— 命令码从 0 起始（OPEN_PROCESS(1) 会落到
+ * CLOSE_PROCESS → put_pid 解野指针），命中回调用 mutex 而非 raw_spinlock（调试异常
+ * 上下文睡眠 → scheduling while atomic）。实测一调就整机重启。
+ * 现在由 scripts/build_hwbp_ko.sh 自编译并修好四条缺陷，部署脚本会自动覆盖 prebuilt。
+ * 探测见 g_hwbp_probe。 */
 int g_hwbp_allowed = 0;   /* --hwbp：跳过探测强制启用（自担风险） */
 
 /* --watch-ptrace：硬件断点改走 ptrace 路径（默认关）。
  *
- * 诊断用：ptrace 路径用 PTRACE_SETREGSET(NT_ARM_HW_WATCH) 直接写调试
- * 寄存器，与驱动侧 brk_driver 的 perf_event 注册是两条独立路径。哪条能
- * 命中，就能定位问题在哪一侧。
- *
- * 注意 ARM64 硬件槽位很紧：执行断点 6 个、观察点 4 个。ptrace 路径对
- * 目标**所有线程**各设一个同址断点，线程一多就 ENOSPC（errno=28），
- * 所以这只是诊断手段，正常使用走驱动路径（per-task perf_event，任务
- * 切换时自动换装，不受每 CPU 槽位限制）。
- *
- * 定义放这里而非 watch.c：LTO 会把只在单个 TU 内使用的变量内部化，
- * 放在 watch.c 会导致 main.c 侧的引用变成未定义符号。 */
+ * 诊断用：ptrace 用 PTRACE_SETREGSET(NT_ARM_HW_WATCH) 直接写调试寄存器，与驱动侧
+ * perf_event 注册是两条独立路径，哪条能命中就能定位问题在哪一侧。
+ * ARM64 硬件槽位很紧（执行断点 6 / 观察点 4），ptrace 要对目标所有线程各设一个同址
+ * 断点，线程一多就 ENOSPC。正常使用走驱动路径（per-task，任务切换自动换装）。
+ * 定义放这里而非 watch.c：LTO 会把只在单个 TU 内使用的变量内部化。 */
 int g_force_ptrace_watch = 0;
 /* 模块命令码基准探测结果：-1 未探测、0 不安全、1 可用。
  * 自编译模块 GET_NUM_BRPS 返回 6；afei 的 0 起始 prebuilt 返回 4（那里
@@ -91,13 +78,10 @@ int g_ring_enabled = 0;
 
 /* ---------------- 握手鉴权 + 并发闸门 ---------------- */
 
-
 /* 并发连接上限：accept 后无限 pthread_create，本地进程可用几千连接耗尽
  * 线程栈与 fd 把 agentd 拖死（listen 的 backlog 只限制未 accept 的队列）。 */
 #define GG_MAX_CLIENTS 8
 static atomic_int g_active_clients;
-
-
 
 void log_msg(const char *fmt, ...) {
     va_list ap;
@@ -232,7 +216,6 @@ int j_addr_u64(cJSON *node, uint64_t *out) {
  * 都在对应的 cmd_*.c 里（声明见 engine_internal.h）。本文件只剩 dispatch
  * 与连接生命周期。 */
 
-
 static void dispatch(int fd, gg_wire_header_t *h, const char *payload, int *authed) {
     uint32_t seq = h->seq;
     cJSON *root = cJSON_Parse(payload);
@@ -259,11 +242,10 @@ static void dispatch(int fd, gg_wire_header_t *h, const char *payload, int *auth
         return;
     }
 
-    /* 地址类参数统一校验：agentd 内有 17 处裸 strtoull(s, NULL, 0)，
-     * 非法输入会静默得到 0，随后拿着地址 0 去读内存 —— 调用方看到的错误是
-     * 「读失败」而不是「地址写错了」，排查成本极高。
-     * 集中在这里拦一次，比在 17 个 handler 里各写一遍可靠，也不会漏。
-     * PC 端已统一下发 "0x..." 字符串；这里同时容忍 JSON 数字形式以兼容旧客户端。 */
+    /* 地址类参数统一校验：原来 agentd 里有 17 处裸 strtoull，非法输入静默得到 0，
+     * 随后拿地址 0 去读内存 —— 调用方看到的错误是「读失败」而不是「地址写错了」。
+     * 集中拦一次比在各 handler 里写 17 遍可靠。PC 端已统一发 "0x..." 字符串，
+     * 这里同时容忍 JSON 数字以兼容旧客户端。 */
     {
         static const char *const addr_keys[] = {"addr", "base", "pc", "fp", "sp", "lr", NULL};
         for (int i = 0; addr_keys[i]; i++) {
@@ -273,12 +255,10 @@ static void dispatch(int fd, gg_wire_header_t *h, const char *payload, int *auth
             if (cJSON_IsString(a)) {
                 ok = parse_u64_strict(a->valuestring, NULL);
             } else if (cJSON_IsNumber(a)) {
-                /* 数字形式必须就地规范化为 "0x..." 字符串，不能只「放行」：
-                 * 下游 handler 一律按 ->valuestring 取地址，而 cJSON 数字节点的
-                 * valuestring 恒为 NULL —— 放行而不转换等于把 NULL 交给 strtoull
-                 * （gg_watch_inject 曾因此让 agentd 直接段错误）。
-                 * double 只有 53 位整数精度：更大的地址本就该用字符串传，
-                 * 这里按客户端实际给出的值规范化，不替它猜。 */
+                /* 数字形式必须就地规范化成 "0x..."，不能只放行：下游 handler 一律按
+                 * ->valuestring 取地址，而 cJSON 数字节点的 valuestring 恒为 NULL ——
+                 * 放行而不转换等于把 NULL 交给 strtoull（段错误）。double 只有 53 位
+                 * 整数精度，更大的地址本就该用字符串传。 */
                 double dv = a->valuedouble;
                 if (dv >= 0 && dv < 18446744073709551616.0) {
                     char hexbuf[32];
@@ -323,12 +303,10 @@ static void dispatch(int fd, gg_wire_header_t *h, const char *payload, int *auth
         }
     }
 
-    /* X3 快速通道：只读健康命令不持引擎锁——大进程搜索（可数十秒）期间
-     * 仍可服务 PING/KERNEL_STATUS/LIST_PROCESSES/DEVICE_INFO，客户端/AI
-     * 能随时确认存活与搜索进度（此前全部阻塞在搜索后面, 表现为"假死"）。
-     * 写操作与其余命令仍走 g_eng.mtx 全串行（帧原子性不变）。
-     * 并发安全：stat_* 为 _Atomic（driver.c 原子累加）；整型状态字段
-     * __atomic_load 读；last_error 快照容忍撕裂（内容短暂不完整, JSON 合法）。 */
+    /* 快速通道：只读健康命令不持引擎锁 —— 大进程搜索（可数十秒）期间仍能服务
+     * PING / KERNEL_STATUS / LIST_PROCESSES / DEVICE_INFO，客户端能确认存活与进度
+     * （此前全部阻塞在搜索后面，表现为"假死"）。写操作与其余命令仍走 g_eng.mtx 全串行。
+     * stat_* 为 _Atomic，整型状态用 __atomic_load，last_error 快照容忍撕裂。 */
     switch (h->cmd) {
     case GGCMD_PING:           h_ping(fd, seq, p); goto fast_done;
     case GGCMD_KERNEL_STATUS: {
@@ -346,11 +324,9 @@ static void dispatch(int fd, gg_wire_header_t *h, const char *payload, int *auth
     }
 
     pthread_mutex_lock(&g_eng.mtx);   /* 串行化全部引擎操作（含静态搜索缓冲） */
-    /* 会话自愈：目标已退出 / pid 被复用就在这里清掉会话（见 session_guard）。
-     * 放在锁内是因为它要改 session_* 并停 freeze 线程，与 attach/detach 同临界区；
-     * 放在分发前是为了让所有依赖会话的 handler 都受保护，而不是逐个加检查。
-     * 返回值刻意不用：清掉之后 handler 自己会回 GG_NO_SESSION，走的是"从未
-     * attach"的同一条路径，客户端不需要区分两种情况。 */
+    /* 会话自愈：目标已退出 / pid 被复用就在这里清掉会话。放锁内是因为要改 session_*
+     * 并停 freeze 线程；放分发前是为了让所有依赖会话的 handler 都受保护。
+     * 清掉后 handler 自己回 GG_NO_SESSION，与"从未 attach"同一条路径。 */
     session_guard();
     switch (h->cmd) {
     case GGCMD_PING:               h_ping(fd, seq, p); break;
@@ -557,11 +533,10 @@ static void print_usage(const char *argv0) {
 }
 
 /* ---- 进程伪装：prctl 改名 + 重写 cmdline（argv 区） ----
- * ACE 类反作弊扫描 /proc/<pid>/comm 与 /proc/<pid>/cmdline：
- *   二进制名=dspbridge（厂商风格），comm 与之一致最自然（不 prctl 改名）。
- *   cmdline 清空全部参数（--driver rwproc/--nk-mem 等是硬特征）与
- *   环境变量区，只保留 argv[0]（程序名），/proc/PID/cmdline 显示 "dspbridge"。
- * 必须在参数解析完成后调用（会清空 argv[1..]，之后不再引用 argv）。 */
+ * 反作弊会扫 /proc/<pid>/comm 与 /proc/<pid>/cmdline：
+ *   comm 与二进制名一致（厂商风格名），最自然。
+ *   cmdline 清空全部参数（--driver rwproc / --nk-mem 是硬特征）与环境变量，只留 argv[0]。
+ * 必须在参数解析之后调用（会清空 argv[1..]，之后不再引用 argv）。 */
 static void hide_process(int argc, char **argv) {
     extern char **environ;
     for (int i = 1; i < argc; i++) {
@@ -590,14 +565,10 @@ int main(int argc, char **argv) {
     rwproc_key_buf[0] = rwproc_bp_key_buf[0] = logpath_buf[0] = 0;
     wire_key_buf[0] = wire_key_file_buf[0] = 0;
 
-    /* 【2026-10-22 修复】引擎状态必须在**参数解析之前**清零。
-     * 原顺序是「先解析参数、后 memset(&g_eng)」，而 --shell / --safe / --hwbp
-     * 这三个开关是直接写 g_eng 字段的 —— 解析完立刻被 memset 抹掉：
-     *   --shell → shell_enabled 恒 0，gg_shell 永远返回 "shell disabled"
-     *   --safe  → safe_mode 恒 0，**只读保护形同虚设**（这个最严重）
-     *   --hwbp  → hwbp_allowed 恒 0
-     * 表现是「参数照收、行为不变」，而且 cmdline 被 hide_process() 清空后
-     * 从外部也看不出参数到底有没有生效。 */
+    /* 引擎状态必须在**参数解析之前**清零。原顺序是先解析后 memset，而 --shell / --safe /
+     * --hwbp 直接写 g_eng 字段，解析完立刻被抹掉：--shell 恒 disabled、--safe 形同虚设
+     * （最严重）、--hwbp 恒 0。表现是「参数照收、行为不变」，而 cmdline 又被清空，
+     * 从外部也看不出参数到底生效没有。 */
     memset(&g_eng, 0, sizeof(g_eng));
     g_eng.session_pid = -1;
     g_eng.result_cap = GG_RESULT_CAP_DEFAULT;
@@ -643,9 +614,8 @@ int main(int argc, char **argv) {
     }
 
     /* ---- 握手密钥装载：--wire-key 优先，其次 --wire-key-file，都没有则无鉴权 ----
-     * 为什么必须有：agentd 以 root 运行且监听回环端口，设备上任何拿到 INTERNET
-     * 权限的 App 都能连上来调 GGCMD_SHELL / WRITE / LOAD_GG。密钥文件应放在
-     * 只有 root 可读的目录（如 /data/adb/...，权限 0600），普通 App 拿不到。
+     * agentd 以 root 运行且监听回环，设备上任何有 INTERNET 权限的 App 都能连上来调
+     * SHELL / WRITE。密钥文件应放 0600 且仅 root 可读的目录。
      * 必须在 hide_process() 之前完成：argv 稍后会被清零。 */
     if (wire_key_buf[0]) {
         snprintf(g_wire_key, sizeof(g_wire_key), "%s", wire_key_buf);

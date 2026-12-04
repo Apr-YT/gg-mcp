@@ -1,23 +1,13 @@
-/* engine_internal.h — agentd 内部共享声明（main.c 拆分过渡层）
+/* engine_internal.h — agentd 内部共享声明
  *
- * 背景：main.c 2205 行巨型文件按域拆分（cmd_shell.c / cmd_view.c / …），
- * 但各 handler 都紧耦合 g_eng 引擎单例与 send_ok/send_err 帧 API。
- * 本头文件把这些"拆分边界上的共享物"收敛为单一声明源：
- *   - gg_engine_t 结构（会话状态单例）
- *   - g_eng / g_watch 外部链接声明（定义仍在 main.c）
- *   - 帧收发 API（read_full/send_full/send_frame/send_ok/send_err）
- *   - log_msg（driver.c 已在用）
+ * main.c 按域拆成 cmd_*.c 之后，各 handler 都紧耦合 g_eng 单例与 send_ok/send_err。
+ * 本头文件收敛拆分边界上的共享物：gg_engine_t、g_eng/g_watch 外部声明、帧收发 API、
+ * log_msg。
  *
- * 拆分纪律：
- *   - 只放"确需跨翻译单元共享"的声明，不放实现（纯头文件，无静态定义）。
- *   - main.c 保留定义与所有权；外迁的 cmd_*.c 只消费。
- *   - check_kernel_only.py / check_dispatch_consistency.py 护栏不受影响
- *     （dispatch 仍在 main.c，本头文件不引入用户态回退路径）。
- *
- * 2026-10-23 事件广播系统整体删除（AI 主力模型走 pull 而非 push）：
- *   - events.c / last_resp.h 已删除
- *   - 遗留调用统一用下方 4 个空宏覆写
- *   - 分片注册表（client_supports_frag 等）从 events.c 搬到 wire_io.c
+ * 纪律：
+ *   - 只放跨翻译单元共享的声明，不放实现（纯头文件，无静态定义）。
+ *   - main.c 保留定义与所有权，cmd_*.c 只消费。
+ *   - dispatch 仍在 main.c，本头文件不引入用户态回退路径。
  */
 #ifndef GG_ENGINE_INTERNAL_H
 #define GG_ENGINE_INTERNAL_H
@@ -78,26 +68,23 @@ void log_msg(const char *fmt, ...);
 
 /* ---------------- 参数解析 helper（实现位于 main.c） ---------------- */
 
-/* 严格解析地址字符串（"0x..." / 十进制）。返回 1 成功、0 非法；out 可为 NULL（只校验）。
+/* 严格解析地址字符串（"0x..." / 十进制）。返回 1 成功、0 非法；out 可为 NULL。
  *
- * 为什么需要：agentd 里原本有 17 处裸 strtoull(s, NULL, 0)，非法输入一律得到 0，
- * 然后拿着地址 0 去读内存。调用方看到的错误是"读失败"，而不是"地址写错了" ——
- * 排查成本极高。dispatch 在分发前统一用本函数校验 addr/base/pc/fp/sp/lr。 */
+ * 原先各处裸 strtoull 让非法输入一律得到 0，然后拿地址 0 去读内存，调用方看到的是
+ * "读失败"而不是"地址写错了"。dispatch 在分发前统一校验 addr/base/pc/fp/sp/lr。 */
 int parse_u64_strict(const char *s, uint64_t *out);
 
 /* force 布尔参数解析（只接受 0/1）。实现在 main.c。 */
 int parse_force(const cJSON *p);
 
-/* ---------------- 参数解析 helper（跨域共用，实现仍在 main.c） ----------------
- *
- * 这几个原本是 main.c 里的 static，cmd_search.c 拆出去后必须共享：
- *   parse_vt        值类型（数字 1-7 或 byte/word/dword/... 字符串），被搜索、
- *                   读、写、冻结、指针扫描五个域用到，是跨域最广的一个。
- *   j_scalar_str    cJSON 标量（数字/字符串/布尔）→ 字符串。写类命令的 value
- *                   既可能是字符串也可能是数字，必须统一入口，否则各处各写一套。
- *   parse_value_str 值字符串 → u64（带 endptr 校验）。
- *   j_addr_u64      地址节点 → u64，同时吃 "0x..." 字符串与 JSON 数字。
- *                   数组元素里的地址走不到 dispatch 的顶层地址闸门，只能靠它。 */
+/* ---------------- 参数解析 helper（跨域共用，实现在 main.c） ----------------
+ *   parse_vt         值类型（数字 1-7 或 byte/word/dword 字符串），被搜索、读、写、
+ *                    冻结、指针扫描五个域用到。
+ *   j_scalar_str     cJSON 标量（数字/字符串/布尔）→ 字符串。写类命令的 value 两种
+ *                    形态都有，必须统一入口。
+ *   parse_value_str  值字符串 → u64（带 endptr 校验）。
+ *   j_addr_u64       地址节点 → u64，吃 "0x..." 与 JSON 数字。数组元素里的地址走不到
+ *                    dispatch 的顶层地址闸门，只能靠它。 */
 int parse_vt(const cJSON *p, int def);
 const char *j_scalar_str(cJSON *node, char *buf, size_t bufsz);
 uint64_t parse_value_str(int vtype, const char *s, int *ok);
@@ -154,7 +141,6 @@ void h_pointer_chain(int fd, uint32_t seq, cJSON *p);
  * 注意：这条只在 g_eng.shell_enabled 时才会被 dispatch 放行。 */
 void h_shell(int fd, uint32_t seq, cJSON *p);
 
-
 /* ---------------- 出站帧（实现在 wire_io.c） ---------------- */
 
 /* 出站帧全局串行锁：多连接线程 + 分片组共用。定义在 wire_io.c。 */
@@ -172,14 +158,12 @@ void clients_register(int fd);
 void clients_unregister(int fd);
 void clients_set_frag(int fd, int on);
 
-
 /* ---------------- wire 鉴权（实现在 wire_auth.c） ---------------- */
 
-/* ---------------- 部署根目录（运行期推导，不写死路径） ----------------
- * agentd 的所有落盘路径（results/freezes/dumps/wire.key.ephemeral）都以运行期
- * 部署根目录为前缀：由 /proc/self/exe 的目录部分推导。这样二进制里不再出现
- * /data/adb/GG-Ghost 这种可直接 strings 命中的字面量。
- * 定义在 main.c，main() 一开始就解析完毕。 */
+/* ---------------- 部署根目录（运行期推导） ----------------
+ * 所有落盘路径（results/freezes/dumps/wire.key.ephemeral）都以部署根目录为前缀，
+ * 由 /proc/self/exe 的目录部分推导 —— 二进制里不再出现 /data/adb/GG-Ghost 这种
+ * 可直接 strings 命中的字面量。定义在 main.c，main() 一开始就解析完。 */
 extern char g_deploy_root[192];
 /* 拼出 <root>/<rel>，rel 可带 printf 格式。 */
 void gg_deploy_path(char *out, size_t outsz, const char *rel, ...);
@@ -202,7 +186,6 @@ int  load_or_create_ephemeral_key(char *out, size_t outsz);
 void h_auth(int fd, uint32_t seq, cJSON *p, int *authed);
 void conn_arm_idle_timeout(int fd);
 
-
 /* ---------------- 进程/会话域（实现在 cmd_proc.c） ---------------- */
 
 /* session_guard 由 dispatch 在 g_eng.mtx 锁内、switch 之前调用；
@@ -219,7 +202,6 @@ void h_attach(int fd, uint32_t seq, cJSON *p);
 void h_detach(int fd, uint32_t seq, cJSON *p);
 void h_target_info(int fd, uint32_t seq, cJSON *p);
 void h_module_list(int fd, uint32_t seq, cJSON *p);
-
 
 /* ---------------- 分析域（实现在 cmd_analyze.c） ---------------- */
 
@@ -240,7 +222,6 @@ void h_pointer_path(int fd, uint32_t seq, cJSON *p);
 
 /* watch_hit_json: 把一次断点命中转成 JSON（watch poll 直接用） */
 cJSON *watch_hit_json(const gg_watch_hit_t *h);
-
 
 /* ---------------- 虚拟触摸（实现在 cmd_touch.c） ---------------- */
 

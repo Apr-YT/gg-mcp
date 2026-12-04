@@ -1,27 +1,18 @@
-/* wire_auth.c — 握手鉴权与 wire 密钥管理（自 main.c 拆出，2026-10-23，Phase 1·③）
+/* wire_auth.c — 握手鉴权与 wire 密钥管理
  *
- * 为什么单独拆：这是"谁能连上来"的唯一闸门，跟业务 handler 无关，
- * 但一改就容易出安全洞，所以给它一个独立文件方便审查。
+ * 这是"谁能连上来"的唯一闸门，改之前必读：
  *
- * 设计要点（改之前必读）：
- *
- *   1. **没有密钥时不能放行。** agentd 监听 127.0.0.1，本机任意 App 都能连，
- *      等于把 root 级命令（shell / write / 加载 KO）交给任何拿到回环端口的进程。
- *      原实现"未配置即无条件成功"、只在日志打一行 WARN —— 客户端看握手是成功的，
- *      没人会去翻日志。现在未指定密钥就生成临时密钥。
- *
- *   2. **临时密钥落盘复用**（GG_EPHEMERAL_KEY_PATH，0600，与正式 key 分开）。
- *      否则每次重启 key 都变，客户端得跟着改。
- *
- *   3. **ct_equal 必须保持常量时间。** 按首个不同字节提前 return 会泄露密钥前缀，
- *      让猜解从 16^32 降到逐字符试探。这个函数故意保持 static —— 只给本文件用。
- *
- *   4. **绝不把密钥值写进日志**（对端的和本机的都不行）。失败只记录
- *      "key missing" / "key mismatch" 两种类型。
- *
- *   5. **空 key 分支是 fail-closed 兜底。** 正常流程下 g_wire_key 一定有值
- *      （main() 里 --wire-key / --wire-key-file / 临时密钥三选一，全失败就拒绝启动），
- *      留着这个分支是防止日后有人改坏启动顺序后退回"无条件放行"。
+ *   1. 没有密钥时不能放行。agentd 监听 127.0.0.1，本机任意 App 都能连，等于把 root 级
+ *      命令交给任何拿到回环端口的进程。原实现"未配置即无条件成功"只打一行 WARN ——
+ *      客户端看握手是成功的，没人会翻日志。
+ *   2. 临时密钥落盘复用（GG_EPHEMERAL_KEY_PATH，0600，与正式 key 分开），否则每次重启
+ *      key 都变，客户端得跟着改。
+ *   3. ct_equal 必须保持常量时间。按首个不同字节提前 return 会泄露密钥前缀。
+ *      故意保持 static，只给本文件用。
+ *   4. 绝不把密钥值写进日志，失败只记 "key missing" / "key mismatch"。
+ *   5. 空 key 分支是 fail-closed 兜底：正常流程下 g_wire_key 一定有值
+ *      （--wire-key / --wire-key-file / 临时密钥三选一，全失败就拒绝启动），
+ *      留着它防止日后改坏启动顺序后退回"无条件放行"。
  */
 #include "engine_internal.h"
 
@@ -33,10 +24,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-/* 共享密钥（hex 字符串）。来源优先级：--wire-key > --wire-key-file > 空。
- * 空串 = 不启用鉴权：设备上任何拿到 INTERNET 权限的本地 App 都能连
- * 127.0.0.1:<port> 直接调用 GGCMD_SHELL / WRITE / LOAD_GG（agentd 是 root）。
- * 因此启动时会打印醒目警告，正式部署必须配置。 */
+/* 共享密钥（hex）。空串 = 不启用鉴权，仅用于手工调试（启动会打醒目警告）。 */
 char g_wire_key[65] = {0};
 
 /* 常量时间比较：避免按首个不同字节提前返回、泄露密钥前缀。 */
@@ -50,20 +38,9 @@ static int ct_equal(const char *a, const char *b) {
 
 /* ---------------- wire 鉴权密钥 ----------------
  *
- * 没有密钥时**不能放行**：agentd 监听 127.0.0.1:34127，本机任意 App 都能连，
- * 等于把 root 级命令（shell / write / 加载 KO）交给任何拿到回环端口的进程。
- * 原实现"未配置即无条件成功"，只在启动日志里打一行 WARN —— 从客户端看
- * 握手是成功的，没人会去翻日志。
- *
- * 现在：未指定 --wire-key / --wire-key-file 时，生成一个随机临时密钥。
- * 拒绝启动也是一种做法，但会让手工调试（不写部署脚本）直接起不来；
- * 生成临时密钥既保留可用性，又不再有"谁都能连"的窗口。
- *
- * 临时密钥落盘到 GG_EPHEMERAL_KEY_PATH（0600，与正式 key 分开），
- * 下次启动优先复用它 —— 否则每次重启 key 都变，客户端得跟着改。 */
-
-
-
+ * 未指定 --wire-key / --wire-key-file 时生成随机临时密钥，而不是拒绝启动（会让手工
+ * 调试直接起不来），也不再退回"谁都能连"。临时密钥落盘复用，见文件头。
+ */
 
 int g_wire_key_ephemeral = 0;   /* 1 = 本次用的是自动生成的临时 key */
 
@@ -129,12 +106,8 @@ int load_or_create_ephemeral_key(char *out, size_t outsz) {
     return 0;
 }
 
-/* GGCMD_AUTH：握手。成功后本连接才放行其余命令（见 dispatch 的握手门）。
- *
- * 正常情况下 g_wire_key 一定有值：启动时载入 --wire-key / --wire-key-file，
- * 都没有就生成临时 key（见 load_or_create_ephemeral_key），生成失败则直接
- * 拒绝启动。所以下面这个空 key 分支只作为 fail-closed 兜底存在 —— 万一
- * 日后有人改坏启动顺序，也不能退回"无条件放行"。 */
+/* GGCMD_AUTH：握手。成功后本连接才放行其余命令。
+ * 空 key 分支只作 fail-closed 兜底 —— 正常流程下密钥一定已载入。 */
 void h_auth(int fd, uint32_t seq, cJSON *p, int *authed) {
     if (g_wire_key[0] == '\0') {
         log_msg("auth: rejected (server has no wire key configured)");

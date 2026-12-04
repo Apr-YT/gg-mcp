@@ -1,20 +1,15 @@
-/* cmd_search.c — 搜索与结果集（自 main.c 拆出，2026-10-22）
+/* cmd_search.c — 搜索与结果集
  *
- * 域内命令（wire 层）：
- *   GGCMD_SEARCH / GGCMD_SEARCH_RANGE / GGCMD_SEARCH_UNKNOWN_INIT /
- *   GGCMD_SEARCH_REFINE / GGCMD_RESULT_COUNT / GGCMD_GET_RESULTS /
- *   GGCMD_CLEAR_RESULTS / GGCMD_SET_RESULTS
+ * 命令：SEARCH / SEARCH_RANGE / SEARCH_UNKNOWN_INIT / SEARCH_REFINE / RESULT_COUNT /
+ * GET_RESULTS / CLEAR_RESULTS / SET_RESULTS。
  *
- * 拆分纪律（与 cmd_shell.c / cmd_view.c 一致）：
- *   - 只消费 engine_internal.h 的共享声明（g_eng / send_ok / send_err / 事件广播）。
- *   - 引擎耦合仅 g_eng.drv / g_eng.session_pid / g_eng.results，搜索算法本身在 search.c。
- *   - 域内 helper（parse_region / parse_refine_op）保持 static，不污染共享头；
- *     parse_vt 因为读写冻结四域都在用，已上移到 engine_internal.h。
+ * 只消费 engine_internal.h 的共享声明；引擎耦合仅 g_eng.drv / session_pid / results，
+ * 搜索算法本身在 search.c。域内 helper 保持 static（parse_vt 四域共用，已上移）。
  *
- * 两个曾经的线上缺陷在这里留了注释，改之前先读：
+ * 两个曾经的线上缺陷，改之前先读：
  *   - parse_refine_op：cJSON 字符串节点的 valueint 恒 0，而 REFINE_* 从 1 起
- *     → 四个 op 全落 default，候选被整体清空（真机实测 refine 完全不可用）。
- *   - h_get_results：addrs/vals 分配失败时必须报错，不能回空结果集
+ *     → 四个 op 全落 default，候选被整体清空。
+ *   - h_get_results：addrs/vals 分配失败必须报错，不能回空结果集
  *     （调用方会当成"这页确实没数据"）。
  */
 #include "engine_internal.h"
@@ -24,15 +19,11 @@
 #include <stdio.h>       /* save/load 的文件 IO */
 #include <sys/stat.h>    /* mkdir */
 
-
-/* region 缺省值的选择依赖是否给了 module：
- *   - 给了 module：范围已被模块名限死，默认扫该模块的**全部可读段**
- *     （REGION_ALL）。否则搜特征码会一个都搜不到 —— 默认的
- *     REGION_ANONYMOUS 只含匿名可写段（堆/栈），而 .so 的代码段是
- *     r-xp，既非匿名也不可写。实测：不带 region 搜 libc 里的函数序言
- *     返回 0，带 region="all" 返回 206。
- *   - 没给 module：保持 REGION_ANONYMOUS。这是数值搜索的常见场景
- *     （改血量/金币这类堆上变量），扫全进程会慢一个量级。
+/* region 缺省值取决于有没有给 module：
+ *   - 给了 module：默认扫该模块的全部可读段（REGION_ALL）。默认的 REGION_ANONYMOUS
+ *     只含匿名可写段，而 .so 代码段是 r-xp，既非匿名也不可写 —— 搜特征码会一个都
+ *     搜不到（实测搜 libc 函数序言：不带 region 返回 0，region="all" 返回 206）。
+ *   - 没给 module：保持 REGION_ANONYMOUS，这是数值搜索的常见场景，扫全进程会慢一个量级。
  */
 static int parse_region(const cJSON *p, int def) {
     const cJSON *j = cJSON_GetObjectItem(p, "region");
@@ -151,11 +142,9 @@ void h_search(int fd, uint32_t seq, cJSON *p) {
             }
             memset(mask, 0xFF, (size_t)plen);   /* 文本模式无通配 */
         } else {
-            /* AoB 特征码搜索: value = hex 字符串 "48 65 4C 4C"，支持通配：
-             *   ??  整字节通配
-             *   8?  只比高半字节      ?B  只比低半字节
-             * 社区的 UE4/GNames/GUObjectArray 等签名大量使用半字节通配，
-             * 不支持通配等于一个签名都用不了（2026-10-23 实测卡在这）。 */
+            /* AoB 特征码搜索：value 是 hex 字符串 "48 65 4C 4C"，支持通配
+             *   ?? 整字节  8? 只比高半字节  ?B 只比低半字节
+             * UE4/GNames/GUObjectArray 等公开签名大量用半字节通配，不支持等于全用不了。 */
             plen = parse_hex_pattern_masked(vs, pat, mask, sizeof(pat));
             if (plen <= 0) { send_err(fd, GGCMD_SEARCH, seq, GGERR_BAD_REQUEST, "bad aob pattern"); return; }
         }
@@ -242,15 +231,12 @@ void h_unknown_init(int fd, uint32_t seq, cJSON *p) {
 
 /* refine 的 op：同时接受字符串与数字。
  *
- * schema 里 `gg_search_refine.op` 声明的是字符串 enum
- * （increased / decreased / unchanged / changed），PC 端会 norm 成数字再下发；
- * 但直连 wire 的脚本/客户端发的是字符串。原实现直接取 `->valueint` ——
- * cJSON 字符串节点该字段恒为 0，而枚举从 1 开始，于是四个 op 全部落到
- * switch 的 default，**结果集被整体清空**。
- * 真机实测：任何 refine 调用后 remaining 都是 0，refine 功能实际不可用。
+ * schema 里 op 声明为字符串 enum，PC 端会 norm 成数字再下发，但直连 wire 的脚本
+ * 发的是字符串。原实现直接取 ->valueint —— cJSON 字符串节点该字段恒 0，而枚举从 1
+ * 开始，四个 op 全落 default，**结果集被整体清空**，refine 实际不可用。
  *
- * 非法值一律返回 -1 让调用方报 BAD_REQUEST，不要静默退化成某个默认操作
- * —— 猜错的默认会直接毁掉结果集。 */
+ * 非法值一律返回 -1 让调用方报 BAD_REQUEST，不静默退化成默认操作 —— 猜错的默认
+ * 会直接毁掉结果集。 */
 static int parse_refine_op(const cJSON *p) {
     const cJSON *jo = cJSON_GetObjectItem(p, "op");
     if (!jo) return REFINE_CHANGED;
@@ -523,14 +509,12 @@ void h_clear_results(int fd, uint32_t seq, cJSON *p) {
     cJSON_Delete(r);
 }
 
-
 void h_set_results(int fd, uint32_t seq, cJSON *p) {
     if (g_eng.safe_mode) { send_err(fd, GGCMD_SET_RESULTS, seq, GGERR_SAFE_MODE, "safe mode: write denied"); return; }
     if (g_eng.session_pid <= 0) { send_err(fd, GGCMD_SET_RESULTS, seq, GGERR_NO_SESSION, "no session"); return; }
-    /* all=true：把整个结果集改成同一个值。
-     * 没这条时只能发 values 数组，10000 条 ≈ 300KB JSON 还要逐条解析；而结果集本来就
-     * 在设备端，遍历不必过线。type 缺省(0) 时取结果集自身类型 —— 由调用方猜成 dword
-     * 会把 qword 结果写成半个值。 */
+    /* all=true：整个结果集改成同一个值。没这条时只能发 values 数组，10000 条 ≈ 300KB
+     * JSON 还要逐条解析，而结果集本来就在设备端。type 缺省取结果集自身类型 ——
+     * 猜成 dword 会把 qword 结果写成半个值。 */
     int all = 0;
     cJSON *ja = cJSON_GetObjectItem(p, "all");
     if (ja) all = cJSON_IsBool(ja) ? (cJSON_IsTrue(ja) ? 1 : 0) : (ja->valuedouble != 0);
@@ -649,12 +633,9 @@ void h_set_results(int fd, uint32_t seq, cJSON *p) {
     cJSON_Delete(r);
 }
 
-/* 结果集内过滤（GGCMD_FILTER_RESULTS）。
- *
- * 只读操作（只读目标当前值、不改内存），因此不受 safe_mode 限制。
+/* 结果集内过滤（GGCMD_FILTER_RESULTS）。只读操作，不受 safe_mode 限制。
  * 至少要给一个条件：一个都不给就退化成"原样重读全量候选"，既慢又会把 exact_vals
- * 快照改写成当前值 —— 后续 refine 的"变化方向"就全错了。
- */
+ * 改写成当前值，后续 refine 的变化方向全错。 */
 void h_filter_results(int fd, uint32_t seq, cJSON *p) {
     if (g_eng.session_pid <= 0) { send_err(fd, GGCMD_FILTER_RESULTS, seq, GGERR_NO_SESSION, "no session"); return; }
     if (g_eng.results.fuzzy_active) results_materialize(&g_eng.results);

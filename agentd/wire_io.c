@@ -1,28 +1,18 @@
-/* wire_io.c — 出站帧发送层（自 main.c 拆出，2026-10-23，Phase 1·①）
+/* wire_io.c — 出站帧发送层
  *
- * 为什么单独一个文件：这是"把 cJSON 响应变成线上字节"的唯一出口，所有
- * handler 都经过 send_ok/send_err。它和业务无关，只是协议编码 + 发送锁。
+ * 所有 handler 都经 send_ok/send_err 出口，这里只管协议编码 + 发送锁。
  *
  * 四条不能改的约束（每条都对应过一次事故）：
- *
- *   1. **g_send_mtx 是"出站帧全局串行"，不是注册表锁。** 事件广播线程和各
- *      连接线程会同时往同一个 fd 写（广播写事件、handler 写响应）；没有这把锁
- *      时两边的 header/payload 会交错，接收端按长度读必然错位。
+ *   1. g_send_mtx 是"出站帧全局串行"，不是注册表锁。事件广播线程和各连接线程会同时
+ *      往同一个 fd 写，没有这把锁时 header/payload 会交错，接收端按长度读必然错位。
  *      g_clients_mtx 只保护注册表，替代不了它。
+ *   2. 负载混淆要作用在副本上。broadcast_event 把同一份 payload 发给多个订阅者，而
+ *      XOR 自反 —— 原地改会让第 2 个订阅者收到明文却仍带 GGWF_ENC 标志，解码即乱码。
+ *   3. 分片要逐片独立 XOR，且整组在同一次 g_send_mtx 持有期间发完 —— 接收端按帧解密、
+ *      按 seq 拼装，中途插入别的响应就全错。
+ *   4. 超限响应要回明确的错误帧，不能静默不发（否则客户端只能等 300s 超时）。
  *
- *   2. **负载混淆必须作用在副本上。** broadcast_event 会把同一份 payload
- *      依次发给多个订阅者，而 XOR 自反 —— 原地改会让第 2 个订阅者收到明文
- *      却仍带 GGWF_ENC 标志，解码后即乱码。
- *
- *   3. **分片必须逐片独立 XOR。** 接收端按帧解密，整体加密后再切会让第二片
- *      起的解密偏移全错。整组分片要在同一次 g_send_mtx 持有期间发完，
- *      否则别的响应插进来，接收端会按 seq 拼错。
- *
- *   4. **超限响应要回明确的错误帧，不能静默不发。** 超限帧 send_frame 会拒发，
- *      客户端只能等连接层 300s 超时，从外部完全看不出是"结果太大"。
- *
- * send_frame_fragmented 必须和 send_frame 待在同一个 .c 里：它们共用
- * g_send_mtx，分开文件容易在改动时破坏"同一锁持有期间发完一组分片"。
+ * send_frame_fragmented 必须和 send_frame 同文件：共用 g_send_mtx。
  */
 #include "engine_internal.h"
 
@@ -36,14 +26,13 @@ pthread_mutex_t g_send_mtx = PTHREAD_MUTEX_INITIALIZER;
 
 /* 一次系统调用发出「header + payload」。
  *
- * 为什么要合并：原实现是两次 send_full（先 20B header、再 payload）。响应用户
- * 请求时 payload 往往只有几十字节，于是第二个包落在「前一个包未确认」的状态下，
- * 触发 Nagle；对端 TCP 的 delayed ACK 定时器是 40ms —— 实测每个单值请求
- * （READ/WRITE）稳定 40.0ms，而 64KB 读只要 19ms（满 MSS 段不受 Nagle 限制）。
- * 合并成单次 send 后没有"未确认小包"这个前提，40ms 空等消失。
+ * 原实现是两次 send_full（先 20B 头再 payload），响应 payload 往往只有几十字节，
+ * 于是第二个包落在"前一个包未确认"状态触发 Nagle；对端 delayed ACK 是 40ms ——
+ * 实测每个单值请求稳定 40.0ms，而 64KB 读只要 19ms。合并成单次 send 后没有
+ * "未确认小包"这个前提，空等消失。
  *
  * 拷贝代价：plen 最大 1MiB，多一次 memcpy 是 µs 级，远小于省下的 40ms。
- * 栈缓冲覆盖常见小响应，避免每次请求 malloc/free。 */
+ * 栈缓冲覆盖常见小响应，避免每次 malloc/free。 */
 static int send_hdr_payload(int fd, const gg_wire_header_t *h,
                             const void *payload, size_t plen) {
     size_t total = sizeof(*h) + plen;
@@ -100,12 +89,9 @@ int send_frame(int fd, uint16_t cmd, uint32_t seq, uint32_t flags,
     return rc;
 }
 
-/* 分片发送：把 plen 切成 ≤ GGWM_MAX_PAYLOAD 的块，除最后一块外都带 GGWF_MORE。
- *
- * XOR 必须**逐片独立**做：接收端是按帧解密的，整体加密后再切会让第二片
- * 起的解密偏移全错。整组分片在一次 g_send_mtx 持有期间发完 —— 否则中途
- * 被别的响应插进来，接收端会按 seq 拼错。
- */
+/* 分片发送：切成 ≤ GGWM_MAX_PAYLOAD 的块，除最后一块外都带 GGWF_MORE。
+ * XOR 必须逐片独立（接收端按帧解密，整体加密后再切会让第二片起的偏移全错），
+ * 整组在同一次 g_send_mtx 持有期间发完。 */
 int send_frame_fragmented(int fd, uint16_t cmd, uint32_t seq, uint32_t flags,
                                  const char *payload, size_t plen) {
     int rc = 0;
@@ -159,12 +145,9 @@ void send_ok(int fd, uint16_t cmd, uint32_t seq, cJSON *res) {
         return;
     }
     if (!gg_payload_fits(len)) {
-        /* 超限帧 send_frame 会直接拒发，客户端什么也收不到，只能等到连接层
-         * 超时（PC 端 300s），从外部完全看不出是"结果太大"。改成明确的错误帧：
-         * 把实际大小、上限和该怎么调一起告诉调用方。
-         * 目前所有 handler 的输出都远低于上限（get_results 10000 条约 610–740KB，
-         * hex_dump 单次 256KB → 512KB），这里是给「将来加大 limit / 字段变长」
-         * 留的兜底，不是当前常见路径。 */
+        /* 超限帧 send_frame 会直接拒发，客户端只能等连接层 300s 超时，从外部看不出
+         * 是"结果太大"。改成明确的错误帧：实际大小、上限、怎么调一起告诉调用方。
+         * 当前所有 handler 输出都远低于上限，这是给"将来加大 limit / 字段变长"留的兜底。 */
         log_msg("send_ok: response %zu bytes exceeds GGWM_MAX_PAYLOAD %u (cmd=%u)",
                 len, (unsigned)GGWM_MAX_PAYLOAD, (unsigned)cmd);
         char msg[192];

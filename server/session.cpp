@@ -1,12 +1,9 @@
-// session.cpp — MCP 工具实现（薄代理 → gg-agentd）
+// session.cpp — MCP 工具实现（薄代理 → agentd）
 // 工具数量不在这里写死：以 schema.cpp::build() 为准，由
 // tests/unit/check_dispatch_consistency.py 交叉校验（写死数字必然漂移）。
 //
-// M1 表驱动重构（2026-08-18）：call_tool 的分发从 if (name == ...) 链
-// 改为 kTools[] 表（{name, fn, write_op}）。参数映射逐行搬运，零行为变化：
-//   - safe_mode 写拦截从硬编码名字集合改为表的 write_op 字段（单一数据源）
-//   - gg_read_bytes 与 gg_hex_dump 合并分支拆为两个表项、共用同一 handler
-//   - 分发一致性护栏（tests/unit/check_dispatch_consistency.py）已升级支持表驱动解析
+// 分发查表 kTools（每项 {name, fn, write_op}）：safe_mode 的写拦截读 write_op
+// 字段，不再维护一份硬编码名字集合。
 #include "session.h"
 
 #include <cctype>
@@ -88,10 +85,9 @@ static void ensure_parent_dirs(const std::string& path) {
     }
 }
 
-// 地址参数统一解析：接受 JSON 整数或数字字符串。
-// 为什么必须统一：JSON number 是 double，超过 2^53 的地址（0x7fxxxxxxxxxx 的十进制写法）
-// 会被序列化成科学计数法，agentd 侧 strtoull 解析失败后静默当 0 —— 表现为「读不到」而不是
-// 「地址写错了」。统一转成 "0x..." 字符串下行可以彻底避免精度问题。
+// 地址参数统一解析：接受 JSON 整数或数字字符串。必须统一 —— JSON number 是 double，
+// 超过 2^53 的地址会被序列化成科学计数法，agentd 侧 strtoull 失败后静默当 0，
+// 表现成"读不到"而不是"地址错了"。统一转 "0x..." 下行可彻底避免。
 static bool parse_addr(const json& v, uint64_t* out) {
     if (v.is_string()) {
         const std::string s = v.get<std::string>();
@@ -162,11 +158,10 @@ static bool parse_flag01(const json& v, int* out) {
     return false;
 }
 
-/* force 参数已永久禁用：rwproc33 的 is_force_read 在本机内核上对活跃页会 panic
- * （实测连续两次崩内核重启，见 AGENTS 第 27 条），agentd 侧一律拒绝。
- * schema 里已不再声明该参数，但旧客户端/直连脚本仍可能传 —— 传了必须明确报错，
- * 不能静默忽略：那会让调用方以为"强制读生效了"，实际拿到的是普通读的结果。
- * 返回非 null 即表示本次调用应直接把该错误返回出去。 */
+/* force 参数已永久禁用：is_force_read 在本机内核上对活跃页会 panic（实测崩两次
+ * 内核），agentd 侧一律拒绝。schema 已不声明该参数，但旧客户端/直连脚本仍可能传
+ * —— 传了必须明确报错，静默忽略会让调用方以为"强制读生效了"。
+ * 返回非 null 即表示本次调用直接返回该错误。 */
 static json force_guard(Session::CallCtx& c, const json& a) {
     int f = 0;
     if (!parse_flag01(a.contains("force") ? a["force"] : json(), &f))
@@ -184,11 +179,10 @@ static std::string addr_to_wire(uint64_t addr) {
     return std::string(buf);
 }
 
-// args["addr"] → params["addr"]（"0x..." 字符串）。
-// 必须在所有带地址的工具上统一走这里：schema 声明 addr 是 string，但 AI 客户端
-// 传 JSON 数字（{"addr":4096}）是常态。数字原样透传下去，agentd 侧按
-// ->valuestring 取会拿到 NULL —— gg_watch_inject 曾因此 strtoull(NULL) 直接段错误，
-// 其余工具则误报 "addr required"（明明用户传了地址）。
+// args["addr"] → params["addr"]（"0x..." 字符串）。所有带地址的工具都要走这里：
+// schema 声明 string，但客户端传 JSON 数字是常态。数字原样透传下去，agentd 按
+// ->valuestring 取会拿到 NULL —— watch_inject 曾因此段错误，其余工具误报
+// "addr required"（明明传了地址）。
 static bool put_addr_param(const json& args, json& params) {
     uint64_t addr = 0;
     if (!parse_addr(args["addr"], &addr)) return false;
@@ -196,16 +190,12 @@ static bool put_addr_param(const json& args, json& params) {
     return true;
 }
 
-
 Session::Session(ServerConfig cfg)
     : cfg_(std::move(cfg)),
-      /* ⚠ 这里必须读 cfg_ 而不是形参 cfg。
-       * 成员按声明顺序初始化：cfg_ 先于 client_，而 cfg_ 的初始化已经把形参
-       * cfg 整体 move 走 —— 此后 cfg.adb / cfg.serial / cfg.wire_key 全是空串，
-       * 只有 POD 的 agent_port 因为 move 对 int 等同拷贝才幸存。
-       * 旧实现读的就是形参，后果是 AgentClient 拿到的 adb 恒为 ""，
-       * 直连失败后 adb forward 拼不出来（adb_safe("") 直接拒绝），
-       * 只能依赖部署脚本预先建好的 forward —— 这也是「重连有时不生效」的根因。 */
+      /* ⚠ 必须读 cfg_ 而不是形参 cfg。成员按声明顺序初始化，cfg_ 先于 client_，
+       * 而 cfg_ 的初始化已经把形参整体 move 走 —— 此后 cfg.adb / serial / wire_key
+       * 全是空串，只有 POD 的 agent_port 幸存。旧实现读形参，AgentClient 拿到的 adb
+       * 恒为 ""，直连失败后 adb forward 也拼不出来，只能靠部署脚本预建的 forward。 */
       client_([this] {
           AgentClient::Config ac;
           ac.adb = cfg_.adb;
@@ -450,11 +440,11 @@ json tool_filter_results(Session::CallCtx& c, const json& a) {
 
 /* 屏幕差分（gg_screen_diff）。
  *
- * 分工：视觉只回答「这块画面变了没」，不读数字 —— OCR 认错一个数字（1234→1235）
- * 会让整轮搜索报废。精确值一律走内存（gg_read / search_refine）。
+ * 视觉只回答「这块画面变了没」，不读数字 —— OCR 认错一个数字会让整轮搜索报废，
+ * 精确值一律走内存。
  *
- * 基线存在 PC 侧（screen_frames_），设备端每次只回传降采样灰度，不带历史状态：
- * 这样 agentd 重启后差分仍然可用，也不会因为多客户端而互相踩基线。
+ * 基线在 PC 侧（screen_frames_），设备端每次只回降采样灰度、不带历史：agentd 重启后
+ * 差分仍可用，多客户端也不会互相踩基线。
  */
 json tool_screen_diff(Session::CallCtx& c, const json& a) {
     for (const char* k : {"x", "y", "w", "h"}) {
@@ -529,19 +519,13 @@ json tool_screen_diff(Session::CallCtx& c, const json& a) {
 
 /* 等画面变化 → 自动 refine（gg_screen_watch_refine）。
  *
- * 把「人盯着屏幕等数字变」这件事替 AI 做完：轮询 ROI，检测到变化就立刻对当前
- * 结果集做一次 refine。省掉的不是截图时间，是 AI 自己"截图→比对→再截图"的两三轮推理。
+ * 把「人盯着屏幕等数字变」替 AI 做完：轮询 ROI，一变就 refine。省掉的不是截图时间，
+ * 是 AI 自己"截图→比对→再截图"的两三轮推理。
  *
- * 为什么同步阻塞在 handler 里：这本来就是"等一件事发生"，异步化只会让 AI 多一次
- * 轮询问"好了吗"。所以 timeout_ms 有硬上限。
- *
- * 上限为什么是 10s 而不是 60s：call_tool 全程持会话锁（结果集是设备端全局单例，
- * 并发工具调用会互相踩），阻塞期间其他所有工具调用都在排队。60s 的上限意味着
- * 一次误用能把整个服务冻住一分钟。10s 足够覆盖"点一下等数字变"，再长请改用
- * gg_screen_diff + 手动 refine，把等待切回给调用方。
- *
- * settle_ms 存在的理由：数值滚动动画（金币从 100 涨到 150 会逐帧跳）期间 refine，
- * 会按中间值判定。默认等 100ms 再 refine；目标用逐帧插值时调大。
+ * 同步阻塞在 handler 里：这本来就是"等一件事发生"，异步化只会多一次轮询。
+ * 上限 10s 而不是 60s：call_tool 全程持会话锁，阻塞期间其他工具全在排队，一次误用
+ * 能把服务冻住一分钟。再长请改用 screen_diff + 手动 refine。
+ * settle_ms：数值滚动动画期间 refine 会按中间值判定，默认等 100ms。
  */
 json tool_screen_watch_refine(Session::CallCtx& c, const json& a) {
     for (const char* k : {"x", "y", "w", "h"}) {
@@ -678,13 +662,10 @@ json tool_search_range(Session::CallCtx& c, const json& a) {
     if (!c.put_module(a.value("module", json())))
         return c.fail(GGERR_BAD_REQUEST, "module must be a non-empty string");
     if (!c.put_region(a.value("region", json()))) return c.fail(GGERR_BAD_REQUEST, "invalid region");
-    /* aligned（可选）：只扫自然对齐位置。agentd 侧默认 1，这里只在显式给出时
-     * 转发。此前漏了这一行：schema 声明 aligned、agentd 也实现了（逐字节扫会
-     * 让一个 8 字节值被命中 8 次），但 PC 侧从不传 —— aligned=false 静默失效，
-     * 查 packed 结构时会得到一堆像模像样的非对齐巧合命中，还没有任何迹象
-     * （2026-11-10 新增的参数护栏 check_tool_params.py 抓到）。
-     * null 视为"未传"：parse_flag01 会把 null 当 0，那等于把默认值悄悄翻成
-     * false（逐字节），与 schema 写的"默认 true"相反。 */
+    /* aligned（可选）：只扫自然对齐位置。agentd 默认 1，这里只在显式给出时转发。
+     * 曾经漏了这一行：schema 声明、agentd 也实现了，但 PC 侧从不传 —— aligned=false
+     * 静默失效，查 packed 结构会得到一堆非对齐巧合命中且毫无迹象。
+     * null 视为未传：parse_flag01 把 null 当 0，等于把默认值翻成 false。 */
     if (a.contains("aligned") && !a["aligned"].is_null()) {
         int al = 0;
         if (!parse_flag01(a["aligned"], &al))
@@ -792,13 +773,11 @@ json tool_read(Session::CallCtx& c, const json& a) {
 }
 json tool_read_bytes(Session::CallCtx& c, const json& a) {   // gg_read_bytes / gg_hex_dump
     if (!a.contains("addr")) return c.fail(GGERR_BAD_REQUEST, "addr required");
-    // 落盘模式（save_to）：server 自动分段循环读（agentd 单段上限 65536），
-    // 原始二进制写本地文件，只返回元信息，不占对话带宽。
-    // 三条硬约束：
+    // 落盘模式（save_to）：server 自动分段循环读（agentd 单段上限 65536），原始二进制
+    // 写本地文件，只返回元信息，不占对话带宽。三条硬约束：
     //   1. 路径只能落在 cfg.export_dir 内（拒绝绝对路径 / 盘符 / `..`）；
-    //   2. len 与 addr 必须显式校验，解析失败不许静默变成默认值；
-    //   3. 分段失败补 0 保长度对齐，但结果必须带 complete=false 与缺失区间，
-    //      不能像旧实现那样一律报「成功 + 请求长度」。
+    //   2. len 与 addr 必须显式校验，解析失败不许静默变默认值；
+    //   3. 分段失败补 0 保长度对齐，但必须带 complete=false 与缺失区间。
     if (a.contains("save_to")) {
         if (!a["save_to"].is_string())
             return c.fail(GGERR_BAD_REQUEST, "save_to must be a string");
@@ -936,11 +915,10 @@ json tool_read_bytes(Session::CallCtx& c, const json& a) {   // gg_read_bytes / 
             r["warning"] = "local write did not finish cleanly (flush/close/rename failed)";
         return c.ok(r);
     }
-    /* 非落盘模式（hex 返回）：addr/len 同样要显式校验 ——
-     * 旧实现直接把 a["addr"] 塞进 params，大地址经 JSON double 会丢精度，
-     * len 传字符串则抛异常被吞成 -32603。
-     * 上限 65536 是**有意收紧**（设备端能收 256KB）：hex 是一字节两字符，
-     * 256KB 会变成 512KB 文本直接灌进对话上下文。要 dump 大段请用 save_to。 */
+    /* 非落盘模式（hex 返回）：addr/len 同样显式校验 —— 旧实现直接透传，大地址经
+     * JSON double 丢精度，len 传字符串会抛异常被吞成 -32603。
+     * 上限 65536 是有意收紧（设备端能收 256KB）：hex 一字节两字符，256KB 就是 512KB
+     * 文本灌进上下文。要 dump 大段用 save_to。 */
     uint64_t addr = 0;
     if (!parse_addr(a["addr"], &addr))
         return c.fail(GGERR_BAD_REQUEST, "addr must be a non-negative integer or numeric string");
@@ -1192,11 +1170,9 @@ json tool_ghost_swipe(Session::CallCtx& c, const json& a) {
 
 // ---- 状态/内核 ----
 json tool_self_test(Session::CallCtx& c, const json&) { return c.send(GGCMD_SELF_TEST); }
-/* 内核状态（可选 op="reconnect"）。
- * reconnect = 驱动热重连：KO 重载/回滚后**不重启 agentd** 恢复通道。失败由
- * agentd 回明确错误码（不会静默降级成"看起来正常"），PC 侧只做透传。
- * 不传 op（或 null）时 params 保持空对象 —— 负载与旧版逐字节一致，
- * 老客户端拿到的仍是"只读状态"。 */
+/* 内核状态（可选 op="reconnect"）。reconnect = 驱动热重连：KO 重载/回滚后不重启
+ * agentd 恢复通道。失败由 agentd 回明确错误码，PC 侧只透传。
+ * 不传 op 时 params 保持空对象，负载与旧版逐字节一致。 */
 json tool_kernel_status(Session::CallCtx& c, const json& a) {
     if (a.contains("op") && !a["op"].is_null()) {
         const std::string op = a["op"].is_string() ? a["op"].get<std::string>() : std::string();
@@ -1229,19 +1205,17 @@ json tool_module_unhide(Session::CallCtx& c, const json& a) {
 
 // ---- UI 联动（人和 AI 共用一个工作上下文）--------------------------------
 //
-// 前提：agentd 的 g_eng 是全局单例，UI 和 MCP 服务器各开一条连接时，
-// **搜索结果集、attach 目标本来就是同一份**。所以这里要补的不是数据同步，
-// 而是"对方在干什么"：
+// g_eng 是全局单例，UI 与 MCP 各开一条连接时，结果集和 attach 目标本来就是同一份。
+// 要补的不是数据同步，而是"对方在干什么"：
 //
 //   gg_context     AI 读人手动搜了什么值/类型/区域、选中了哪一行
 //   gg_ui_command  AI 让人面前的窗口执行动作（人不用把参数再敲一遍）
 //
-// 通道是 build/gg-shared/ 下的文件（见 server/shared_ctx.h）：不用端口、
-// 崩溃安全、出问题 cat 一下就知道谁写了什么。UI 侧每 200ms 轮询指令。
+// 通道是 build/gg-shared/ 下的文件（见 server/shared_ctx.h）：不占端口、崩溃安全、
+// 出问题 cat 一下就知道谁写了什么。UI 每 200ms 轮询指令。
 //
-// 设计取舍：命令只覆盖"看"和"定位"类操作（attach / 搜索 / 选中 / 读取 /
-// 导出），不含 write / freeze —— 改内存让 AI 走 gg_write 那条已有的、
-// 有 safe_mode 拦截和审计的路径，别在这里开第二条。
+// 只覆盖"看"和"定位"类操作（attach / 搜索 / 选中 / 读取 / 导出），不含 write / freeze
+// —— 改内存走 gg_write 那条有 safe_mode 和审计的路径，不在这里开第二条。
 
 json tool_context(Session::CallCtx& c, const json&) {
     json out = json::object();
@@ -1483,12 +1457,10 @@ const ToolEntry kTools[] = {
 
 json Session::call_tool(const std::string& name, const json& args) {
     /* HTTP 传输下 httplib 用线程池并发处理 POST /mcp，本函数会并发进入。
-     * AgentClient::mtx_ 只串行化单次 call，保护不到两件事：
-     *   - client_.last_error / last_outcome 的跨调用读写（std::string 并发写 = UB）；
-     *   - device_call 的 close() + 重放会把另一个线程正在用的连接掐断。
-     * 用会话级锁把整次工具调用串起来。设备端本来就单连接串行，
-     * 这把锁不会带来额外的实际串行代价。
-     * 注意：local_status() 假定调用方持有本锁，不要再自己加锁（std::mutex 非递归）。 */
+     * AgentClient::mtx_ 只串行化单次 call，保护不到 client_.last_error/last_outcome 的
+     * 跨调用读写，也挡不住 device_call 的 close()+重放掐断另一个线程正在用的连接。
+     * 用会话级锁把整次工具调用串起来。设备端本来单连接串行，没有额外代价。
+     * local_status() 假定调用方持有本锁，不要自己再加（std::mutex 非递归）。 */
     std::lock_guard<std::mutex> lk(mtx_);
     for (const ToolEntry& t : kTools) {
         if (name == t.name) {

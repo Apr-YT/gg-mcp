@@ -23,8 +23,7 @@ extern "C" {
  * plen>256 时 memcpy 直接写穿 worker 栈（UTF-16 下 129 字符即可触发）。 */
 #define GG_AOB_PAT_MAX           512
 /* 模糊 refine 可回退步数。每级占「元素数/8」字节（256MB 区 = 8.4MB/级），
- * 所以不设太大；3 步足够覆盖"搜错了退回去换 op 再试"。
- * 按需分配：没做过 refine 就不占内存。 */
+ * 3 步够覆盖"搜错了退回去换 op 再试"。按需分配，没 refine 过就不占内存。 */
 #define GG_FUZZY_UNDO_DEPTH      3
 
 /* 模糊扫描区域表项：addr = start + (全局元素i - elem_begin)*步长 */
@@ -48,13 +47,9 @@ typedef struct gg_results {
     size_t    count;
     size_t    cap;
 
-    /* 精确搜索 refine 状态（GG 标准流程: 搜已知值 → 游戏内值变化 → refine）
-     * exact_vals[i] 为 addrs[i] 最近一轮的值快照（位模式）
-     *
-     * exact_vals_valid: exact_vals 是否已建立"所有候选的真实基线"。
-     * 1 = 精确搜索（快照 == 搜索值）或 refine 已跑过至少一轮，可直接比较；
-     * 0 = 区间/AoB 搜索刚结束——候选值各不相同，快照尚未建立，
-     *     search_refine_exact 的第一轮会先读基线（不筛选），之后才有效。 */
+    /* exact_vals[i] 是 addrs[i] 最近一轮的值快照（位模式）。
+     * exact_vals_valid=1：精确搜索（快照即搜索值）或 refine 已跑过一轮，可直接比较；
+     * =0：区间/AoB 刚结束，候选值各不相同、快照未建立，refine 第一轮先读基线。 */
     int       exact_vt;
     int       exact_vals_valid;
     uint64_t  exact_value;          /* 精确搜索目标值（位模式） */
@@ -70,38 +65,31 @@ typedef struct gg_results {
     fz_region_t *fuzzy_regions;
     size_t    fuzzy_region_count;
 
-    /* 快照上限截断报告（P1-10）：扫描区总大小超过 GG_FUZZY_MAX_BYTES 时，
-     * 超出部分不纳入快照 —— 静默截断会让"模糊搜索搜不到"被误当成
-     * "值不存在"。这两个字段把被丢掉的部分亮出来给调用方看。
-     * 0 = 没有截断（全部纳入）。skipped_from 是第一个未纳入的字节地址。 */
+    /* 快照截断报告：扫描区超过 GG_FUZZY_MAX_BYTES 时超出部分不扫。静默截断会让
+     * "模糊搜不到"被误当成"值不存在"，这两个字段把丢掉的部分亮给调用方。
+     * skipped_bytes=0 表示没有截断；skipped_from 是第一个未纳入的地址。 */
     uint64_t  fuzzy_skipped_bytes; /* 被丢掉的字节数（含末尾 region 截短部分） */
     uint64_t  fuzzy_skipped_from;  /* 第一个未纳入的地址（0 = 无截断） */
 
-    /* 模糊 refine 的撤销栈：每次 refine 前把位图拷一份。
-     *
-     * 为什么需要：refine 是**破坏性**的（位图只减不增），搜错一次就只能重新
-     * init —— 而 init 要把整个可写区（最多 256MB）读一遍。真机靶场里这个
-     * 成本直接劝退"多试一次"。
-     *
-     * 只回退位图、不回退数据快照（快照是 256MB，每轮拷一份太贵）。
-     * 代价是 undo 后紧接着的 refine 是拿"更早一轮的值"做基准，语义上相当于
-     * 跳过一次比较 —— 对"我搜错了，退回去换个 op 再试"这个用法没有影响。 */
+    /* 模糊 refine 的撤销栈：每次 refine 前拷一份位图。
+     * refine 是破坏性的（位图只减不增），搜错一次只能重新 init，而 init 要把整个
+     * 可写区（最多 256MB）读一遍 —— 这个成本直接劝退"多试一次"。
+     * 只回退位图、不回退数据快照（256MB 每轮拷一份太贵），代价是 undo 后紧接着
+     * 的 refine 拿更早一轮的值做基准，相当于跳过一次比较。 */
     uint8_t  *fuzzy_undo[GG_FUZZY_UNDO_DEPTH];
     size_t    fuzzy_undo_bytes;    /* 单级位图字节数（0 = 尚未分配） */
     int       fuzzy_undo_head;     /* 最近一次保存的下标，-1 = 空 */
     int       fuzzy_undo_count;    /* 当前可回退步数 */
 
-    /* 精确搜索 refine 的撤销栈（同一深度）。精确 refine 是原地压缩 addrs，
-     * 同样只减不增 —— 不存副本就没法回退。每级最多 cap × 16 字节
-     * （默认 cap=100000 → 1.6MB），比模糊的位图副本便宜得多。 */
+    /* 精确 refine 的撤销栈（同深度）。原地压缩 addrs，同样只减不增，不存副本
+     * 就没法回退。每级最多 cap × 16 字节（默认 1.6MB），比位图副本便宜。 */
     gg_exact_undo_t exact_undo[GG_FUZZY_UNDO_DEPTH];
     int       exact_undo_head;
     int       exact_undo_depth;
 
-    /* 并行搜索里 pthread_create 失败的 worker 数（0 = 全部正常）。
-     * >0 表示有 region 根本没被扫过 —— 结果"少了一块"却和"确实只有这么多"
-     * 长得一样，必须随响应下发（handler 的 degraded 字段），不许静默。
-     * 由 results_init 清零，search_* 在每轮扫描后写入。 */
+    /* pthread_create 失败的 worker 数（0 = 全部正常）。>0 表示有 region 根本没
+     * 被扫过 —— 结果"少了一块"却和"确实只有这么多"长得一样，必须随响应下发
+     * （handler 的 degraded 字段），不许静默。 */
     int       worker_fail;
 } gg_results_t;
 
@@ -113,9 +101,8 @@ void results_clear(gg_results_t *r);
  * module 为 NULL/空串时原样返回 n。path 为空的匿名段一律剔除。 */
 size_t regions_filter_module(gg_map_region_t *regs, size_t n, const char *module);
 
-/* module 参数语义（所有 search_* 共用）：NULL/空 = 不过滤（全 region_type 范围）；
- * 非空 = 只搜 maps 里 path 含该子串的段（如 "libil2cpp.so"）。
- * 典型用途：特征码/静态数据搜索限定在目标 so 内 —— 整片堆一起扫噪声巨大。 */
+/* module 参数（所有 search_* 共用）：NULL/空 = 不过滤；非空 = 只搜 maps 里 path
+ * 含该子串的段（如 "libil2cpp.so"）。整片堆一起扫噪声巨大。 */
 
 /* 精确搜索：value 为按类型解释的数值（float/double 用位模式）。
  * 返回找到数量；-1 出错。region_type ∈ gg_region。 */
@@ -135,12 +122,11 @@ int64_t search_range(gg_driver_t *d, pid_t pid, gg_results_t *r,
                      const char *module);
 
 /* AoB 特征码搜索：pat[plen] 字节序列滑动匹配，命中起始地址。 */
-/* AoB 特征码解析：支持三种写法
- *   8B            → 整字节精确（pat=0x8B, mask=0xFF）
- *   8?  / ?B      → 半字节通配（社区签名最常见，如 frida's "?8 ?? ?? ?? 08 01"）
- *   ??            → 整字节通配
- * mask 是逐位掩码：匹配条件是 (mem & mask[i]) == pat[i]。
- * mask 可为 NULL（调用方只想要字节值、不关心通配），此时通配位写 0。
+/* AoB 特征码解析，三种写法：
+ *   8B        → 整字节精确（pat=0x8B, mask=0xFF）
+ *   8? / ?B   → 半字节通配（社区签名最常见）
+ *   ??        → 整字节通配
+ * 匹配条件是 (mem & mask[i]) == pat[i]。mask 可为 NULL（只要字节值），此时通配位写 0。
  * 返回字节数；出错返回 -1。 */
 int parse_hex_pattern_masked(const char *s, uint8_t *out, uint8_t *mask, size_t max);
 /* 字符串 → AoB 字节序列（utf16=1 转 UTF-16LE 含代理对）。见 search.c 注释。 */
@@ -180,20 +166,15 @@ int64_t search_refine_exact(gg_driver_t *d, pid_t pid, gg_results_t *r, int op);
 /* by 版本：REFINE_INCREASED_BY/DECREASED_BY 时 by 为增量（必须 > 0） */
 int64_t search_refine_exact_by(gg_driver_t *d, pid_t pid, gg_results_t *r, int op, double by);
 
-/* 手动刷新（重置 refine 基线）：重读所有候选现值，报告 changed（返回值），
- * *out_dropped 回填读不到被剔除的条数（可为 NULL）。
- * - 有基线：exact_vals 更新为现值 → 之后的 refine 从"现在"起算；
- *   不筛选，可读到的候选全保留（与 refine 的本质区别）。
- * - 无基线（区间/AoB/模糊物化后）：只建基线（changed=0）。
- * 刷新前状态进 undo 栈，可回退。模糊未物化会先物化。只读操作。
- * 返回 changed 数；-1 = 无效值类型/OOM。 */
+/* 手动刷新（重置 refine 基线）：重读所有候选现值，返回 changed 数，*out_dropped
+ * 回填读不到被剔除的条数。有基线时只更新 exact_vals、不筛选；无基线时只建基线。
+ * 刷新前状态进 undo 栈。模糊未物化会先物化。只读操作。 */
 int64_t results_refresh(gg_driver_t *d, pid_t pid, gg_results_t *r,
                         size_t *out_dropped);
 
-/* 结果集内过滤：只保留当前值落在 [vmin, vmax] 的条目（原地压缩，可用 undo 回退）。
- * has_min/has_max 为 0 表示该端不限；exclude_nan 只对 float/double 生效；
- * nonzero 排掉值为 0 的条目。读不到的条目会被剔除。
- * 返回剩余数量；-1 类型未知或内存不足。 */
+/* 结果集内过滤：只保留当前值落在 [vmin, vmax] 的条目（原地压缩，可 undo）。
+ * has_min/has_max=0 表示该端不限；exclude_nan 只对浮点生效；nonzero 排掉 0。
+ * 读不到的条目剔除。 */
 int64_t search_filter_exact(gg_driver_t *d, pid_t pid, gg_results_t *r,
                             int has_min, double vmin, int has_max, double vmax,
                             int exclude_nan, int nonzero);
@@ -206,11 +187,9 @@ char *results_serialize(const gg_results_t *r, int vtype);
 int64_t results_deserialize(gg_results_t *r, const char *json_text);
 int gg_safe_result_name(const char *name);
 
-/* 值分布摘要：把结果集的**当前值**聚合成 top-N（按出现次数降序）。
- * 用途：AI 拿到上万条候选时先看"是不是绝大多数都是同一个值"，一眼定位异常值。
- * out 由调用方提供（元素数 >= max_bins），实现内部用 4×max_bins 的桶，满后替换最小项。
- * *unique_exact 置 1 表示唯一值总数准确（没发生溢出替换），0 表示实际唯一值更多。
- * 返回写入 out 的 bin 数（<= max_bins）；-1 = 类型未知/内存不足。 */
+/* 值分布摘要：把结果集**当前值**聚合成 top-N（按出现次数降序），输出由调用方提供。
+ * 实现内部用 4×max_bins 的桶，满了替换最小项；*unique_exact=0 表示实际唯一值更多。
+ * 返回写入 out 的 bin 数；-1 = 类型未知/内存不足。 */
 typedef struct {
     uint64_t raw;    /* 值位模式：聚合与比较都用它，float 不会因 double 精度被误合并 */
     size_t   hits;
@@ -224,15 +203,13 @@ int results_get_page(gg_driver_t *d, pid_t pid, gg_results_t *r,
                      size_t offset, size_t limit,
                      uint64_t *out_addrs, uint64_t *out_values, int vtype, size_t *out_count);
 
-/* 批量操作（freeze_results / set_results all=true）的作用窗口：从结果集第 offset 条
- * 起、最多 limit 条。limit=0 表示到末尾。
+/* 批量操作（freeze_results / set_results all=true）的作用窗口：从第 offset 条起、
+ * 最多 limit 条，limit=0 到末尾。返回窗口内条数，*start 为钳制后的起始下标
+ * （offset >= total 时等于 total，由调用方报错）。
  *
- * 单独抽成纯函数的原因：这段"从哪条开始、处理几条"的算术是批量命令唯一可能冻错 /
- * 写错地址的地方（第 2 页起 limit 仍从头部算就会改到前 N 条）。handler 和 itest
- * 走同一个实现，设备端集成测试才能真的验证偏移语义，而不必把整条 wire 链路搬进 itest。
- *
- * 返回窗口内条数（0 表示空窗口）；*start 为钳制后的起始下标（offset >= total 时等于
- * total）。调用方负责在 offset >= total 时报错，这里不替它决定语义。 */
+ * 抽成纯函数是因为这段"从哪条开始、处理几条"的算术是批量命令唯一会冻错/写错地址
+ * 的地方（第 2 页起 limit 仍从头部算就会改到前 N 条）。handler 与 itest 走同一个
+ * 实现，设备端集成测试才能真正验证偏移语义。 */
 size_t results_batch_range(size_t total, uint64_t offset, size_t limit, size_t *start);
 
 /* 批量修改：addrs[i] ← value（vtype 解释）。返回成功数。 */
@@ -241,14 +218,11 @@ size_t results_set_values(gg_driver_t *d, pid_t pid, gg_results_t *r,
 
 /* 指针扫描：对每个目标地址 A，在可写区找值为 A 的指针。
  *
- * lookback: 0 = 精确匹配（v == A）；>0 = 区间匹配，命中条件为
- *   A - lookback <= v <= A + lookback。用于"指针指向对象首址、目标字段在
- *   对象内部"的情况（C++ 对象普遍如此）。参数语义参考 CE 的 structsize /
- *   ptrscan 的 -p lookback，但这里是双向的，同时覆盖"指向成员"和"指向父结构"。
- *
- * aligned: 1 = 只扫 8 字节对齐位置。ARM64 指针天然对齐，非对齐命中基本是
- *   二进制数据里的巧合（真机实测：900/39 相邻的两条命中里，非对齐那条周边
- *   全是资源数据）。默认 1。 */
+ * lookback: 0 = 精确匹配；>0 = 区间匹配，命中条件 A-lookback <= v <= A+lookback，
+ *   用于"指针指向对象首址、目标字段在对象内部"（C++ 对象普遍如此）。双向，
+ *   同时覆盖"指向成员"和"指向父结构"。
+ * aligned: 1 = 只扫 8 字节对齐位置。ARM64 指针天然对齐，非对齐命中基本是资源数据
+ *   里的巧合。默认 1。 */
 typedef struct gg_pointer_hit {
     uint64_t container;   /* 指针所在地址 */
     uint64_t target;      /* 指针值命中时对应的目标地址（区间模式下是最接近的 A） */
@@ -258,25 +232,19 @@ typedef struct gg_pointer_hit {
 
 /* ---------- 多级指针链 ----------
  *
- * 单级 pointer_scan 只回答"谁指向这个地址"。游戏里的真需求是多级链：
- *
- *     模块基址 + 0x10 → 对象地址 → +0x24 → 目标字段
- *
- * 堆地址每次进程重启都变，只有从模块出来的那条链（基址稳定 + 固定偏移）
- * 才可复用。CE 的 pointer scan / GG 的"指针链"都是这个。
+ * 游戏里的真需求是多级链：模块基址 + 0x10 → 对象 → +0x24 → 字段。堆地址每次重启
+ * 都变，只有从模块出来的那条链（基址稳定 + 固定偏移）可复用。
  *
  * 编址约定：nodes[0] 最浅（离模块最近），nodes[depth-1] 最贴近目标。
- *   nodes[0].addr    = 模块内的那个指针位置（锚点）
- *   nodes[0].value   = 下一级对象地址
- *   nodes[0].offset  = nodes[1].addr - nodes[0].value
- *   ……
+ *   nodes[0].addr   = 模块内那个指针的位置（锚点）
+ *   nodes[0].value  = 下一级对象地址
+ *   nodes[0].offset = nodes[1].addr - nodes[0].value
  *   nodes[depth-1].offset = target_addr - nodes[depth-1].value
- * 按 CE 写法读出来是：[[[nodes[0].value + nodes[0].offset] + nodes[1].offset] ...]
+ * CE 写法：[[[nodes[0].value + nodes[0].offset] + nodes[1].offset] ...]
  *
- * 实现是逐级回溯（每级一次全内存扫描），不是 ptrmap 一次性建图：
- * 内存换时间。6 级 = 6 次扫描，真机微信量级约 6×12s，慢但正确。
- * 见 docs/engineering/POINTER_CHAIN_20261104.md 的"已知限制"。
- */
+ * 实现是逐级回溯（每级一次全内存扫描），不是 ptrmap 一次性建图：拿内存换时间。
+ * 6 级 = 6 次扫描，慢但正确。 */
+
 #define GG_CHAIN_MAX_DEPTH 6
 
 typedef struct gg_chain_node {

@@ -1,26 +1,17 @@
-/* cmd_analyze.c — 分析域（自 main.c 拆出，2026-10-23，Phase 2·⑤）
+/* cmd_analyze.c — 分析域（反汇编 / 断点 / 模块基址 / offsets / 指针扫描）
  *
- * 域内命令（wire 层）：
- *   GGCMD_DISASSEMBLE / WATCH（set/clear/poll/inject 四合一）/ MODULE_BASE /
- *   CALC_OFFSET / POINTER_SCAN
- *
- * 这是用户"搜到值之后"最常用的下一步：反汇编看看、下个硬件断点看谁访问、
- * 算个 base+offset、反查谁指向它。
+ * 命令：GGCMD_DISASSEMBLE / WATCH（set|clear|poll|inject 四合一）/ MODULE_BASE /
+ * CALC_OFFSET / POINTER_SCAN。都是"搜到值之后的下一步"。
  *
  * 三条不能动的约束：
- *
- *   1. **hwbp 探测结果 g_hwbp_probe 是全局缓存的，不是每次调用都探。**
- *      探测本身会往断点槽里注册东西（有副作用），一次进程生命周期只该探一次。
- *      g_hwbp_probe: -1 未探 / 0 不安全 / 1 可用；原始返回值存在
- *      g_hwbp_probe_rc，用于把错误说准（-1 是节点没开、4 才是 0 起始枚举的旧模块）。
- *
- *   2. **h_watch 是四合一（set/clear/poll/inject），靠 p 里的 "op" 分流。**
- *      没有 op 时默认按旧语义处理 —— 别拆成四个 handler，schema 那边
- *      只有一个 gg_watch_* 家族共用一个 wire 命令。
- *
- *   3. **h_pointer_scan 依赖 g_eng.results 里有结果。** 没有结果集时它扫的是
- *      空数组，会"成功返回 0 条"，看起来像"没有指针指向" —— 所以先判
- *      session_pid 和结果数，别让调用方误判。
+ *   1. hwbp 探测结果 g_hwbp_probe 是全局缓存的，不是每次调用都探 —— 探测本身会往
+ *      断点槽注册东西，一个进程生命周期只该探一次。-1 未探 / 0 不安全 / 1 可用；
+ *      原始返回值在 g_hwbp_probe_rc，用来把错误说准（-1 是节点没开，4 才是 0 起始
+ *      枚举的旧模块）。
+ *   2. h_watch 靠 p 里的 "op" 分流，没有 op 时按旧语义。别拆成四个 handler ——
+ *      schema 那边只有一个 gg_watch_* 家族共用一个 wire 命令。
+ *   3. h_pointer_scan 依赖 g_eng.results 有结果。没有结果集时它扫空数组会"成功
+ *      返回 0 条"，看起来像"没有指针指向"，所以先判 session_pid 和结果数。
  */
 #include "engine_internal.h"
 #include "disasm.h"
@@ -108,9 +99,9 @@ void h_watch(int fd, uint32_t seq, cJSON *p) {
     cJSON *r = cJSON_CreateObject();
     if (strcmp(op, "set") == 0) {
         /* 首次使用时探测一次模块的命令码基准，而不是一律拒绝：
-         * 自编译模块 cmd=3 -> GET_NUM_BRPS 返回 6，可以安全使用；
-         * afei 的 0 起始 prebuilt 在同一条命令上返回 4，它发 INST 会把
-         * put_pid 打到用户态整数上直接崩内核。--hwbp 可跳过探测（自担风险）。 */
+         * 自编译模块 cmd=3 → GET_NUM_BRPS 返回 6，可安全使用；0 起始的旧 prebuilt 在
+         * 同一条命令上返回 4，它发 INST 会把 put_pid 打到用户态整数上直接崩内核。
+         * --hwbp 可跳过探测（自担风险）。 */
         if (g_hwbp_probe < 0) {
             int probe = rwproc_hwbp_probe(&g_eng.drv);
             g_hwbp_probe_rc = probe;
@@ -250,7 +241,6 @@ void h_watch(int fd, uint32_t seq, cJSON *p) {
     cJSON_Delete(r);
 }
 
-
 void h_module_base(int fd, uint32_t seq, cJSON *p) {
     if (g_eng.session_pid <= 0) { send_err(fd, GGCMD_MODULE_BASE, seq, GGERR_NO_SESSION, "no session"); return; }
     const char *name = cJSON_GetObjectItem(p, "name") ? cJSON_GetObjectItem(p, "name")->valuestring : NULL;
@@ -322,11 +312,9 @@ void h_pointer_scan(int fd, uint32_t seq, cJSON *p) {
     if (cap > 100000) cap = 100000;
     if (g_eng.results.fuzzy_active) results_materialize(&g_eng.results);
 
-    /* lookback：指针指向"对象首址"而目标在对象内部时，精确匹配必然搜不到
-     * （C++ 对象普遍如此）。给一个回看范围，命中条件放宽成
-     * [目标-lookback, 目标+lookback]，一次抓出所有指向该对象的指针。
-     * 上限 1MB：再大就把整片堆都算进来了，那还不如不做。
-     * 默认 0 = 精确匹配，与旧行为一致。 */
+    /* lookback：指针指向"对象首址"而目标在对象内部时精确匹配必然搜不到（C++ 对象
+     * 普遍如此）。给一个回看范围，命中条件放宽成 [目标-lookback, 目标+lookback]。
+     * 上限 1MB —— 再大就把整片堆算进来了。默认 0 = 精确匹配。 */
     uint64_t lookback = 0;
     cJSON *jl = cJSON_GetObjectItem(p, "lookback");
     if (cJSON_IsNumber(jl) && jl->valuedouble > 0) {
@@ -346,10 +334,9 @@ void h_pointer_scan(int fd, uint32_t seq, cJSON *p) {
 
     /* addr：单目标模式。不传则扫"当前结果集的每个地址"（旧行为）。
      *
-     * 为什么需要：结果集里通常有几百上千个地址（一次常见值搜索就有几千条），
-     * 拿它当目标列表时，lookback 会把"指向任何一个目标附近"的指针全算进来，
-     * 目标一多就彻底稀释 —— 想判断"到底有没有指针指向这个对象"时根本看不清。
-     * CE / ptrscan 都是直接对单个地址做扫描的。 */
+     * 为什么需要：结果集常有几百上千条，拿它当目标列表时 lookback 会把"指向任何一个
+     * 目标附近"的指针全算进来，目标一多就彻底稀释 —— 想判断"有没有指针指向这个对象"
+     * 时根本看不清。CE / ptrscan 都是对单个地址做扫描。 */
     uint64_t single = 0;
     const uint64_t *tg = g_eng.results.addrs;
     size_t nt = g_eng.results.count;
@@ -392,12 +379,10 @@ void h_pointer_scan(int fd, uint32_t seq, cJSON *p) {
 
 /* 多级指针链：从 addr 逐级回溯到模块映射段。
  *
- * 为什么单级 pointer_scan 不够：它只回答"谁指向这个地址"。而游戏里的
- * 字段在堆对象里，堆地址每次启动都变 —— 只有从模块（基址稳定）出发、
- * 每级都是固定偏移的那条链才有复用价值。这就是 CE 的 pointer scan。
- *
- * 锚点取"路径非空的映射段"：文件映射段（.so / dex / apk）的地址在
- * 同一版本上每次启动都一样；匿名段、[heap]、[stack] 都不稳定，不能当链终点。 */
+ * 单级 pointer_scan 只回答"谁指向这个地址"，而字段在堆对象里，堆地址每次启动都变 ——
+ * 只有从模块（基址稳定）出发、每级固定偏移的那条链才有复用价值。
+ * 锚点取"路径非空的映射段"：.so / dex / apk 的地址同版本下每次启动都一样；匿名段、
+ * [heap]、[stack] 不稳定，不能当链终点。 */
 void h_pointer_path(int fd, uint32_t seq, cJSON *p) {
     if (g_eng.session_pid <= 0) { send_err(fd, GGCMD_POINTER_PATH, seq, GGERR_NO_SESSION, "no session"); return; }
 
@@ -596,16 +581,13 @@ cJSON *watch_hit_json(const gg_watch_hit_t *h) {
 
 /* ---------- 签名 → 全局变量地址（GGCMD_AOB_RESOLVE） ----------
  *
- * 为什么把三步合成一条命令：手工做一遍要来回 5 轮 ——
- *   1) gg_search 扫签名    2) 记下命中地址
- *   3) gg_disassemble 读命中点之前的字节   4) 人肉看 ADRP/ADD
- *   5) 心算 page+imm，再读那个地址验证
- * AI 每轮都要重新组织上下文，实测一次定位要好几分钟。
- * 合成后一次调用拿到"命中地址 + 指令证据 + 目标地址 + 解引用值"。
+ * 手工做一遍要来回 5 轮（扫签名 → 记地址 → 反汇编命中点之前 → 人肉看 ADRP/ADD →
+ * 心算 page+imm 再读验证），AI 每轮都要重新组织上下文。合成一条命令后一次拿到
+ * "命中地址 + 指令证据 + 目标地址 + 解引用值"。
  *
- * 只解两种真实存在的寻址套路（编译器访问全局变量就这两条）：
- *   ADRP xN, page ; ADD xM, xN, #off    → target = page + off   （取址）
- *   ADRP xN, page ; LDR xM, [xN, #off]  → target = page + off   （取指针内容）
+ * 只解编译器访问全局变量的两种套路：
+ *   ADRP xN, page ; ADD xM, xN, #off    → target = page + off  （取址）
+ *   ADRP xN, page ; LDR xM, [xN, #off]  → target = page + off  （取指针内容）
  * 后者 is_load=1，deref 时把 target 处的 8 字节读出来 —— 那才是全局变量本身。
  */
 

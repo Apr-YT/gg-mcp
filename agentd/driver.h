@@ -1,10 +1,7 @@
-/* driver.h — agentd 内核内存驱动抽象层（仅 rwproc33）
- 
+/* driver.h — agentd 内核驱动抽象层（仅 rwproc33）
  *
- * rwproc33 型说明：
- *   两个 LKM（rw_driver + brk_driver），各自创建
- *   /proc/<AUTH_KEY>/<AUTH_KEY> 节点，用 read() 走 33 字节头协议（非 ioctl）。
- *   详见 docs/engineering/RWPROC33_ADAPTER.md。
+ * 两个 LKM（rw_driver + brk_driver），各自创建 /proc/<AUTH_KEY>/<AUTH_KEY> 节点，
+ * 用 read() 走 33 字节头协议（非 ioctl）。协议见 docs/engineering/PROTOCOL.md。
  */
 #ifndef GG_AGENTD_DRIVER_H
 #define GG_AGENTD_DRIVER_H
@@ -94,12 +91,11 @@ typedef struct __attribute__((packed)) rwproc_hwbp_hit_item {
     rwproc_hwbp_regs_t regs_info;
 } rwproc_hwbp_hit_item_t;     /* sizeof 312 */
 
-/* GET_HWBP_HIT_COUNT 数据区的第三个 u64（模块 ko/…/brk_driver.h 的
- * GG_HWBP_FLAG_*，改一边必须同步另一边）。
- * 背景：W/R 观察点命中后必须由模块自己 step-over（摘使能 → 单步 → 内核
- * reinstall 装回），否则同一条访存指令无限重入、目标进程冻死。模块遇到
- * 「找不到槽位 / EL1 侧访问」时退化处理（跳过一次命中），用下面这一位告诉
- * 上层「这次监视有命中丢失」，而不是静默少报。 */
+/* GET_HWBP_HIT_COUNT 数据区的第三个 u64（内核 brk_driver.h 的 GG_HWBP_FLAG_*，
+ * 改一边必须同步另一边）。
+ * W/R 观察点命中后必须由模块自己 step-over（摘使能 → 单步 → reinstall），否则同一条
+ * 访存指令无限重入、目标进程冻死。模块遇到"找不到槽位 / EL1 侧访问"时跳过一次命中，
+ * 用这一位告诉上层"这次监视有命中丢失"，而不是静默少报。 */
 #define RWBP_HIT_FLAG_STEPOVER  (1ULL << 0)   /* 至少成功执行过一次 W/R step-over */
 #define RWBP_HIT_FLAG_DEGRADED  (1ULL << 1)   /* 出现过降级：有命中未记录 */
 
@@ -128,11 +124,9 @@ typedef struct gg_driver {
     char   rwproc_mem_key[96];/* 内存模块 auth key（节点名, 空=自动扫描） */
     char   rwproc_bp_key[96]; /* 断点模块 auth key */
 
-    /* 共享内存控制环（驱动 anon_ring.h 的对端）。
-     * 非 NULL 时内存模块的命令改走环：请求/payload/结果都是纯内存读写，
-     * 数据面上不再产生 ioctl 系统调用。环容量装不下的请求自动回落到 ioctl。
-     * ★环是单槽且无并发保护，所有提交都在 rwproc_mtx 内串行 —— 与 rwproc_buf
-     *   同一理由（见 driver.c 里那把锁的说明）。 */
+    /* 共享内存控制环（对端 anon_ring.h）。非 NULL 时内存模块的命令改走环：
+     * 请求/payload/结果都是纯内存读写，数据面不再产生 ioctl。装不下的请求回落到 ioctl。
+     * ★环是单槽且无并发保护，所有提交都在 rwproc_mtx 内串行。 */
     void  *rwproc_ring;
     size_t rwproc_ring_size;
 
@@ -143,13 +137,10 @@ typedef struct gg_driver {
     _Atomic uint64_t stat_reads;
     _Atomic uint64_t stat_writes;
     char  last_error[256];   /* X3: 快速通道读取容忍撕裂（仅内容短暂不完整, JSON 仍合法） */
-    /* last_error 写入时刻（CLOCK_MONOTONIC 毫秒）；0 = 无错误/已清空。
-     * 成功调用会清空 last_error（见 driver.c clear_err），避免陈旧错误继续在
-     * kernel_status 里挂一条吓人的 error —— 这是"错误是否还成立"的权威判据。
-     * 本时间戳目前**只写不读**（cmd_status.c 仍只透传 last_error 文本），留作
-     * 后续判"这条错误有多旧"的依据；要看新鲜度时先注意：仍有少量历史调用点
-     * 直接 snprintf 写 last_error 而不更新时间戳（如 rwproc_attach 恢复 mem_err），
-     * 那种情况下消息非空但时间戳为 0，不等于"没有错误"。 */
+    /* last_error 写入时刻（CLOCK_MONOTONIC 毫秒）；0 = 无错误/已清空。成功调用会清空
+     * last_error，避免陈旧错误继续挂在 kernel_status 里。本时间戳目前只写不读，留作
+     * 后续判"这条错误有多旧"。注意仍有调用点直接写 last_error 而不更新时间戳
+     * （如 rwproc_attach 恢复 mem_err），那种情况消息非空但时间戳为 0。 */
     int64_t last_error_at;
 } gg_driver_t;
 
@@ -167,11 +158,11 @@ int rwproc_attach(gg_driver_t *d);
 int rwproc_open_process(gg_driver_t *d, pid_t pid, uint64_t *handle);
 int rwproc_close_process(gg_driver_t *d, uint64_t handle);
 
-/* 硬件断点（brk_driver, perf_event 框架, 无密钥门控）：
- *  rwproc_hwbp_start: 安装断点 {pid, addr, type(HW_BP_TYPE_*), len} → *bp_id（perf_event 指针）。
- *  rwproc_hwbp_get_hits: 取命中（out 数组, cap 个; *real 返回实际数）。模块无清除命令,
- *    命中在断点生命周期内累计（上限 1024），调用方需按已消费数去重。
- *  rwproc_hwbp_stop: 卸载断点。0 成功；-1 失败。 */
+/* 硬件断点（brk_driver, perf_event 框架）：
+ *  start: 装断点 {pid, addr, type(HW_BP_TYPE_*), len} → *bp_id。
+ *  get_hits: 取命中（out 数组 cap 个，*real 返回实际数）。模块无清除命令，命中在
+ *    断点生命周期内累计，调用方按已消费数去重。
+ *  stop: 卸载断点。 */
 int rwproc_hwbp_start(gg_driver_t *d, pid_t pid, uint64_t addr, int type, int len,
                       uint64_t *bp_id);
 /* 通用批量注册: 驱动内 for_each_thread 枚举进程全部线程并各注册一个断点。
@@ -206,12 +197,11 @@ ssize_t driver_read_ex(gg_driver_t *d, pid_t pid, uint64_t addr, void *buf,
 ssize_t driver_write(gg_driver_t *d, pid_t pid, uint64_t addr, const void *buf, size_t len);
 /* 带 force 的写：force=1 允许驱动翻转只读 PTE（COW 页 / 受限页）。
  *
- * 为什么单独一个函数而不是给 driver_write 加参数：冻线程（freeze.c）每 100ms
- * 调一次写，它必须永远走非 force 路径 —— 冻结本来就只写目标自己写过的页，
- * force 只该由显式请求（gg_write 的 force 参数）触发。
+ * 单独一个函数而不给 driver_write 加参数：冻线程每 100ms 调一次写，必须永远走
+ * 非 force 路径，force 只该由显式请求触发。
  *
- * 风险：本仓库记录过「force 读在这台内核上会 panic」，force 写（改 PTE 为可写）
- * 是否同样危险未验证。只在可承受重启的设备上、单独一次调用里用。 */
+ * 风险：「force 读在这台内核上会 panic」有记录，force 写是否同样危险未验证。
+ * 只在可承受重启的设备上单独调用。 */
 ssize_t driver_write_force(gg_driver_t *d, pid_t pid, uint64_t addr, const void *buf, size_t len,
                            int force);
 
@@ -224,11 +214,10 @@ int driver_touch_swipe(gg_driver_t *d, uint32_t x1, uint32_t y1,
 
 void driver_close(gg_driver_t *d);
 
-/* 显式重连（KO 卸载/重载/回滚后不需要重启 agentd）：
- * driver_close() → rwproc_attach() → driver_self_test() → anon fd 存活检查。
- * 返回 0 成功；负值 GGERR_* 且 last_error 有明确原因（不静默降级）。
- * 必须在引擎锁内调用；旧会话 pid 保留（下次访问按 pid 惰性重开进程句柄），
- * 已装载的 hwbp 随旧模块实例消失，需要重新 gg_watch set。 */
+/* 显式重连（KO 卸载/重载/回滚后不必重启 agentd）：
+ * close → attach → self_test → anon fd 存活检查。返回 0 成功；负值 GGERR_* 且
+ * last_error 有明确原因。必须在引擎锁内调用；旧会话 pid 保留，已装的 hwbp 随旧
+ * 模块实例消失，需重新 set。 */
 int driver_reconnect(gg_driver_t *d);
 
 /* 状态描述串（供 KERNEL_STATUS 输出） */

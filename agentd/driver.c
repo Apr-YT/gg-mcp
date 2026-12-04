@@ -1,19 +1,11 @@
-/* driver.c — 内核内存驱动抽象层实现（KO 驱动方案）
+/* driver.c — 内核驱动抽象层
  *
- * 只加载 KO 内核驱动（外挂圈子方式：insmod，不依赖 KPM/KPatch-Next）。
+ * 只有一种后端：rwproc33 系 KO（insmod 加载），两个模块各一个 /proc 节点。
+ * 通信是 read(fd, [33B 头][payload])，读内存/写内存/取句柄全走这条；
+ * 装得上就升级成匿名 inode 通道（ioctl），绕开 proc 文件面。
  *
- * 后端：
- *   1) hook 型 KO: 内核 hook process_vm_readv/writev → 用户态直接走
- *      process_vm_readv（内核已接管）→ /proc/<pid>/mem 兜底。
- *   2) dev 型 KO: open /dev 节点 + ioctl(fd, 0x7e1a读/0x7e1b写,
- *      {u32 pid; u32 pad; u64 addr; u64 buf; u64 size})（packed）。
- *   3) qx 型（Aloha 开源 QX9-10）: 隐藏进程持有已删除的设备节点，
- *      经 /proc/<pid>/fd/3 的 st_rdev 重建节点 → open →
- *      ioctl 0x800 init_key / 0x801 读 / 0x802 写 / 0x803 模块基址，
- *      COPY_MEMORY{pid,addr,buffer,size} 自然对齐（非 packed，与 qx-对接.h 一致）。
- *
- * KO 加载：insmod + setenforce 0（若需）；dev 型自动按 /proc/misc 建节点。
- * 版本族容错：文件名版本与模式（如 6.12.*）族匹配，同族补丁任意可加载。
+ * 版本族容错：文件名里的内核版本按族匹配（6.12.*），同族补丁任意可加载。
+ * 协议细节见 docs/engineering/PROTOCOL.md。
  */
 #define _GNU_SOURCE
 
@@ -45,15 +37,6 @@ void log_msg(const char *fmt, ...);
 #include <sys/uio.h>
 #endif
 
-/* 死代码已于 2026-10-23 清掉（原来这里有三个无调用结构体）：
- *   ko_ioctl_req_t   —— dev 型 KO 的 ioctl 请求（0x7e1a/0x7e1b）
- *   qx_copy_memory_t / qx_module_base_t —— qx 型（0x800–0x803 ioctl）
- * dev / qx / hook 三型通道在 2026-10-21 整体删除，只剩 rwproc33 一种后端
- * （proc read 33B 头协议，见 RWPROC33_ADAPTER.md）。这三个结构体一直没人调用，
- * 留着只会让人以为还有别的后端。需要时从本文件 2026-10-23 之前的 git 历史恢复，
- * 协议细节见 docs/engineering/PROTOCOL.md §2.3 与 DRIVER_MATRIX.md §6。
- */
-
 static int64_t drv_now_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -65,24 +48,20 @@ static void set_err(gg_driver_t *d, const char *msg) {
     d->last_error_at = drv_now_ms();
 }
 
-/* 成功路径清空错误：一次失败之后只要有任意成功调用，就说明当前通道是好的，
- * 不该继续把旧错误挂在 kernel_status 里误导排查（2026-11-28 被一条陈旧
- * cmd=5 ENOSPC 带偏过）。调用方如需跨成功保留错误，自行 save/restore
- * （如 rwproc_attach 的 mem_err）。 */
+/* 成功路径清空错误：一次失败后只要有成功调用，就说明通道是好的，
+ * 别让旧错误继续挂在 kernel_status 里误导排查。需要跨成功保留的调用方
+ * 自己 save/restore（如 rwproc_attach 的 mem_err）。 */
 static void clear_err(gg_driver_t *d) {
     d->last_error[0] = 0;
     d->last_error_at = 0;
 }
 
-
-/* ---------- rwproc33 型后端（abcz316/rwProcMem33, proc read 33B 头协议） ----------
- * 协议（见 docs/engineering/RWPROC33_ADAPTER.md + 上游源码）:
- *   read(fd, buf, 33 + data_size):
- *     头(33B packed {cmd,p1,p2,p3,buf_size}) 在 buf[0..32], 数据区在 buf[33..]
- *     read() 返回值 = 操作结果长度；负值 = -errno
- *     读内存: 结果数据写回 buf+33；OPEN_PROCESS/INST_HWBP: 句柄写回 buf+33
- *     读写默认 is_force=1（临时改 PTE 强制读写, 不检查映射权限）
- *  引擎所有操作在 g_eng.mtx 下串行, 静态缓冲安全。 */
+/* ---------- rwproc33 后端（proc read，33B 头协议） ----------
+ *   read(fd, buf, 33 + size)：
+ *     buf[0..32] 是 packed 头 {cmd, p1, p2, p3, buf_size}
+ *     返回值 = 结果长度，负值 = -errno
+ *     读内存：数据回写在 buf+33；OPEN_PROCESS / INST_HWBP：句柄回写 buf+33
+ *   引擎所有操作在 g_eng.mtx 下串行，静态缓冲安全。 */
 
 /* init_device_info（与上游 packed 结构一致, sizeof 1053） */
 typedef struct __attribute__((packed)) rwproc_init_info {
@@ -104,25 +83,19 @@ _Static_assert(sizeof(rwproc_hwbp_regs_t) == 288, "rwproc my_user_pt_regs must b
 
 static uint8_t rwproc_buf[RWPROC_HDR_SZ + RWPROC_MAX_IO];
 
-/* ⚠️ rwproc_buf 是**进程级共享**缓冲，不是每次调用一份。三处并发调用它：
- *   1) 搜索 worker 线程池（search.c 的 search_worker_main，N 线程并行 driver_read）；
- *   2) 冻结线程（freeze.c 的 freeze_loop，独立线程调 driver_write，只持 f->mtx，
- *      不在 g_eng.mtx 覆盖范围内）；
- *   3) 主线程的 handler（在 g_eng.mtx 内）。
- * 只有 (3) 之间是串行的。请求写入 → read() → 结果拷出必须在同一临界区，
- * 否则 A 线程刚 read 完还没拷走，B 线程的下一次 memset/read 就把结果覆盖掉：
- * 表现为读到别的地址的数据、句柄错位、搜索命中值对不上。
- * 删掉这把锁不是性能优化，是数据破坏。 */
+/* ⚠️ rwproc_buf 是进程级共享缓冲，三个调用方并发：搜索线程池（N 线程并行
+ * driver_read）、冻结线程（独立，只持 f->mtx）、主线程 handler（在 g_eng.mtx 内）。
+ * 只有 handler 之间串行。写入请求 → read → 拷出必须同一临界区，否则结果会被
+ * 别的线程的下一次请求覆盖：表现为读到别的地址、句柄错位、命中值对不上。
+ * 这把锁不是性能优化点，删了就是数据破坏。 */
 static pthread_mutex_t rwproc_mtx = PTHREAD_MUTEX_INITIALIZER;
 
-/* ---------- 共享内存控制环（驱动 anon_ring.h 的对端） ----------
- * 协议与 ko/rwProcMem33/rwProcMem33Module/rw_driver/anon_ring.h
- * 逐字节一致，改一边必须同步另一边 —— 不同步的表现是 mmap 成功但 magic
- * 校验不过，自动回落 ioctl，功能不坏、环白开。
+/* ---------- 共享内存控制环（对端 ko/.../anon_ring.h） ----------
+ * 协议必须与内核逐字节一致，改一边同步另一边，否则 mmap 成功但 magic 校验
+ * 不过，自动回落 ioctl —— 功能不坏，环白开。
  *
- * 它解决的是**足迹**，不是速度：现有 ioctl 路径本来就只 copy_from_user
- * 33 字节头，payload 一直是在用户缓冲上直接读写。上环之后请求与结果
- * 完全走内存，数据面上不再产生 ioctl 系统调用。 */
+ * 它省的是足迹不是速度：ioctl 路径本来也只 copy 33 字节头，payload 一直在用户
+ * 缓冲直接读写。上环后数据面不再产生 ioctl 系统调用。 */
 #define GG_RING_MAGIC    0x31474E52u   /* "RNG1" */
 #define GG_RING_VERSION  1u
 #define GG_RING_SLOT_OFF 4096u         /* 头独占第一页，必须与驱动 RING_SLOT_OFF 一致 */
@@ -278,20 +251,16 @@ static void rwproc_ring_destroy(gg_driver_t *d) {
     d->rwproc_ring_size = 0;
 }
 
-/* 通用调用: 往节点 fd 发一个请求。data 为 buf+33 处数据（可 NULL）。
- * 成功返回 read() 结果（>=0）；失败返回 -1 并置 last_error。
+/* 通用调用：往节点 fd 发一个请求。data 为 buf+33 的数据（可 NULL）。
+ * 成功返回 read() 结果（>=0），失败返回 -1 并置 last_error。
  *
- * resp_cap: 期望内核对 buf+33 回写的最大字节数，只影响 read() 的 count。
- *   为什么需要它：read() 的 count 决定内核最多能往用户缓冲区写多少字节，
- *   而请求负载长度（buf_size）与回写长度并不总是相等。OPEN_PROCESS 只发
- *   33 字节头（buf_size=0）却要收回 8 字节 handle —— 若 count 也只给 33，
- *   内核写不进去，随后的 memcpy(buf+33, 8) 取到的是上一次请求的残留数据。
- *   症状：读自身"成功"（残留碰巧有效），读别的进程返回 0 或 EFAULT。
+ * resp_cap：期望内核回写 buf+33 的最大字节数，决定 read() 的 count。它不等于
+ *   请求负载长度 —— OPEN_PROCESS 只发 33 字节头却要收回 8 字节句柄，count 给少了
+ *   内核写不进去，后面 memcpy 拿到的是上一次的残留。
  *
- * out/out_cap: 结果拷出目标，**在锁内完成**。read() 返回 r>0 时拷 r 字节；
- *   r==0（OPEN_PROCESS / INST_HWBP / HIT_COUNT 这类"成功但不报长度"的命令）
- *   拷 out_cap 字节。r 超过 out_cap 视为协议错位，直接判失败而不是截断 ——
- *   截断会把一次驱动异常伪装成"部分成功"。 */
+ * out/out_cap：结果拷出目标，在锁内完成。r>0 拷 r 字节；r==0（OPEN_PROCESS /
+ *   INST_HWBP / HIT_COUNT 这类不报长度的命令）拷 out_cap 字节。r>out_cap 判失败
+ *   不截断 —— 截断会把驱动异常伪装成"部分成功"。 */
 static ssize_t rwproc_call_ex(gg_driver_t *d, int fd, char cmd,
                               uint64_t p1, uint64_t p2, uint64_t p3,
                               const void *data, size_t data_size, size_t resp_cap,
@@ -299,10 +268,8 @@ static ssize_t rwproc_call_ex(gg_driver_t *d, int fd, char cmd,
     if (fd < 0) { set_err(d, "rwproc node not open"); return -1; }
     /* 内存模块若有匿名通道，命令改走 ioctl —— 只对 mem fd 生效，
      * 断点模块（rwproc_bp_fd）仍走 proc read，两个 fd 不能混用。 */
-    /* 两个模块各有一个匿名 fd，必须按 fd 归属取**同一个**：
-     * 之前这里写成 `anon_fd = use_anon ? rwproc_anon_fd : -1`，对断点模块
-     * 会拿内存模块的 fd —— 表现为 GET_NUM_BRPS 得到 -14（那是内存模块
-     * READ_PROCESS_MEMORY 对空句柄的返回值），排查了两轮。 */
+    /* 两个模块各有一个匿名 fd，按 fd 归属取同一个：写成 use_anon 会让断点模块
+     * 拿到内存模块的 fd（GET_NUM_BRPS 回 -14 就是这么来的）。 */
     int anon_fd = -1;
     if (fd >= 0) {
         if (d->rwproc_anon_fd >= 0 && fd == d->rwproc_anon_fd)
@@ -322,14 +289,12 @@ static ssize_t rwproc_call_ex(gg_driver_t *d, int fd, char cmd,
     ssize_t r;
     pthread_mutex_lock(&rwproc_mtx);
 
-    /* 结果数据源：环路径在共享页的 payload 区，其余在 rwproc_buf+33。
-     * 环只服务内存模块，装不下的请求自动回落 —— payload 区按 RWPROC_MAX_IO 开。
+    /* 结果源：环路径在共享页 payload 区，其余在 rwproc_buf+33。环只服务内存
+     * 模块，装不下的请求自动回落；payload 区按 RWPROC_MAX_IO 开。
      *
-     * ★必须用 `anon_fd == d->rwproc_anon_fd` 判断归属，不能用 use_anon：
-     *   use_anon 对断点模块同样为真，那样 bp 的命令会发到内存模块的环上，
-     *   而两套命令码语义完全不同（RWBP_OPEN_PROCESS=1 vs RWPROC_INIT_DEVICE_INFO=1）
-     *   —— 等于让内核拿 bp 命令去跑初始化。同一个 fd 归属坑在下面 anon_fd
-     *   的注释里已经记过一次（GET_NUM_BRPS 拿到 -14），别重演。 */
+     * ★必须用 anon_fd == d->rwproc_anon_fd 判归属，不能用 use_anon ——
+     * 断点模块 use_anon 也为真，那样 bp 命令会发到内存模块的环上，而两套命令码
+     * 语义完全不同（BC_OPEN_PROCESS=2 vs MC_INIT_DEVICE_INFO=3）。 */
     const uint8_t *res_src = rwproc_buf + RWPROC_HDR_SZ;
     /* 尺寸不用再判：data_size 在函数入口已挡掉 >RWPROC_MAX_IO，resp_cap 上面
      * 已 clamp 到同一个上限，而环的 payload 区正是按 RWPROC_MAX_IO 开的。 */
@@ -341,11 +306,9 @@ static ssize_t rwproc_call_ex(gg_driver_t *d, int fd, char cmd,
          * 256KB 的 memset。 */
         r = rwproc_ring_submit(d, cmd, p1, p2, p3, data, data_size);
         if (r == -2) {
-            /* 环已不可信：内核线程可能还在处理超时的那笔请求，此时复用环
-             * 会在同一个 seq 上拿到**旧命令的结果**（协议第 6 条，anon_ring.h）。
-             * munmap 走驱动 vm_close → kthread_stop，会阻塞到旧请求做完
-             * （有界，与 ioctl 阻塞等命令完成同一量级），之后本进程内所有
-             * 命令回落 ioctl，直到下次重连（rwproc_try_anon → ring_setup）。 */
+            /* 环已不可信：内核线程可能还在处理超时那笔，复用会在同一 seq 上拿到
+             * 旧命令的结果。munmap 走驱动 vm_close → kthread_stop，阻塞到旧请求做完
+             * （有界），之后本进程内全部回落 ioctl。 */
             rwproc_ring_destroy(d);
             log_msg("ring: stalled (%s) — 已拆除, 数据面回落 ioctl",
                     d->last_error);
@@ -363,11 +326,9 @@ static ssize_t rwproc_call_ex(gg_driver_t *d, int fd, char cmd,
         req->buf_size = data_size;
         if (data && data_size) memcpy(rwproc_buf + RWPROC_HDR_SZ, data, data_size);
         if (use_anon) {
-            /* 匿名 inode 通道：arg 指向 [33B 头][payload]，语义与 proc 的 read()
-             * 完全一致 —— 只是换了系统调用，报文布局不动。
-             * cmd 必须传**本次请求可用的缓冲区总长度 rd**，不是固定的头长度：
-             * 驱动侧用它做 `buf_size > size - 头` 的回绕安全比较（与 proc 路径
-             * 同一条判据）。传死 33 会让带 payload 的命令在驱动侧直接 -EINVAL。 */
+            /* 匿名通道：arg 指向 [33B 头][payload]，语义与 proc read() 一致，只换
+             * 系统调用。cmd 传本次可用的缓冲区总长 rd，不是固定 33 —— 驱动用它做
+             * buf_size > size-头 的回绕比较，传死 33 会让带 payload 的命令直接 -EINVAL。 */
             r = ioctl(anon_fd, (unsigned long)rd, rwproc_buf);
         } else {
             r = read(fd, rwproc_buf, rd);
@@ -397,17 +358,12 @@ static ssize_t rwproc_call_ex(gg_driver_t *d, int fd, char cmd,
         return -1;
     }
     if (out) {
-        /* n 的语义：read()/ioctl() 返回「内核回写了多少字节」（含 32 位头之后的
-         * payload 长度）。**这条约定只对"回写类"命令成立。**
+        /* n 的语义是「内核回写了多少字节」，只对回写类命令成立。
          *
-         * 少数命令的返回值是**标量本身**而不是长度 —— 典型是
-         * MC_ANON_GET_FD：驱动直接返回 fd 号。这时 fd=12 而调用方
-         * out_cap=4，就会误报 "result overflow: got 12, cap 4"，错误文案完全
-         * 指不到真正原因。这类命令必须用 rwproc_call()（out=NULL，返回值即标量）。
-         *
-         * 护栏：tests/unit/check_scalar_cmd.py 会扫描本文件的调用点，发现
-         * 标量命令走了 call_ex 就直接失败。新增同类命令时把宏名加进那边的
-         * SCALAR_CMDS 列表。 */
+         * 少数命令返回的是标量本身（典型 MC_ANON_GET_FD 直接回 fd 号）：fd=12 而
+         * out_cap=4 会误报 "result overflow"，文案指不到真因。这类命令必须走
+         * rwproc_call()（out=NULL，返回值即标量）。护栏 tests/unit/check_scalar_cmd.py
+         * 会扫本文件的调用点，新命令记得加进那边的 SCALAR_CMDS。 */
         size_t n = (r > 0) ? (size_t)r : out_cap;
         if (n > out_cap) {
             snprintf(d->last_error, sizeof(d->last_error),
@@ -436,27 +392,21 @@ static ssize_t rwproc_call(gg_driver_t *d, int fd, char cmd,
 
 /* 探测一个已打开的节点属于哪个模块。
  *
- * 判据：GET_NUM_BRPS(cmd=3)。
- *   断点模块：cmd3 = 取执行断点槽数，read 返回正数（ARM64 实测 6）。
- *   内存模块：cmd3 = READ_PROCESS_MEMORY，p1=0 是空句柄 → 返回 -1/-14。
- * 只用这一条：内存模块的 cmd4 是 WRITE_PROCESS_MEMORY、cmd5 是 CLOSE_PROCESS，
- * 拿它们试探会在真正的硬件断点上写用户内存 / put_pid。
+ * 判据只有一条：GET_NUM_BRPS(cmd=3)。
+ *   断点模块：cmd3 取执行断点槽数，返回正数（ARM64 实测 6）。
+ *   内存模块：cmd3 是 READ_PROCESS_MEMORY，空句柄 → -1/-14。
+ * 不拿别的命令试探：内存模块 cmd4/cmd5 是写内存和 CLOSE_PROCESS，
+ * 在真断点上试会写用户内存、put_pid。
  *
- * 为什么必须做这个探测：bp 节点一旦错指到内存模块，hwbp 探测会拿到 -1，
- * 而 -1 和「0 起始枚举的旧模块」表现一模一样，排查方向直接被带偏
- * （AGENTS 第 25 条就是这么误判的）。
+ * 必须探测：bp 节点错指到内存模块时 hwbp 会拿到 -1，而 -1 与"0 起始枚举的旧
+ * 模块"表现一样，排查方向直接被带偏。
  *
- * 返回 RWPROC_KIND_*；read 异常（含 -EFAULT）一律按内存模块处理 —— 断点模块
- * 在这条命令上不会失败，把异常归给内存模块只会让 bp 侧继续找下一个候选。
+ * 返回 RWPROC_KIND_*；read 异常一律按内存模块处理 —— 断点模块在这条命令上不会
+ * 失败，归给内存模块只会让 bp 侧继续找下一个候选。
  *
- * ★与匿名通道的 magic 无关，别"顺手同步"（2026-11-28 核对）：
- *   本函数只在 /proc 节点 fd 上执行，而 /proc 路径的 read 不校验 magic
- *   （magic 只存在于 anon_channel_ioctl）。驱动把断点模块的 magic 从 "AFEI"
- *   改成 "NOVA" 不影响这里的判据与错误码 —— 节点类型错了仍然是
- *   「cmd=3 返回 -1/-14」，不会变成 -EINVAL。
- *   判据成立的前提是 hdr 全零：mem 的 cmd3 是 READ_PROCESS_MEMORY，空句柄
- *   必然失败；就算将来 handle 有效，buf_size=0 时它也只会返回 0（回写 0 字节），
- *   而 0 不满足 r>0。改这条命令的探测语义前先保住这两个前提。 */
+ * 与匿名通道的 magic 无关：本函数只在 /proc 节点 fd 上跑，那条路径不校验 magic。
+ * 判据成立的前提是 hdr 全零：空句柄必失败；就算句柄有效，buf_size=0 时也只会
+ * 返回 0，而 0 不满足 r>0。 */
 static int rwproc_node_kind(int fd) {
     unsigned char buf[RWPROC_HDR_SZ];
     memset(buf, 0, sizeof(buf));
@@ -478,10 +428,9 @@ static int rwproc_open_node(gg_driver_t *d, const char *key, int want_kind) {
         snprintf(path, sizeof(path), "/proc/%s/%s", key, key);
         int fd = open(path, O_RDWR);
         if (fd < 0) {
-            /* 报错进日志、也随 gg_kernel_status 回客户端：不能带真实 path，
-             * 它就是 /proc/<key>/<key>。
-             * 措辞要带节点种类：断点节点缺失是常见状态（模块没加载），
-             * 写成通用文案会被当成内存节点也挂了，排错方向直接跑偏。 */
+            /* 报错要进日志也回客户端，但不能带真实 path（就是 /proc/<key>/<key>）。
+             * 措辞要点明节点种类：断点节点缺失是常态（模块没加载），写成通用文案
+             * 会被当成内存节点也挂了。 */
             snprintf(d->last_error, sizeof(d->last_error),
                      "open %s node /proc/<key>/<key> failed: %s", want,
                      strerror(errno));
@@ -531,15 +480,11 @@ static int rwproc_open_node(gg_driver_t *d, const char *key, int want_kind) {
 static int rwproc_init_device_info(gg_driver_t *d, int fd) {
     rwproc_init_info_t info;
     memset(&info, 0, sizeof(info));
-    /* pid 必须是**调用线程**的 tid，不能是 getpid()：
-     * 驱动 OnCmdInitDeviceInfo → init_task_pid_offset(pid, tgid) 会拿 current
-     * 的 task_struct 里相邻的 (pid, tgid) 字段去和这两个值比对。agentd 的
-     * 命令都在每连接的 pthread 上执行，那里 current->pid == tid != tgid ——
-     * 传 getpid() 永远匹配不上，INIT 返回 -ENOENT。
-     * 表现（2026-11-27 真机）：进程启动时主线程 INIT 成功（tid==pid），之后
-     * 内核侧偏移已缓存所以健康通道重连也过；但"进程先起、KO 后加载"时重连跑在
-     * 连接线程且偏移未初始化 → 每次都 -ENOENT，只能重启 agentd。
-     * 传 gettid() 在主线程上与原行为完全等价（tid==pid），在 pthread 上才正确。 */
+    /* pid 必须是**调用线程**的 tid，不能是 getpid()：驱动 INIT 拿 current 的
+     * task_struct 里相邻的 (pid, tgid) 去比对，而命令都跑在每连接的 pthread 上
+     * （current->pid == tid != tgid），传 getpid() 永远匹配不上，INIT 回 -ENOENT。
+     * 症状：进程先起、KO 后加载时，重连跑在连接线程且偏移未初始化 → 每次都
+     * -ENOENT，只能重启 agentd。主线程上 tid==pid，与原行为等价。 */
     info.pid = (int)gettid();
     info.tgid = (int)getpid();
     char comm[17] = "";
@@ -609,10 +554,9 @@ int rwproc_attach(gg_driver_t *d) {
     /* 3.5) 升级到匿名通道（失败则继续用 proc read，功能不受影响） */
     rwproc_try_anon(d);
 
-    /* 4) 触发内核模块隐藏（CMD_HIDE_KERNEL_MODULE=13）:
-     *    模块内 list_del(modules 链表) + kobject_del(/sys/module)，
-     *    /proc/modules 与 /sys/module 立即消失。失败不致命（节点已开，
-     *    fd 引用仍在，功能不受影响）。 */
+    /* 4) 触发模块隐藏（MC_HIDE_MODULE）：list_del(modules) + kobject_del，
+     *    /proc/modules 与 /sys/module 立即消失。失败不致命 —— 节点已开，
+     *    fd 引用还在，功能不受影响。 */
     {
         ssize_t hr = rwproc_call(d, d->rwproc_mem_fd, MC_HIDE_MODULE,
                                  0, 0, 0, NULL, 0);
@@ -633,15 +577,14 @@ int rwproc_attach(gg_driver_t *d) {
     return 0;
 }
 
-/* 通过 proc 通道在当前进程装一个匿名 inode fd（驱动侧 CMD_ANON_GET_FD=14）。
+/* 在当前进程装一个匿名 inode fd（驱动 MC_ANON_GET_FD）。
  *
- * 为什么必须在"用户态触发"的路径里做：fd_install() 装的是**发起该系统调用
- * 的进程**的 fd 表；在模块 init 里装只会落到 insmod 进程，insmod 一退就没了。
- * 所以 proc 通道是必须保留的引导入口 —— 这也是"纯匿名、节点不建"做不到的原因。
+ * 必须在用户态触发的路径里做：fd_install() 装的是发起系统调用的进程的 fd 表，
+ * 在模块 init 里装只会落到 insmod 进程，insmod 一退就没了。所以 proc 通道是
+ * 必须保留的引导入口。
  *
- * 用 rwproc_call（out=NULL）而不是 rwproc_call_ex：驱动的返回值就是 fd 号，
- * 而 call_ex 的 out 长度校验会把 "r=fd号" 当成回写长度，fd 号大一点就误报溢出。
- * 失败不致命 —— proc 通道继续可用。 */
+ * 用 rwproc_call（out=NULL）：返回值就是 fd 号，call_ex 的长度校验会把它当成
+ * 回写长度，fd 号大一点就误报溢出。失败不致命，proc 通道继续可用。 */
 /* 把一个 proc fd 升级成匿名通道 fd（成功则关掉原 proc fd）。
  * 失败返回 -1 —— 调用方保持原 proc fd，功能不受影响。 */
 static int rwproc_anon_upgrade(gg_driver_t *d, int fd, char cmd, const char *what) {
@@ -733,10 +676,9 @@ static ssize_t rwproc_write_mem(gg_driver_t *d, pid_t pid, uint64_t addr,
 }
 
 /* ---------- GG-TOUCH 内核虚拟触摸（已下线） ----------
- * 驱动从未实现 TAP/SWIPE；原占用 15/16，且 15 与 UNHIDE 撞号——发 15 会
- * 恢复模块可见性，副作用与意图相反。命令号重排时两个号位已永久释放，
- * agentd 不再有对应常量。保留函数签名供上层调用，恒返回 -1。
- * 若将来真要在驱动实现，需重新分配质数号位并同步内核枚举。 */
+ * 驱动从未实现 TAP/SWIPE，原占 15/16 且 15 与 UNHIDE 撞号。命令号重排后两个号位
+ * 永久释放，agentd 不再有对应常量。保留签名供上层调用，恒返回 -1。
+ * 要真做的话见 docs/engineering/GG-GHOST.md。 */
 int driver_touch_tap(gg_driver_t *d, uint32_t x, uint32_t y, uint32_t hold_ms) {
     (void)x; (void)y; (void)hold_ms;
     set_err(d, "GG-TOUCH unavailable: driver does not implement TAP; command slot retired");
@@ -816,10 +758,9 @@ int rwproc_hwbp_get_hits(gg_driver_t *d, uint64_t bp_id,
     if (d->rwproc_bp_fd < 0) return -1;
     if (real) *real = 0;
     if (flags) *flags = 0;
-    /* 命中数（模块返回 {hit_total_count, hit_item_arr_count, status_flags}）。
-     * 第三项是 2026-11-27 新增的降级标志；模块按 hdr->buf_size 截断回写，
-     * 所以这里必须把 buf_size 也开到 24 —— 只开 16 会拿不到 flags，
-     * 开 24 而模块是老版本时它只回写 16（现在这版模块才回 24）。 */
+    /* 命中数 {hit_total, hit_item_cnt, status_flags}。第三项是降级标志，模块按
+     * hdr->buf_size 截断回写，所以 buf_size 必须开到 24 —— 只开 16 拿不到 flags；
+     * 开 24 而模块是老版本时它只回 16。 */
     uint64_t counts[3] = {0, 0, 0};
     ssize_t r = rwproc_call_ex(d, d->rwproc_bp_fd, BC_HIT_COUNT,
                                bp_id, 0, 0, NULL, sizeof(counts), sizeof(counts),
@@ -831,11 +772,9 @@ int rwproc_hwbp_get_hits(gg_driver_t *d, uint64_t bp_id,
     int take = (int)(avail < (uint64_t)cap ? avail : (uint64_t)cap);
     if (take <= 0) return 0;
     size_t bytes = (size_t)take * sizeof(rwproc_hwbp_hit_item_t);
-    /* data_size 必须是 bytes，不能是 0：模块端读的是 hdr->buf_size
-     * （`size_t size = hdr->buf_size; if (size < sizeof(HWBP_HIT_ITEM)) return -EINVAL;`），
-     * 而 resp_cap 只决定用户态 read() 的 count，不写进协议头。
-     * 原来这里传 0 → 每命中一次 DETAIL 都 EINVAL → watch_poll 永远 0 条，
-     * 表现是「断点注册成功但 hits 恒为 0」。内容不需要下发，所以 data 仍传 NULL。 */
+    /* data_size 必须是 bytes，不能是 0：模块读的是 hdr->buf_size，小于
+     * sizeof(HWBP_HIT_ITEM) 直接 -EINVAL；resp_cap 只决定 read() 的 count，不写进
+     * 协议头。传 0 的症状是"断点注册成功但 hits 恒为 0"。内容不需要下发，data 传 NULL。 */
     ssize_t r2 = rwproc_call_ex(d, d->rwproc_bp_fd, BC_HIT_DETAIL,
                                 bp_id, 0, 0, NULL, bytes, bytes, out, bytes);
     if (r2 < 0) return -1;
@@ -850,21 +789,16 @@ int rwproc_hwbp_stop(gg_driver_t *d, uint64_t bp_id) {
     return 0;
 }
 
-/* 解除模块隐身 —— 让 rmmod 重新可用。
+/* 解除模块隐身，让 rmmod 重新可用。
  *
- * 两个内核模块都开了 CONFIG_HIDE_BY_DEFAULT：init 里 list_del_init 把模块
- * 从内核 module 链表摘掉，于是 rmmod 永远报 "module not found"、module_exit
- * 永不执行、/proc 节点永久残留。模块里本来就实现了「逃生舱」命令
- * （内存 MC_UNHIDE_MODULE=47 / 断点 BC_UNHIDE_MODULE=41）：重新 kobject_add
- * + list_add 挂回链表。
+ * 两个模块都开了 CONFIG_HIDE_BY_DEFAULT：init 里 list_del_init 把模块从 module
+ * 链表摘掉，于是 rmmod 永远 "module not found"、module_exit 不执行、/proc 节点
+ * 永久残留。模块内置逃生舱命令（内存 MC_UNHIDE_MODULE / 断点 BC_UNHIDE_MODULE）
+ * 会 kobject_add + list_add 挂回链表。
  *
- * 这个封装把两个命令统一起来，并区分成功/失败：
- *   0  = 已恢复可见，可以 rmmod
- *   <0 = 失败（节点没开、命令不被支持、模块本来就没藏）
- *
- * 注意：解除隐身是**半程**操作 —— 之后还需要用户在设备上执行 rmmod，
- * 且 rmmod 之前应先停掉 agentd（否则 /proc 节点被占用）。
- */
+ * 返回 0 = 已恢复可见可 rmmod；<0 = 失败（节点没开、命令不支持、本来就没藏）。
+ * 注意这是半程操作：之后仍要手动 rmmod，且 rmmod 前应先停 agentd，
+ * 否则 /proc 节点被占用。 */
 int rwproc_module_unhide(gg_driver_t *d, int which) {
     /* which: 0=内存模块 1=断点模块 */
     if (which == 1) {
@@ -879,10 +813,9 @@ int rwproc_module_unhide(gg_driver_t *d, int which) {
     return r < 0 ? -1 : 0;
 }
 
-/* 通用批量注册（全线程）：用户态枚举 /proc/<pid>/task，逐线程走
- * OPEN→INST→CLOSE。驱动侧 CMD 13 已于 2026-11-27 下线（恒 -EOPNOTSUPP：
- * 其实现依赖 group_leader/next_thread inline，布局漂移时会崩），不要再改回驱动内枚举。
- * 不依赖用户态枚举线程, 新线程/线程数超上限由调用方兜底。 */
+/* 批量注册全线程：用户态枚举 /proc/<pid>/task，逐线程走 OPEN→INST→CLOSE。
+ * 驱动侧 CMD 13 已下线（恒 -EOPNOTSUPP，其实现依赖 group_leader/next_thread
+ * inline，布局漂移会崩），不要再改回驱动内枚举。 */
 int rwproc_hwbp_start_all(gg_driver_t *d, pid_t pid, uint64_t addr, int type, int len,
                           uint64_t *ids, int cap, int *count) {
     if (d->rwproc_bp_fd < 0) return -1;
@@ -891,11 +824,8 @@ int rwproc_hwbp_start_all(gg_driver_t *d, pid_t pid, uint64_t addr, int type, in
     if (count) *count = 0;
     if (!ids || cap <= 0) { set_err(d, "rwbp start_all bad args"); return -1; }
 
-    /* 逐线程注册。驱动侧没有 CMD_INST_PROCESS_HWBP_ALL(13) 的实现，
-     * 而 for_each_thread 在内核里遍历线程的锁风险高；这里在用户态枚举
-     * /proc/<pid>/task，对每个线程走一次已验证可靠的 OPEN -> INST -> CLOSE。
-     * perf_event 是 per-task 的，任务切换时硬件槽位自动换装，
-     * 不受每 CPU 断点槽数限制，效果与驱动内批量注册等价。 */
+    /* 逐线程注册。perf_event 是 per-task 的，任务切换时硬件槽位自动换装，
+     * 不受每 CPU 4 槽限制，与驱动内批量注册等价。 */
     char dir[64];
     snprintf(dir, sizeof(dir), "/proc/%d/task", (int)pid);
     DIR *dp = opendir(dir);
@@ -938,26 +868,18 @@ int driver_self_test(gg_driver_t *d) {
      * 真实加载（节点在、ioctl 注册、数据可读），名字无关。 */
     d->ko_loaded = 0;
 
-    /* rwproc33 型: 打开自身进程句柄 + 读回环自检。
+    /* rwproc33 型：打开自身进程句柄 + 读回环自检。
      *
-     * ⚠️ 这个自检**不能当硬门禁**（2026-10-22 真机）：
-     *   同一台设备、同一个 KO（build/ko/_dev/rwProcMem_gki.ko，307KB 修复版），
-     *   干净重启后第一次跑 `channel OK`，之后再启动几次就变成
-     *   `data r=4 0x0, stack r=4 0x0`（读成功、内容全 0）——
-     *   HEAD 版和拆分版的二进制都复现，与代码无关。
-     *   而同一时刻读**目标进程**完全正常（systemui/phone 搜索拿到 2500 条合理结果）。
-     *
-     *   也就是说：驱动对「目标 == 当前进程」这条路径有缺陷（返回成功但填 0），
-     *   对正常跨进程读没有影响。拿它判死整条通道，等于让一个自检缺陷把
-     *   内存读写/搜索/冻结全废掉 —— 得不偿失。
+     * ⚠️ 自检不能当硬门禁：同一台设备同一个 KO，干净重启后第一次是 OK，之后会
+     * 出现"读成功但内容全 0"（驱动对「目标 == 当前进程」这条路径有缺陷），而同
+     * 一时刻读目标进程完全正常。拿它判死整条通道，等于让自检缺陷把内存读写、
+     * 搜索、冻结全废掉。
      *
      * 现在的口径：
-     *   读到期望值          -> 通道 OK（正常路径）
-     *   读成功但值不对      -> 通道按可用处理，但留 WARN（真问题，别让它静默）
-     *   读失败 / 打不开句柄 -> 仍判不可用（那才是真的不通）
-     *
-     * 依据"节点能打开 + CMD_INIT_DEVICE_INFO 成功"这两条硬事实：attach 阶段
-     * 已经跑过 INIT，走到这里说明驱动活着。 */
+     *   读到期望值     → 通道 OK
+     *   读成功但值不对 → 按可用处理，留 WARN（真问题，别静默）
+     *   读失败/打不开  → 判不可用（那才是真不通）
+     * 依据：节点能打开 + INIT_DEVICE_INFO 成功，attach 阶段已跑过 INIT。 */
     if (d->rwproc_mem_fd >= 0) {
         volatile uint32_t s_stack_magic = 0x5a5a1234u;
         uint32_t back2 = 0;
@@ -1002,19 +924,16 @@ ssize_t driver_read(gg_driver_t *d, pid_t pid, uint64_t addr, void *buf, size_t 
 
 ssize_t driver_read_ex(gg_driver_t *d, pid_t pid, uint64_t addr, void *buf,
                        size_t len, int force) {
-    /* force=1 会让驱动临时改 PTE 去读未驻留/受限页。
-     * 2026-10-22 实测：在 rwProcMem_6.12.69 上对活跃进程（agentd 自身）使用，
-     * 连续两次触发内核崩溃 → 设备重启（uptime 归零、adb 掉线）。
-     * 这与后端注释里"避免与目标进程活跃页竞争导致内核崩溃"的判断一致。
-     * 驱动修好之前一律拒绝并给出原因 —— 比静默忽略或让用户把设备搞崩都好。 */
+    /* force=1 让驱动临时改 PTE 去读未驻留/受限页。实测对活跃进程使用会触发内核
+     * 崩溃并重启设备，与"避免和目标进程活跃页竞争"的判断一致。驱动修好之前
+     * 一律拒绝并说明原因。 */
     if (force) {
         set_err(d, "force=1 disabled: driver force-read panics this kernel; retry with force=0");
         return -1;
     }
-    /* ---- 专用 KO 驱动 (dev/qx/rwproc): 内核通信唯一通道 ----
-     * 驱动 ioctl/节点读失败 → 直接报错返回, 绝不留落到用户态
-     * (裸 process_vm_readv / proc/pid/mem), 避免语义不一致/可被检测的越界读取。
-     * 调用方（搜索引擎等）已按实际返回字节数处理部分读。 */
+    /* ---- 内核通信唯一通道 ----
+     * 节点读失败直接报错，绝不留落到用户态（裸 process_vm_readv / proc/pid/mem），
+     * 避免语义不一致和可被检测的越界读取。调用方按实际返回字节数处理部分读。 */
     {
         if (d->rwproc_mem_fd < 0) {
             set_err(d, "rwproc node not open (attach failed?)");
@@ -1073,18 +992,17 @@ void driver_close(gg_driver_t *d) {    {
     }
 }
 
-/* 显式重连：KO 卸载/重载/回滚之后，agentd 手里的 proc/anon fd 全指向已死 inode，
- * 所有命令失败到进程重启为止。本函数按启动时同一顺序重建整条通道：
- *   driver_close()      —— 幂等：关进程句柄、拆共享环、关两个 fd
- *   rwproc_attach()     —— 开节点 + INIT_DEVICE_INFO + 升级 anon 通道 + 隐藏模块
- *   driver_self_test()  —— 跨进程回环读，验证通道真的通
- *   anon fd 存活检查    —— fcntl(F_GETFD)，确认匿名通道 fd 仍有效
- * 每一步失败都置 state=ST_UNAVAILABLE 并写明确的 last_error —— 不允许"看起来还能用"。
+/* 显式重连：KO 卸载/重载/回滚后，手里的 proc/anon fd 全指向已死 inode，所有
+ * 命令失败到进程重启为止。本函数按启动顺序重建整条通道：
+ *   driver_close()     幂等：关句柄、拆环、关两个 fd
+ *   rwproc_attach()    开节点 + INIT + 升级 anon + 隐藏模块
+ *   driver_self_test() 跨进程回环读
+ *   anon fd 存活检查    fcntl(F_GETFD)
+ * 任一步失败置 ST_UNAVAILABLE 并写明确 last_error，不允许"看起来还能用"。
  *
- * ⚠️ 必须持 g_eng.mtx 调用（会换 fd / 拆环 / 改 state，搜索线程不能并发用旧 fd）。
- * ⚠️ 旧会话的进程句柄会随 driver_close 关闭，但 g_eng.session_pid 保留：下一次
- *    driver_read 会按 pid 惰性重开句柄，所以目标进程还活着时重连后命令直接可用，
- *    不必重新 attach。已装载的 hwbp 属于旧模块实例，重连后要重新 gg_watch set。 */
+ * ⚠️ 必须持 g_eng.mtx 调用（换 fd / 拆环 / 改 state）。
+ * ⚠️ 进程句柄随 driver_close 关闭，但 session_pid 保留，下次 driver_read 惰性重开，
+ *    目标进程还活着就直接可用。已装的 hwbp 属于旧模块实例，需重新 set。 */
 int driver_reconnect(gg_driver_t *d) {
     char old_err[sizeof(d->last_error)];
     snprintf(old_err, sizeof(old_err), "%s", d->last_error);
