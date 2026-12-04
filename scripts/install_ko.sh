@@ -14,6 +14,7 @@ set -e
 DIR=/data/adb/GG-Ghost
 KO_DIR=$DIR/ko
 LOG=$DIR/install_ko.log
+LOADED=$DIR/ko-loaded.txt
 CONF=$DIR/agentd.conf
 
 # 日志里会写环境与加载细节，但**不能出现 key 明文**：
@@ -29,6 +30,27 @@ log() { echo "[install_ko] $1" | tee -a "$LOG"; }
 # 又反推不出 key 本身。
 key_tag() {
     printf '%s' "$1" | md5sum | cut -c1-8
+}
+
+# 记录"这一次真正 insmod 进去的是哪个文件、什么哈希"。
+#
+# 为什么需要它：模块开了 hide_by_default，加载后从 /proc/modules 与 /sys/module
+# 都看不见，唯一能判断"在跑的是哪一份"的迹象是 /proc/<key> 节点存在。而本脚本
+# 看到节点存在就跳过 insmod —— 于是会出现「磁盘上的 .ko 已换成新版，内存里还是
+# 旧版，而脚本全程退出码 0」的假成功（2026-12-05 实际遇到：设备跑 09dfd8f2，
+# 仓库是 ED996D22，部署报成功）。
+#
+# 部署侧（scripts/deploy.ps1 [7/7]）读这个文件，与构建产物哈希比对，才能区分
+# 「换了并生效」与「换了但没生效」。跳过 insmod 时不写，保留上次的真实记录 ——
+# 那正是需要被看出来的状态。
+record_loaded() {
+    _tag="$1"; _file="$2"
+    _sha=$(sha256sum "$_file" 2>/dev/null | cut -d' ' -f1)
+    [ -n "$_sha" ] || return 0
+    printf '%s %s %s %s\n' "$_tag" "$(basename "$_file")" "$_sha" "$(date +%s)" >> "$LOADED" 2>/dev/null || return 0
+    chmod 600 "$LOADED" 2>/dev/null || true
+    # 只留最近 40 条：这是"最近几次实际加载"的流水，不是长期日志
+    tail -n 40 "$LOADED" > "$LOADED.tmp" 2>/dev/null && mv "$LOADED.tmp" "$LOADED" 2>/dev/null || true
 }
 
 # 驱动 proc 节点 key 是运行期 insmod 参数（模块里已无编译期默认值）。
@@ -170,6 +192,11 @@ for ko in $KOS; do
     set -e
     if [ $rc -eq 0 ]; then
         log "加载成功: $name"
+        # 记下这次真正载入的指纹（供 deploy.ps1 判断内存版本，见 record_loaded 注释）
+        case "$name" in
+            rw-driver*)  record_loaded mem "$ko" ;;
+            brk-driver*) record_loaded brk "$ko" ;;
+        esac
     elif echo "$err" | grep -qi "exists"; then
         # 兜底分支：理论上走不到 —— 隐藏模块已从 module 链表摘掉，重复 insmod
         # 不会给 EEXIST（那正是本文件改成主动探测的原因）。真落到这里说明

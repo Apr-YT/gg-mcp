@@ -1,4 +1,4 @@
-﻿# ================= 部署编排（PC 侧 PowerShell，KO 驱动方案）=================
+# ================= 部署编排（PC 侧 PowerShell，KO 驱动方案）=================
 # 用法:
 #   pwsh -File scripts\deploy.ps1 [-Serial <设备>] [-SkipKo]
 #   pwsh -File scripts\deploy.ps1 -NKMem <hex> -NKBRK <hex>
@@ -350,6 +350,77 @@ try {
     Write-Host "  已清理中转目录 $TmpDir"
 } catch {
     Write-Host "  警告: 清理 $TmpDir 失败：$($_.Exception.Message)" -ForegroundColor DarkYellow
+}
+
+# 7) 部署自证：磁盘换了 ≠ 内存换了。
+#    模块开了 hide_by_default，加载后 /proc/modules 与 /sys/module 都看不见；而
+#    install_ko.sh 看到 /proc/<key> 节点存在就跳过 insmod。两者叠加的结果是
+#    「磁盘上是新版、内存里跑的还是旧版、整个脚本退出码 0」的假成功
+#    （2026-12-05 实测：设备跑 09dfd8f2，仓库是 ED996D22，部署报了成功）。
+#    只看退出码的部署等于没验，所以这里用三方对账：构建产物 / 设备磁盘 / 实际载入指纹。
+Write-Host "[7/7] 部署自证（磁盘 vs 内存）" -ForegroundColor Yellow
+
+function Get-DevSha([string]$Path) {
+    try { $o = @(Adb-Sh "su -c ""sha256sum $Path 2>/dev/null""") } catch { return "" }
+    if (-not $o -or -not $o[0]) { return "" }
+    return (($o[0] -split '\s+')[0]).ToLower()
+}
+
+$loadedLines = @()
+try { $loadedLines = @(Adb-Sh "su -c ""cat $DevDir/ko-loaded.txt 2>/dev/null""") } catch { $loadedLines = @() }
+
+$selfCheckFail = 0
+foreach ($pair in @(@{ Tag = "mem"; Pat = 'rw-driver_*.ko'; Dev = 'rw-driver.ko' },
+                    @{ Tag = "brk"; Pat = 'brk-driver_*.ko'; Dev = 'brk-driver.ko' })) {
+    $tag = $pair.Tag
+    $b = Get-ChildItem "$Root\build\ko_built" -Filter $pair.Pat -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $b) { Write-Host "  [WARN] $tag : build\ko_built 里没有 $($pair.Pat)，跳过" -ForegroundColor DarkYellow; continue }
+    $builtSha = (Get-FileHash $b.FullName -Algorithm SHA256).Hash.ToLower()
+
+    # 磁盘
+    $diskSha = Get-DevSha "$DevDir/ko/$($pair.Dev)"
+    if ($diskSha -eq $builtSha) {
+        Write-Host ("  [OK]   {0} 磁盘 == 构建 ({1}...)" -f $tag, $builtSha.Substring(0,12)) -ForegroundColor Green
+    } elseif (-not $diskSha) {
+        Write-Host ("  [FAIL] {0} 磁盘读不到 $($pair.Dev)" -f $tag) -ForegroundColor Red; $selfCheckFail++
+    } else {
+        Write-Host ("  [FAIL] {0} 磁盘 = {1}... != 构建 {2}..." -f $tag, $diskSha.Substring(0,12), $builtSha.Substring(0,12)) -ForegroundColor Red; $selfCheckFail++
+    }
+
+    # 内存（取最后一次真实 insmod 的指纹；跳过 insmod 时不追加，所以旧记录正是真相）
+    $memSha = ""
+    foreach ($line in $loadedLines) {
+        $p = @($line -split '\s+' | Where-Object { $_ })
+        if ($p.Count -ge 3 -and $p[0] -eq $tag) { $memSha = $p[2].ToLower() }
+    }
+    if (-not $memSha) {
+        Write-Host ("  [WARN] {0} 内存版本无法确认（设备上还没有 ko-loaded.txt 记录；" -f $tag) -ForegroundColor DarkYellow
+        Write-Host  ("         加载脚本是旧版，或本次未真正 insmod。下次部署后可自证。" ) -ForegroundColor DarkYellow
+    } elseif ($memSha -eq $builtSha) {
+        Write-Host ("  [OK]   {0} 内存 == 构建 ({1}...)" -f $tag, $memSha.Substring(0,12)) -ForegroundColor Green
+    } else {
+        Write-Host ("  [FAIL] {0} 内存 = {1}... != 构建 {2}..." -f $tag, $memSha.Substring(0,12), $builtSha.Substring(0,12)) -ForegroundColor Red
+        $selfCheckFail++
+    }
+}
+
+# 驱动自检：agentd 起来且通道能用
+$drvOk = $false
+try {
+    $tailLog = @(Adb-Sh "su -c ""tail -n 60 $DevDir/agentd.log""")
+    if (($tailLog -join "`n") -match "driver self-test: channel OK") { $drvOk = $true }
+} catch { $drvOk = $false }
+if ($drvOk) { Write-Host "  [OK]   agentd 自检 driver self-test: channel OK" -ForegroundColor Green }
+else { Write-Host "  [FAIL] agentd 日志里没有 driver self-test: channel OK" -ForegroundColor Red; $selfCheckFail++ }
+
+Write-Host ""
+if ($selfCheckFail -gt 0) {
+    Write-Host ("  [FAIL] 部署未闭环：{0} 项不一致。" -f $selfCheckFail) -ForegroundColor Red
+    Write-Host "         文件已推到设备，问题在内存里那份没换。二选一：" -ForegroundColor DarkYellow
+    Write-Host "           reboot（开机脚本 ko-boot.sh 会加载新的），或" -ForegroundColor DarkYellow
+    Write-Host "           停 agentd → gg_module_unhide → rmmod 两个模块 → 重跑本脚本" -ForegroundColor DarkYellow
+} else {
+    Write-Host "  [OK]   磁盘、内存、驱动自检三者一致" -ForegroundColor Green
 }
 
 Write-Host ""

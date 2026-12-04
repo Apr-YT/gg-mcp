@@ -24,6 +24,10 @@
 D=/data/adb/GG-Ghost
 LOG=$D/ko-boot.log
 CONF=$D/agentd.conf
+# 实际载入的模块指纹（tag file sha256 epoch），由本脚本与 install_ko.sh 共同追加。
+# deploy.ps1 读它判断「内存里跑的是不是仓库那份」——节点已存在时两处都会跳过
+# insmod，磁盘换了内存没换而脚本照常报成功，只有这个文件能把那种状态暴露出来。
+LOADED=$D/ko-loaded.txt
 
 # 等用户态起来：模块本身不依赖用户态，但太早 insmod 会赶在
 # 分区解密（/data 是 fbe 加密）之前，ko 读不到就白等一轮。
@@ -70,7 +74,17 @@ load_one() {
     # 只能靠自己的 proc 节点判断）
     [ -d "/proc/$_key" ] && { log "$_tag: already loaded"; return 0; }
     insmod "$_ko" nk="$_key" 2>>"$LOG"
-    log "$_tag: insmod rc=$? file=$(basename "$_ko")"
+    _rc=$?
+    log "$_tag: insmod rc=$_rc file=$(basename "$_ko")"
+    # 开机也记指纹：开机加载是最常见的一条路径，漏记会让部署侧无法判断
+    # "内存里是不是仓库那份"。格式与 install_ko.sh 一致（tag file sha256 epoch）。
+    if [ "$_rc" -eq 0 ]; then
+        _sha=$(sha256sum "$_ko" 2>/dev/null | cut -d' ' -f1)
+        if [ -n "$_sha" ]; then
+            printf '%s %s %s %s\n' "$_tag" "$(basename "$_ko")" "$_sha" "$(date +%s)" >> "$LOADED" 2>/dev/null || true
+            tail -n 40 "$LOADED" > "$LOADED.tmp" 2>/dev/null && mv "$LOADED.tmp" "$LOADED" 2>/dev/null || true
+        fi
+    fi
 }
 
 MEM_KO=$(pick_ko rw-driver)
