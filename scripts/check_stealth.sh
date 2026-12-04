@@ -16,8 +16,8 @@
 # 调试时仍可用环境变量 MEMKEY/BPKEY 显式覆盖。
 CONF=/data/adb/GG-Ghost/agentd.conf
 [ -r "$CONF" ] && . "$CONF"
-MEMKEY=${MEMKEY:-${RWPROC_MEM_KEY:-}}
-BPKEY=${BPKEY:-${RWPROC_BP_KEY:-}}
+MEMKEY=${MEMKEY:-${NK_MEM:-}}
+BPKEY=${BPKEY:-${NK_BRK:-}}
 NPASS=0
 NFAIL=0
 
@@ -34,7 +34,10 @@ if [ -z "$MEMKEY" ] || [ -z "$BPKEY" ]; then
 fi
 
 # 1. dmesg：模块的任何明文字符串都是指纹
-n=$(dmesg 2>/dev/null | grep -icE 'rwproc|rwnova|rwproc33|dmabuf: init')
+#    2026-12-04 补：原关键字只覆盖 rwproc/rwnova，漏了改名后的 brk-driver /
+#    rw-driver，以及 cfi_bypass 的 [rwcfi] 和 anti-ptrace 的 hwbp: —— 那三处
+#    恰恰是 init 路径上真正会打日志的地方，漏掉就等于这项永远 PASS。
+n=$(dmesg 2>/dev/null | grep -icE 'rwproc|rwnova|rwproc33|dmabuf: init|brk-driver|rw-driver|hwbp:|rwcfi')
 [ "$n" -eq 0 ] && ok "dmesg 无模块痕迹" || bad "dmesg 有 $n 条痕迹"
 
 # 2. /proc/modules：list_del_init 后应查不到
@@ -46,8 +49,9 @@ n=$(ls /sys/module 2>/dev/null | grep -icE 'rwnova|rwprocmem')
 [ "$n" -eq 0 ] && ok "/sys/module 不可见" || bad "/sys/module 仍可见（$n 条）"
 
 # 4. ls /proc：readdir 过滤（kprobe hook proc_root_readdir）
-n=$(ls /proc 2>/dev/null | grep -cE "$MEMKEY|$BPKEY")
-[ "$n" -eq 0 ] && ok "ls /proc 查不到节点目录" || bad "ls /proc 能看到节点目录"
+#    锁文件 gg_lk / gg_mm（单实例锁）也必须在枚举里消失，否则它自己就是指纹。
+n=$(ls /proc 2>/dev/null | grep -cE "$MEMKEY|$BPKEY|^gg_lk$|^gg_mm$")
+[ "$n" -eq 0 ] && ok "ls /proc 查不到节点目录与锁文件" || bad "ls /proc 能看到节点目录或锁文件"
 
 # 5. 节点权限：必须 0600（root only）。0666 等于"任何 App 都能开"
 perm=$(ls -l "/proc/$MEMKEY/$MEMKEY" 2>/dev/null | cut -d' ' -f1)
@@ -81,16 +85,27 @@ else
 fi
 
 # 7. kallsyms：模块符号不应出现在全局符号表里
-n=$(grep -c '\[rwNova' /proc/kallsyms 2>/dev/null)
+#    2026-12-04 补：模块已改名，只 grep rwNova 恒为 0，是假 PASS。
+n=$(grep -cE '\[(rwNova|rwproc|rw-driver|brk-driver)' /proc/kallsyms 2>/dev/null)
 [ "$n" -eq 0 ] && ok "kallsyms 无模块符号" || bad "kallsyms 有 $n 个模块符号"
 
-# 8. debugfs kprobe 表：hide_procfs_dir 用 kprobe hook proc_root_readdir
-if [ -r /sys/kernel/debug/kprobes/list ]; then
-    n=$(grep -c 'proc_root_readdir' /sys/kernel/debug/kprobes/list 2>/dev/null)
-    [ "$n" -eq 0 ] && ok "kprobe 表无 proc_root_readdir 探针" \
-                   || bad "kprobe 表暴露 proc_root_readdir（隐藏用的探针）"
+# 8. debugfs kprobe 表：hide_procfs_dir 用 kprobe hook proc_root_readdir。
+#    这是本方案消不掉的痕迹 —— 模块只要在跑，表里一定有探针。判据因此不是
+#    "没有"，而是"条数不超过模块数（rw + brk = 2）"，超过就是多实例叠加。
+#    2026-12-04 修：原实现 debugfs 未挂载就判 PASS，等于把最硬的一项自动豁免。
+KPL=/sys/kernel/debug/kprobes/list
+[ -r "$KPL" ] || mount -t debugfs none /sys/kernel/debug 2>/dev/null
+if [ -r "$KPL" ]; then
+    n=$(grep -c 'proc_root_readdir' "$KPL" 2>/dev/null)
+    if [ "$n" -eq 0 ]; then
+        bad "kprobe 表无 proc_root_readdir（隐藏没装上？）"
+    elif [ "$n" -le 2 ]; then
+        ok "proc_root_readdir 探针 $n 条（<=2，无多实例）"
+    else
+        bad "proc_root_readdir 探针 $n 条（>2 = 多实例叠加）"
+    fi
 else
-    ok "debugfs 未挂载，kprobe 表不可读"
+    echo "[SKIP] debugfs 挂不上，kprobe 表不可读"
 fi
 
 # 9. 非 root（uid 2000 shell）能否打开节点

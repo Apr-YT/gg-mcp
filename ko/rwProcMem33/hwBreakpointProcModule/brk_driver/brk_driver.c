@@ -1164,7 +1164,95 @@ static unsigned int g_noap = 0;
 module_param_named(no_cfi, g_no_cfi, uint, 0644);
 module_param_named(noap, g_noap, uint, 0644);
 
+/* ── 单实例锁 ──────────────────────────────────────────────────────────────
+ * 病灶（2026-12-04 实测）：hide_by_default 把模块摘出 modules 链表后，内核
+ * 自己的重名检查（add_unformed_module → find_module）也跟着失效，同名模块
+ * 可以反复 insmod。每份实例各有一套 g_hwbp_handles、一个 proc_root_readdir
+ * kprobe；后加载的那份在 init 里 remove_proc_subtree(g_node_key) 会把先加载
+ * 那份的 proc 节点删掉，先者的 proc_entry 从此悬空，却仍在 kprobe 链上响应。
+ * 实测证据：debugfs 挂载后 kprobe 表里 proc_root_readdir 有 3 条，设计上
+ * 只有 rw / brk 各 1 条。
+ *
+ * 内核没有别的去重锚点：find_module 走链表、kallsyms 的模块符号也走链表，
+ * 摘链后都查不到。所以只能自建：在 /proc 根放一个固定空文件当锁。
+ *   - 加载时打得开 ⇒ 已有活着的实例 ⇒ -EBUSY
+ *   - module_exit 里删锁；exit 只在 unhide + rmmod 成功时执行，所以
+ *     「锁残留」等价于「旧实例还活着」
+ *   - 确实需要强载时用 force=1（先删锁再接管）
+ * 锁名同时进 readdir 过滤，ls /proc 看不到它。
+ * ────────────────────────────────────────────────────────────────────────*/
+#define GG_LOCK_NAME "gg_lk"
+static struct proc_dir_entry *g_gg_lock;
+static unsigned int g_force = 0;
+module_param_named(force, g_force, uint, 0444);
+
+static int gg_lock_open(struct inode *inode, struct file *file) { return 0; }
+static ssize_t gg_lock_read(struct file *file, char __user *buf,
+			    size_t n, loff_t *pos) { return 0; }
+static ssize_t gg_lock_write(struct file *file, const char __user *buf,
+			     size_t n, loff_t *pos) { return -EINVAL; }
+static int gg_lock_release(struct inode *inode, struct file *file) { return 0; }
+
+static const struct proc_ops gg_lock_pops = {
+	.proc_open    = gg_lock_open,
+	.proc_read    = gg_lock_read,
+	.proc_write   = gg_lock_write,
+	.proc_release = gg_lock_release,
+};
+
+/* 打得开 = 有活着的实例。filp_open 走 lookup，不经过 readdir，
+ * 所以锁文件被 hide_procfs_dir 过滤掉也照样能命中。
+ * ★filp_open 在本设备 GKI 内核上**没有导出**（insmod 报 Unknown symbol
+ *   filp_open），只能走 rw_sym_lookup 动态解析；解析不到时锁退化为不生效，
+ *   但模块功能不受影响。fput 是导出符号，可以直接调。 */
+typedef struct file *(*gg_filp_open_fn)(const char *, int, umode_t);
+static gg_filp_open_fn g_gg_filp_open;
+
+static bool gg_instance_alive(void)
+{
+	struct file *f;
+
+	if (!g_gg_filp_open)
+		g_gg_filp_open = (gg_filp_open_fn)rw_sym_lookup("filp_open");
+	if (!g_gg_filp_open)
+		return false;
+
+	f = g_gg_filp_open("/proc/" GG_LOCK_NAME, O_RDONLY, 0);
+	if (IS_ERR(f))
+		return false;
+	fput(f);
+	return true;
+}
+
+static int gg_lock_install(void)
+{
+	if (gg_instance_alive()) {
+		if (!g_force) {
+			pr_err("gg: another instance is running, "
+			       "insmod with force=1 to override\n");
+			return -EBUSY;
+		}
+		printk_debug(KERN_INFO "[brk-driver] force=1: take over lock\n");
+		remove_proc_entry(GG_LOCK_NAME, NULL);
+	}
+	g_gg_lock = proc_create(GG_LOCK_NAME, S_IRUSR, NULL, &gg_lock_pops);
+	if (!g_gg_lock) {
+		printk_debug(KERN_INFO "[brk-driver] lock create failed\n");
+		return -ENOMEM;
+	}
+	return 0;
+}
+
+static void gg_lock_uninstall(void)
+{
+	if (g_gg_lock) {
+		proc_remove(g_gg_lock);
+		g_gg_lock = NULL;
+	}
+}
+
 static int hwBreakpointProc_dev_init(void) {
+	int lock_ret;
 	{
 		char *src = g_nk_param[0] ? g_nk_param : g_proc_key_param;
 		size_t klen = strnlen(src, sizeof(g_nk_param));
@@ -1185,7 +1273,7 @@ static int hwBreakpointProc_dev_init(void) {
 	 * ────────────────────────────────────────────────────────────────────*/
 #ifdef CONFIG_ENABLE_CFI_BYPASS
 	if (g_no_cfi) {
-		printk(KERN_INFO "[brk-driver] CFI bypass disabled by no_cfi=1\n");
+		printk_debug(KERN_INFO "[brk-driver] CFI bypass disabled by no_cfi=1\n");
 	} else {
 		disable_kprobe_blacklist();
 		cfi_bypass();
@@ -1198,6 +1286,14 @@ static int hwBreakpointProc_dev_init(void) {
 		return -EBADF;
 	}
 #endif
+
+	/* 单实例锁：放在 CFI 绕过之后（register 路径本身不需要 CFI 保护），
+	 * 早于任何 proc 节点创建 —— 抢不到锁就不留任何可见痕迹。 */
+	lock_ret = gg_lock_install();
+	if (lock_ret) {
+		printk_debug(KERN_INFO "[brk-driver] lock install failed %d\n", lock_ret);
+		return lock_ret;
+	}
 
 	/* ── 用户单步钩子（W/R 观察点 step-over 的「装回」端）──────────────────
 	 * register_user_step_hook 不是 EXPORT_SYMBOL，只能 kallsyms 解析。
@@ -1213,7 +1309,7 @@ static int hwBreakpointProc_dev_init(void) {
 		rw_register_user_step_hook(&g_user_step_hook);
 		g_step_hook_ok = 1;
 	} else {
-		pr_warn("hwbp: user step hook not found, W/R watchpoint degraded\n");
+		printk_debug(KERN_INFO "hwbp: user step hook not found, W/R watchpoint degraded\n");
 	}
 	/* 句柄表是静态数组（g_hwbp_handles / g_hwbp_nhandle），锁由
 	 * DEFINE_RAW_SPINLOCK 静态初始化，这里只需清零计数。 */
@@ -1225,7 +1321,7 @@ static int hwBreakpointProc_dev_init(void) {
 	 * 静态数组 + raw spinlock，anti_ptrace_detection.h 同步适配。
 	 * noap=1 可关：反侦测会拦别人的 ptrace，调试自己的工具时反而碍事。 */
 	if (g_noap) {
-		printk(KERN_INFO "[brk-driver] anti-ptrace disabled by noap=1\n");
+		printk_debug(KERN_INFO "[brk-driver] anti-ptrace disabled by noap=1\n");
 	} else {
 		start_anti_ptrace_detection();
 	}
@@ -1235,6 +1331,7 @@ static int hwBreakpointProc_dev_init(void) {
 	if (!g_hwBreakpointProc_devp) {
 		/* 原来不判空直接 memset：OOM 时在 init 路径上 NULL 解引用 */
 		printk_debug(KERN_INFO "[brk-driver] kmalloc devp failed\n");
+		gg_lock_uninstall();
 		return -ENOMEM;
 	}
 	memset(g_hwBreakpointProc_devp, 0, sizeof(struct hwBreakpointProcDev));
@@ -1256,6 +1353,10 @@ static int hwBreakpointProc_dev_init(void) {
 		g_hwBreakpointProc_devp->proc_entry = proc_create(g_node_key, S_IRUSR | S_IWUSR, NULL, &hwBreakpointProc_proc_ops);
 	}
 	if (g_hwBreakpointProc_devp->proc_entry) {
+		/* 锁名先入表：首次调用装 kprobe，第二次只追加名字。
+		 * 锁文件必须在 ls /proc 里同样不可见，否则它自己就是新指纹。 */
+		if (g_gg_lock)
+			start_hide_procfs_dir(GG_LOCK_NAME);
 		start_hide_procfs_dir(g_node_key);
 	} else {
 		printk_debug(KERN_INFO "[brk-driver] proc_create failed\n");
@@ -1315,6 +1416,9 @@ static void hwBreakpointProc_dev_exit(void) {
 
 	/* 【根因修复·对称清理】兜底按名字摘掉整棵子树，避免节点泄漏 */
 	remove_proc_subtree(g_node_key, NULL);
+
+	/* 删锁必须在 stop_hide 之前：锁名还在过滤表里时删，/proc 枚举才是连续的 */
+	gg_lock_uninstall();
 
 	stop_hide_procfs_dir();
 #endif

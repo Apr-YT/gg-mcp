@@ -535,7 +535,83 @@ module_param_string(proc_key, g_proc_key_param, sizeof(g_proc_key_param), 0);
 static unsigned int g_no_cfi = 0;
 module_param_named(no_cfi, g_no_cfi, uint, 0644);
 
+/* ── 单实例锁 ──────────────────────────────────────────────────────────────
+ * 与断点模块同款（完整成因见 brk_driver.c 的对应注释）：hide_by_default 摘掉
+ * modules 链表后，内核对重名模块的检查失灵，重复 insmod 会叠加实例 —— 每份
+ * 各有一张句柄表和一个 proc_root_readdir kprobe，后加载的那份还会把先加载
+ * 那份的 proc 节点 remove 掉，留下悬空 proc_entry。
+ * 锁是一个固定名空文件；打得开 = 有活实例 = -EBUSY。force=1 可强载。
+ * ────────────────────────────────────────────────────────────────────────*/
+#define GG_LOCK_NAME "gg_mm"
+static struct proc_dir_entry *g_gg_lock;
+static unsigned int g_force = 0;
+module_param_named(force, g_force, uint, 0444);
+
+static int gg_lock_open(struct inode *inode, struct file *file) { return 0; }
+static ssize_t gg_lock_read(struct file *file, char __user *buf,
+			    size_t n, loff_t *pos) { return 0; }
+static ssize_t gg_lock_write(struct file *file, const char __user *buf,
+			     size_t n, loff_t *pos) { return -EINVAL; }
+static int gg_lock_release(struct inode *inode, struct file *file) { return 0; }
+
+static const struct proc_ops gg_lock_pops = {
+	.proc_open    = gg_lock_open,
+	.proc_read    = gg_lock_read,
+	.proc_write   = gg_lock_write,
+	.proc_release = gg_lock_release,
+};
+
+/* filp_open 在本设备 GKI 内核上未导出，走 rw_sym_lookup 动态解析；
+ * 解析不到时锁退化为不生效，功能不受影响。fput 是导出符号。 */
+typedef struct file *(*gg_filp_open_fn)(const char *, int, umode_t);
+static gg_filp_open_fn g_gg_filp_open;
+
+static bool gg_instance_alive(void)
+{
+	struct file *f;
+
+	if (!g_gg_filp_open)
+		g_gg_filp_open = (gg_filp_open_fn)rw_sym_lookup("filp_open");
+	if (!g_gg_filp_open)
+		return false;
+
+	f = g_gg_filp_open("/proc/" GG_LOCK_NAME, O_RDONLY, 0);
+	if (IS_ERR(f))
+		return false;
+	fput(f);
+	return true;
+}
+
+static int gg_lock_install(void)
+{
+	if (gg_instance_alive()) {
+		if (!g_force) {
+			pr_err("gg: another instance is running, "
+			       "insmod with force=1 to override\n");
+			return -EBUSY;
+		}
+		printk_debug(KERN_INFO "[rw-driver] force=1: take over lock\n");
+		remove_proc_entry(GG_LOCK_NAME, NULL);
+	}
+	g_gg_lock = proc_create(GG_LOCK_NAME, S_IRUSR, NULL, &gg_lock_pops);
+	if (!g_gg_lock) {
+		printk_debug(KERN_INFO "[rw-driver] lock create failed\n");
+		return -ENOMEM;
+	}
+	return 0;
+}
+
+static void gg_lock_uninstall(void)
+{
+	if (g_gg_lock) {
+		proc_remove(g_gg_lock);
+		g_gg_lock = NULL;
+	}
+}
+
 static int rwProcMem_dev_init(void) {
+	int lock_ret;
+
 	/* 先取 key：没 key 不进入任何注册流程（不回退默认值） */
 	{
 		char *src = g_nk_param[0] ? g_nk_param : g_proc_key_param;
@@ -565,12 +641,22 @@ static int rwProcMem_dev_init(void) {
 	 * ────────────────────────────────────────────────────────────────────*/
 #ifdef CONFIG_ENABLE_CFI_BYPASS
 	if (g_no_cfi) {
-		printk(KERN_INFO "[rw-driver] CFI bypass disabled by no_cfi=1\n");
+		printk_debug(KERN_INFO "[rw-driver] CFI bypass disabled by no_cfi=1\n");
 	} else {
 		disable_kprobe_blacklist();
 		cfi_bypass();
 	}
 #endif
+
+	/* 单实例锁：CFI 之后、proc 节点之前。抢不到锁就把已分配的 devp 退掉，
+	 * 不给后面留下半初始化的状态。 */
+	lock_ret = gg_lock_install();
+	if (lock_ret) {
+		printk_debug(KERN_INFO "[rw-driver] lock install failed %d\n", lock_ret);
+		kfree(g_rwProcMem_devp);
+		g_rwProcMem_devp = NULL;
+		return lock_ret;
+	}
 
 #ifdef CONFIG_USE_PROC_FILE_NODE
 	/* ── 【根因修复·幂等注册】先清残留，再注册 ────────────────────────────────
@@ -605,6 +691,9 @@ static int rwProcMem_dev_init(void) {
 		g_rwProcMem_devp->proc_entry = proc_create(g_node_key, S_IRUSR | S_IWUSR, NULL, &rwProcMem_proc_ops);
 	}
 	if (g_rwProcMem_devp->proc_entry) {
+		/* 锁名一并藏：首次调用装 kprobe，第二次只追加名字。 */
+		if (g_gg_lock)
+			start_hide_procfs_dir(GG_LOCK_NAME);
 		start_hide_procfs_dir(g_node_key);
 	} else {
 		printk_debug(KERN_INFO "[rwProcMem] proc_create failed\n");
@@ -672,6 +761,9 @@ static void rwProcMem_dev_exit(void) {
 
 	/* 兜底：不管上面走到哪一步，都按名字把 /proc/<KEY> 整棵子树清除干净 */
 	remove_proc_subtree(g_node_key, NULL);
+
+	/* 删锁必须在 stop_hide 之前：锁名还在过滤表里时删，/proc 枚举才连续 */
+	gg_lock_uninstall();
 
 	stop_hide_procfs_dir();
 #endif

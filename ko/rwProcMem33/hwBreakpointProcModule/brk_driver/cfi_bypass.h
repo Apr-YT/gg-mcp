@@ -251,7 +251,7 @@ static int cfi_resolve_arch_syms(void)
 
 	/* 两个都要有；缺一不可（缺写=改不了，缺 flush=可能取到旧指令）*/
 	if (!g_insn_write || !g_flush_icache) {
-		printk(KERN_INFO "[rwcfi] arch syms not ready: write=%px flush=%px\n",
+		printk_debug(KERN_INFO "[rwcfi] arch syms not ready: write=%px flush=%px\n",
 		       (void *)g_insn_write, (void *)g_flush_icache);
 		return -1;
 	}
@@ -302,7 +302,7 @@ static int cfi_write_text(void *target, const u32 *words, size_t n_words)
 	for (i = 0; i < n_words; i++) {
 		int r = g_insn_write((void *)(addr + i * sizeof(u32)), words[i]);
 		if (r) {
-			printk(KERN_INFO "[rwcfi] insn_write @%lx failed: %d\n",
+			printk_debug(KERN_INFO "[rwcfi] insn_write @%lx failed: %d\n",
 			       addr + i * sizeof(u32), r);
 			return r;
 		}
@@ -331,7 +331,7 @@ static int cfi_bypass(void)
 	int i;
 
 	if (cfi_resolve_arch_syms() != 0) {
-		printk(KERN_INFO "[rwcfi] arch symbols unavailable, cfi_bypass skipped\n");
+		printk_debug(KERN_INFO "[rwcfi] arch symbols unavailable, cfi_bypass skipped\n");
 		return -1;
 	}
 
@@ -364,19 +364,19 @@ static int cfi_bypass(void)
 			 * MOVZ X0,#1 ; RET 了（实测 head=d2800020 d65f03c0）。
 			 * 这里计成已处理，日志才如实反映状态。 */
 			patched++;
-			printk(KERN_INFO "[rwcfi] %s already patched (kept)\n", name);
+			printk_debug(KERN_INFO "[rwcfi] %s already patched (kept)\n", name);
 			continue;
 		}
 
 		if (cfi_write_text(addr, stub, 2) == 0) {
 			patched++;
-			printk(KERN_INFO "[rwcfi] patch %s @%p succeeded\n", name, addr);
+			printk_debug(KERN_INFO "[rwcfi] patch %s @%p succeeded\n", name, addr);
 		} else {
-			printk(KERN_INFO "[rwcfi] patch %s @%p FAILED\n", name, addr);
+			printk_debug(KERN_INFO "[rwcfi] patch %s @%p FAILED\n", name, addr);
 		}
 	}
 
-	printk(KERN_INFO "[rwcfi] cfi_bypass patched: %d\n", patched);
+	printk_debug(KERN_INFO "[rwcfi] cfi_bypass patched: %d\n", patched);
 	return patched;
 }
 
@@ -463,7 +463,7 @@ static int disable_kprobe_blacklist(void)
 	 *
 	 * 保留本函数只为维持 init 流程的结构与日志位置。
 	 */
-	printk(KERN_INFO "[rwcfi] kprobe blacklist: disabled (not needed on this kernel)\n");
+	printk_debug(KERN_INFO "[rwcfi] kprobe blacklist: disabled (not needed on this kernel)\n");
 	return 0;
 }
 
