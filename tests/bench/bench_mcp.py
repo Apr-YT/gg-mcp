@@ -54,8 +54,18 @@ class Client:
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, bufsize=1, encoding="utf-8", errors="replace")
         self.q = queue.Queue()
+        self.err = []
         threading.Thread(target=self._reader, daemon=True).start()
+        # stderr 必须持续消费：PIPE 缓冲区只有几十 KB，server 打满就阻塞在 fprintf 上，
+        # 整个进程卡死，表现为"调用永不返回"。测试侧最容易犯的错就是这个。
+        threading.Thread(target=self._drain_err, daemon=True).start()
         self.seq = 0
+
+    def _drain_err(self):
+        for line in self.proc.stderr:
+            self.err.append(line.rstrip("\n"))
+            if len(self.err) > 4000:
+                del self.err[:2000]
 
     def _reader(self):
         for line in self.proc.stdout:
