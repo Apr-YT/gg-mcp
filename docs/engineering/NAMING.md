@@ -255,11 +255,15 @@ Remove-Item "$Stage\ko\rwNova33*.ko"
 |---|---|
 | 产品（MCP 服务器） | `memko-mcp.exe`、`configs/server.json` |
 | 未实现的触摸模块 | `GGCMD_GHOST_TAP/SWIPE`、`memko_ghost_tap/swipe`、`docs/engineering/GG-GHOST.md` |
-| 仓库名 | `memko-mcp` |
+| 仓库名 | `memko` |
 
 **方案**：产品层用 `memko-mcp`（`configs/server.json`、`server.example.json`）；
-触摸域改名 `touch`（`GGCMD_TOUCH_TAP`、`gg_touch_tap`）；`GG-GHOST.md` 改名 `TOUCH.md`。
-命令值与工具名的改动放到第 4 波。
+仓库名 `memko`；触摸域改名 `touch`（`GGCMD_TOUCH_TAP`、`gg_touch_tap`）；
+`GG-GHOST.md` 改名 `TOUCH.md`。命令值与工具名的改动放到第 4 波。
+
+**大小写**：仓库名、目录名、命令、二进制一律小写（`memko`、`memko-mcp.exe`）；
+文档里当产品名陈述时才写 `Memko`。同一个词的两种写法不是两个东西——`.git`
+目录名、远端 URL、配置键全部小写。
 
 ### C2. `configs/agentd.local.conf` 的键名
 

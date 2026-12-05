@@ -1,11 +1,11 @@
 {
-  "说明": "把本文件内容按你的 MCP 客户端格式配置。stdio 模式需先跑 scripts\\build_pc.bat。请把 D:\\Kiln\\memko-mcp 换成你的实际仓库路径。",
+  "说明": "把本文件内容按你的 MCP 客户端格式配置。stdio 模式需先跑 scripts\\build_pc.bat。请把 D:\\Kiln\\memko 换成你的实际仓库路径。",
   "命名注意": "产物是 build/pc/memko-mcp.exe；配置文件是 configs/server.json（旧名 gg-ghost.json 已改）。",
   "claude_desktop_config": {
     "mcpServers": {
       "memko-mcp": {
-        "command": "D:\\Kiln\\memko-mcp\\build\\pc\\memko-mcp.exe",
-        "args": ["--config", "D:\\Kiln\\memko-mcp\\configs\\server.json", "--transport", "stdio"]
+        "command": "D:\\Kiln\\memko\\build\\pc\\memko-mcp.exe",
+        "args": ["--config", "D:\\Kiln\\memko\\configs\\server.json", "--transport", "stdio"]
       }
     }
   },
@@ -13,8 +13,8 @@
     "mcpServers": {
       "memko-mcp": {
         "type": "stdio",
-        "command": "D:/Kiln/memko-mcp/build/pc/memko-mcp.exe",
-        "args": ["--config", "D:/Kiln/memko-mcp/configs/server.json", "--transport", "stdio"]
+        "command": "D:/Kiln/memko/build/pc/memko-mcp.exe",
+        "args": ["--config", "D:/Kiln/memko/configs/server.json", "--transport", "stdio"]
       }
     }
   },
