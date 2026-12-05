@@ -17,16 +17,24 @@
 #include <linux/device.h>
 #include <linux/string.h>
 
-/* display 像素 → 设备 ABS_MT raw。上限已是 display×100，直接乘 100 即可；
- * 越界的坐标在入队时钳到上限，不让应用收到屏外事件。 */
+/* display 像素 → 设备 ABS_MT raw。比例是 display×100（raw 上限是 display×100-1），
+ * 不能用 RAW_MAX/DISPLAY_MAX 做除数：119999/1200 与 260799/2608 的整数除法都
+ * 得 99，整屏坐标全按 99% 缩小，右/下边缘偏内约 1%。改成乘 100 再对上限钳位。
+ * 入队时已钳过 display 上限，这里的钳位是第二道保险（防算术溢出到屏外）。 */
+static uint32_t memko_touch_scale(uint32_t p, uint32_t raw_max) {
+	uint32_t v = p * MEMKO_TOUCH_RAW_PER_PX;
+
+	return v > raw_max ? raw_max : v;
+}
+
 static uint32_t memko_touch_scale_x(uint32_t px) {
 	if (px > MEMKO_TOUCH_DISPLAY_MAX_X) px = MEMKO_TOUCH_DISPLAY_MAX_X;
-	return px * (MEMKO_TOUCH_RAW_MAX_X / MEMKO_TOUCH_DISPLAY_MAX_X);
+	return memko_touch_scale(px, MEMKO_TOUCH_RAW_MAX_X);
 }
 
 static uint32_t memko_touch_scale_y(uint32_t py) {
 	if (py > MEMKO_TOUCH_DISPLAY_MAX_Y) py = MEMKO_TOUCH_DISPLAY_MAX_Y;
-	return py * (MEMKO_TOUCH_RAW_MAX_Y / MEMKO_TOUCH_DISPLAY_MAX_Y);
+	return memko_touch_scale(py, MEMKO_TOUCH_RAW_MAX_Y);
 }
 
 /* ── 事件注入：标准多点触控 B 协议 ────────────────────────────────────────

@@ -40,6 +40,10 @@
 #define MEMKO_TOUCH_RAW_MAX_X      119999
 #define MEMKO_TOUCH_RAW_MAX_Y      260799
 
+/* display → raw 的比例。raw 上限恰好是 display×100-1，所以比例是 100 而不是
+ * RAW_MAX/DISPLAY_MAX（后者整数除法得 99，整屏偏内 1%）。 */
+#define MEMKO_TOUCH_RAW_PER_PX     100
+
 /* 真实触屏的 input_dev name（/proc/bus/input/devices 实测）。 */
 #define MEMKO_TOUCH_TARGET_NAME    "focaltech_ts"
 /* 真实触屏 focaltech 上报的槽数上限是 9（即 10 槽），见 ABS_MT_SLOT max。 */

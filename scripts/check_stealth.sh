@@ -1,5 +1,6 @@
 #!/system/bin/sh
-# check_stealth.sh — 隐藏性自检（2026-10-23，2026-11-27 增补第 11/12 项）
+# check_stealth.sh — 隐藏性自检（2026-10-23，2026-11-27 增补第 11/12 项，
+# 2026-12-06 增补第 13 项 input 设备面）
 #
 # 把目前已知的所有"能否发现驱动"的检测面逐条跑一遍，输出 PASS/FAIL。
 # 改完驱动/agentd 后跑这个，比逐条手工敲快。
@@ -190,6 +191,31 @@ if [ -f "$AGENTD" ]; then
     [ "$n" -eq 0 ] && ok "agentd 无驱动 key 明文" || bad "agentd 含驱动 key 明文"
 else
     bad "找不到 agentd 二进制（$AGENTD）"
+fi
+
+# 13. input 设备面（2026-12-06）：触摸注入复用真实触屏，不再注册虚拟设备。
+#     这条防的是"退回旧实现"的回归 —— 一旦驱动又 input_register_device，就会在
+#     /proc/bus/input/devices 多一段（0444，**任何 app 都能读**，是这套东西最廉价
+#     的暴露面），dumpsys input 多一个 deviceId，/dev/input 多一个节点。
+#     判据不写死设备条数（系统升级会加设备），只锚三个不变量：
+#       - focaltech_ts 只允许 1 段（降级路径会用同名注册，等于多出第二块触屏）
+#       - /devices/virtual/input/ 只允许 1 段（真机基线是 uinput-xiaomi；驱动注册的
+#         虚拟设备同样落在 virtual 下，多出第 2 段就是回归）
+#       - 全文不许出现 memko / ghost / inject 之类命名
+INDEV=/proc/bus/input/devices
+if [ -r "$INDEV" ]; then
+    n=$(grep -c '^N: Name=' "$INDEV" 2>/dev/null)
+    f=$(grep -c '^N: Name="focaltech_ts"' "$INDEV" 2>/dev/null)
+    v=$(grep -c '^S: Sysfs=/devices/virtual/input/' "$INDEV" 2>/dev/null)
+    s=$(grep -ciE 'memko|ghost|inject' "$INDEV" 2>/dev/null)
+    [ "$f" -eq 1 ] && ok "input 面只有 1 段真实触屏（共 $n 个设备）" \
+                   || bad "input 面有 $f 段 focaltech_ts（期望 1，多出的是驱动注册的虚拟设备）"
+    [ "$v" -eq 1 ] && ok "virtual/input 仅基线 1 段" \
+                   || bad "virtual/input 有 $v 段（期望 1 = uinput-xiaomi；多出即驱动注册了设备）"
+    [ "$s" -eq 0 ] && ok "input 面无 memko/ghost 命名" \
+                   || bad "input 面有 $s 处可疑命名"
+else
+    bad "读不到 $INDEV"
 fi
 
 echo "=== 结果：PASS=$NPASS FAIL=$NFAIL ==="
