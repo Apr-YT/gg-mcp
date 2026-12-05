@@ -8,6 +8,7 @@
 ## 目录
 
 顶层职责见 `docs/engineering/PROJECT_MAP.md`，那里是数字与结构的唯一出处。
+
 ## 构建与验证
 
 ```bat
@@ -37,9 +38,6 @@ KO 构建只认设备配置：`scripts/ko_layout_assert.h` 把设备 BTF 的 12 
 `/data/adb/GG-Ghost/agentd.conf`（0600）；PC 副本 `configs/agentd.local.conf`
 供 `check_key_plaintext.py` 读取，两者都不入库。wire key 同级别：不入库、不入对话、不贴日志。
 `.ko` 外流等于 key 失效，只能重编重部署。
-
-**特征字符串**：agentd 二进制 `strings` 不得出现 `GG-Ghost` / `gg-touch` / `GG_KO`
-等特征（验证方法见提交 `88d83cc`、`21b246d`）。
 
 **批处理**：`.bat` 一律 ASCII-only 注释。cmd 按 ANSI（GBK）解析批处理，UTF-8 中文
 会吞掉 `^` 续行，脚本直接坏掉。

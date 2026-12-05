@@ -145,3 +145,8 @@ UI 一 attach 就会 `session_drop`，AI 建的模糊基线直接没了。多结
   depth 上限 6 是性能上限；每级候选硬上限 2000，撑满时返回 `warning`，表现为"某些链找不到"。
 - 32 位目标不支持，attach 直接 `GGERR_ARCH_UNSUPPORTED`。
 - `gg_disassemble` 要求 4 字节对齐：非对齐地址会解出一两条像指令的垃圾然后停住。
+
+## 11. 二进制不得带特征字符串
+
+agentd 二进制 `strings` 不得出现 `GG-Ghost` / `gg-touch` / `GG_KO` 等特征。
+验证方法见提交 `88d83cc`、`21b246d`。
