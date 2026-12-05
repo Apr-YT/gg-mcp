@@ -1,5 +1,5 @@
 obj-m += rw-driver.o
-rw-driver-y := rw_driver.o
+rw-driver-y := rw_driver.o memko_touch.o
 
 # 出包前必须让 .ko 里不带构建机痕迹，两条一起用：
 #   -g0                     不生成 DWARF。.debug_* 里有源码绝对路径、类型与行号，

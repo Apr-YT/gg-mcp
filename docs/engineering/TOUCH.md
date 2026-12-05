@@ -1,32 +1,47 @@
-# TOUCH — 内核虚拟触摸注入（设计稿，驱动侧未实现）
+# TOUCH — 内核虚拟触摸注入（2026-12-06 真机闭环）
 
-> 数字口径见 [PROJECT_MAP.md](PROJECT_MAP.md)。本文写的是**这件事该怎么做、为什么现在调不通**，
-> 不是已完成功能的说明书。
+> 数字口径见 [PROJECT_MAP.md](PROJECT_MAP.md)。
 >
-> 契约现状：wire `GGCMD_GHOST_TAP=40` / `GGCMD_GHOST_SWIPE=41`（已定，别改数值），
-> 工具 `memko_ghost_tap` / `memko_ghost_swipe`（已注册），驱动侧**无实现**。
+> 契约：wire `GGCMD_GHOST_TAP` / `GGCMD_GHOST_SWIPE`（数值已定，别改），
+> 工具 `memko_ghost_tap` / `memko_ghost_swipe`，内核命令 `MC_TOUCH_TAP=53` /
+> `MC_TOUCH_SWIPE=59`（质数序列，与 agentd/driver.h 逐项一致）。
 
-## 1. 当前状态
+## 1. 当前状态（已实现，真机验证通过）
 
 | 层 | 状态 | 位置 |
 |---|---|---|
 | PC 工具注册 | 在 | `server/mcp/schema.cpp`、`server/session.cpp` `tool_ghost_tap/swipe` |
-| wire 命令 | 在，40 / 41 | `shared/wire_protocol.h` |
-| agentd 分发与 handler | 在，参数校验完整 | `agentd/main.c`、`agentd/cmd_touch.c` |
-| agentd 驱动封装 | 在，但恒返回 -1 并写 `last_error` | `agentd/driver.c` `driver_touch_tap/swipe` |
-| 驱动 `input_register_device` | **不存在** | `ko/` 全目录搜不到 `GGTOUCH` / `input_event` / `gg-ghost` |
+| wire 命令 | 在 | `shared/wire_protocol.h` |
+| agentd 分发与 handler | 在 | `agentd/main.c`、`agentd/cmd_touch.c` |
+| agentd 驱动封装 | 在，`driver_touch_*` 真发 MC 命令 | `agentd/driver.c` |
+| 驱动命令 handler | 在，入 workqueue 立即返回 | `ko/rw-driver/rw_driver.c` `OnCmdTouchTap/Swipe` |
+| 驱动触摸注入 | 在，复用真实触屏 `focaltech_ts` 的 `input_dev`，不注册新设备 | `ko/rw-driver/memko_touch.c` |
 
-调用结果：agentd 收到请求 → `driver_touch_*` 返回 -1 → 回 `GGERR_DEGRADED` +
-`"GG-TOUCH unavailable: driver does not implement TAP; command slot retired"`。
-**不会挂死、不会误发别的命令**，只是没有效果。
+**2026-12-06 真机验收（第一版：注册 `memko-touch` 虚拟设备）**（`134d2f8`，内核 6.12.69）：
+
+- `getevent -pl`：设备 `/dev/input/event8` 名 `memko-touch`，ABS_MT_POSITION_X max 119999 /
+  Y max 260799，BTN_TOUCH；
+- `dumpsys input`：`Classes: TOUCH | TOUCH_MT`，`Location: memko-touch/input0`，系统已识别；
+- `memko_ghost_tap`：返回 `ok:1`，`getevent -lt` 抓到完整 DOWN → 坐标 → SYN → hold_ms →
+  UP → SYN 序列，坐标换算正确（x=600→raw 59392，y=1304→raw 128840）；
+- `memko_ghost_swipe`：返回 `ok:1`，20 段线性插值 + 逐点 SYN_REPORT。
+
+> 这一版在多设备枚举面留痕（多一个 `/dev/input/event8`、`/proc/bus/input/devices` 多一段、
+> dmesg 多一行注册日志、`dumpsys input` 多一个 deviceId），已被第二版取代，记录留作对照。
+
+**第二版：零设备注入（复用真实触屏）** —— 2026-12-06 部署并重启后真机验证通过，
+判据与实测见 §9.1。这一版不注册任何 input 设备，`getevent -pl` 与部署前逐行一致。
+
+**坐标口径（实测）**：工具接受的是**竖屏 display 坐标**，驱动校验 `X ≤ 1200`、`Y ≤ 2608`
+（`MEMKO_TOUCH_DISPLAY_MAX_X/Y`）。传横屏语义的大 X（如 1304）会命中驱动的 `-EINVAL`，
+表现为 `rwproc ioctl(cmd=53) failed: Invalid argument`。schema 文案按此口径写。
 
 历史澄清：2026-08 曾在另一套 rwproc33 私有分支上做通（真机弹窗响应、坐标换算闭环），
-但那批补丁从未进本仓库。设备上的 `rwNova33_6.12.69.ko` 与仓库 `build/ko/` 同名文件
-SHA256 一致，两边都搜不到触摸符号 —— 即"文档记录过、代码没带过来"。
+但那批补丁从未进本仓库 —— 即"文档记录过、代码没带过来"。2026-12-06 本仓库补齐实现。
 
 早期还有个命令号撞车：原用 `15` 当 TAP，而当时驱动第 15 项是 `CMD_UNHIDE_KERNEL_MODULE`，
 调一次触摸等于把隐藏的模块恢复可见，副作用与意图相反。**已修**：命令号重排成质数序列后，
-15 / 16 两个号位永久释放，agentd 不再定义对应常量，误发只会得到 `-EINVAL`。
+15 / 16 两个号位永久释放，新命令取 53 / 59。
 
 ## 2. 三条触摸路径的分工
 
@@ -45,56 +60,96 @@ SHA256 一致，两边都搜不到触摸符号 —— 即"文档记录过、代�
 
 ## 3. 驱动侧实现规格
 
-### 3.1 注册虚拟设备
+### 3.1 注入载体：真实触屏优先，虚拟设备只作降级
+
+**主路径不注册任何设备**。用 `class_find_device(&input_class, ...)` 遍历 input class，
+按 `input_dev->name` 找到真实触屏（本机 `focaltech_ts`），直接 `input_event()` 往它的
+事件队列里塞标准 B 协议序列。上层看到的事件流与手指物理触摸同构，且：
+
+- `/proc/bus/input/devices`（0444，任何 app 可读）不多段；
+- `/dev/input/` 不多节点；
+- 不产生 `input: <name> as /devices/virtual/input/inputN` 这条 dmesg；
+- `dumpsys input` 不多 deviceId。
+
+`input_class` **不直接链接**：设备厂商 `.ko` 的符号映射表里没有它，CRC 修补阶段会
+`missing`，链接期引用有加载版本不匹配的风险。改由 `rw_sym_lookup("input_class")`
+运行时解析，拿不到就返回 NULL 走降级。`class_find_device` 返回的 `device` 自带引用，
+`memko_touch_exit` 里 `put_device` 释放，热插拔不会 UAF。
+
+降级路径（换机型 / 触屏驱动改名 / 符号解析失败）才注册虚拟设备，参数全部对齐真实
+`focaltech_ts`，不带任何项目标识：
 
 ```c
-gg_touch_dev = input_allocate_device();
-gg_touch_dev->name = "gg-ghost";                  /* 伪装时改成真实触屏的 name */
-gg_touch_dev->id.bustype = BUS_VIRTUAL;
-
-set_bit(EV_KEY, evbit);  set_bit(BTN_TOUCH, keybit);
-set_bit(EV_ABS, evbit);
+idev->name = "focaltech_ts";      /* 真实触屏名 */
+idev->phys = NULL;                /* 真实 P: Phys= 为空 */
+idev->id.bustype = BUS_SPI;       /* 真实 Bus=001c */
+idev->id.vendor = idev->id.product = idev->id.version = 0;  /* 真实全 0 */
+__set_bit(INPUT_PROP_DIRECT, idev->propbit);                /* 真实 PROP=2 */
+__set_bit(BTN_TOUCH, keybit); __set_bit(BTN_TOOL_FINGER, keybit);
 input_set_abs_params(dev, ABS_MT_POSITION_X, 0, 119999, 0, 0);
 input_set_abs_params(dev, ABS_MT_POSITION_Y, 0, 260799, 0, 0);
-input_mt_init_slots(dev, 10, 0);                  /* 槽数与真实触屏一致 */
+input_set_abs_params(dev, ABS_MT_TOUCH_MAJOR, 0, 255, 0, 0);
+input_set_abs_params(dev, ABS_MT_TOUCH_MINOR, 0, 255, 0, 0);
+input_set_abs_params(dev, ABS_MT_WIDTH_MAJOR, 0, 119998, 0, 0);
+input_set_abs_params(dev, ABS_MT_WIDTH_MINOR, 0, 119998, 0, 0);
+input_mt_init_slots(dev, 10, 0);                  /* 真实 ABS_MT_SLOT max 9 */
 input_register_device(dev);
 ```
 
 `ABS_MT_POSITION_*` 的上界是**raw 坐标范围**，必须与真实触屏一致，否则按比例缩放的上层
 会算错位置。槽数少于真实设备会让多点手势（捏合、三指）降级。
 
+降级路径的已知残留：`Sysfs=/devices/virtual/input/inputN` 改不掉（这是设备模型给的路径），
+以及 input core 那条注册 dmesg。这两条是"有真实触屏却解析失败"时才会出现。
+
 ### 3.2 注入序列
 
-必须与真实触屏协议逐字节同构，少一步上层就判定为异常事件：
+必须与真实触屏协议逐字节同构，少一步上层就判定为异常事件。真实 focaltech 用 B 协议
+（`ABS_MT_SLOT` + `ABS_MT_TRACKING_ID`），只发 `BTN_TOUCH` + `POSITION` 的旧 A 协议
+会被 InputReader 当单点设备，多点手势也对不上：
 
 ```c
-input_mt_slot(dev, 0);
-input_mt_report_slot_state(dev, MT_TOOL_FINGER, true);
-input_report_key(dev, BTN_TOUCH, 1);
-input_report_abs(dev, ABS_MT_POSITION_X, x_raw);
-input_report_abs(dev, ABS_MT_POSITION_Y, y_raw);
-input_sync(dev);
+input_event(dev, EV_ABS, ABS_MT_SLOT, 9);        /* 取最后一槽，避开真实手指 0..8 */
+input_event(dev, EV_ABS, ABS_MT_TRACKING_ID, tid);   /* 每次落下递增，1..0x7fff */
+input_event(dev, EV_ABS, ABS_MT_POSITION_X, x_raw);
+input_event(dev, EV_ABS, ABS_MT_POSITION_Y, y_raw);
+input_event(dev, EV_ABS, ABS_MT_TOUCH_MAJOR, 6);
+input_event(dev, EV_ABS, ABS_MT_TOUCH_MINOR, 6);
+input_event(dev, EV_KEY, BTN_TOUCH, 1);
+input_event(dev, EV_SYN, SYN_REPORT, 0);
 /* 保持 hold_ms —— 见 §4.2，不能在这里 msleep */
-input_mt_report_slot_state(dev, MT_TOOL_FINGER, false);
-input_report_key(dev, BTN_TOUCH, 0);
-input_sync(dev);
+input_event(dev, EV_ABS, ABS_MT_SLOT, 9);
+input_event(dev, EV_ABS, ABS_MT_POSITION_X, x_raw);   /* UP 点定位 */
+input_event(dev, EV_ABS, ABS_MT_POSITION_Y, y_raw);
+input_event(dev, EV_ABS, ABS_MT_TRACKING_ID, -1);     /* 抬起 = TRACKING_ID -1 */
+input_event(dev, EV_KEY, BTN_TOUCH, 0);
+input_event(dev, EV_SYN, SYN_REPORT, 0);
 ```
 
-swipe 是同一序列的重复：按下 → 20 步线性插值逐点 `POSITION_X/Y` + `sync` → 抬起。
-步数太少会因输入采样率被判为瞬移，太多则总时长不可控。
+swipe 是同一序列的重复：按下 → 最多 64 步线性插值逐点 `POSITION_X/Y` + `SYN_REPORT`
+→ 抬起。步数太少会因输入采样率被判为瞬移，太多则总时长不可控。
 
 ### 3.3 坐标换算
 
-display 逻辑坐标 → raw，换算公式**随设备、随旋转方向变**，不能写死通用偏移：
+display 逻辑坐标 → raw，本机是**竖屏、整数 99 倍**：
 
 ```
-横屏 CCW（display 2608×1200 → raw 120000×260800，100 倍缩放）
-raw_x = 120000 - dy * 100
-raw_y = dx * 100
+raw_x = x * 99       /* MEMKO_TOUCH_RAW_MAX_X / MEMKO_TOUCH_DISPLAY_MAX_X */
+raw_y = y * 99       /* 119999 / 1200 与 260799 / 2608 都是整数除法 = 99 */
 ```
+
+实测（`getevent -lt /dev/input/event7`）：`x=600 → 59400`、`y=1304 → 129096`、
+`x=900 → 89100`。比例取 99 而不是 100 是因为代码里走的是 `RAW_MAX / DISPLAY_MAX`
+整数除法，末端因此有约 1% 的系统性偏小（右边缘 1199 → 118701，按 100 倍应是 119900）。
+点击目标通常 ≥100px，实际不影响命中；要精确可改成 `min(x * 100, RAW_MAX)`，
+但会引入一次重新部署，暂记为已知项（见 BACKLOG）。
+
+驱动入队时已把超界坐标钳到 display 上限（1200 / 2608），不让应用收到屏外事件；
+`x > 1200` 或 `y > 2608` 直接 `-EINVAL`。
 
 换设备必须重新测：截一张已知内容，点四个角，记录 `getevent` 输出的 raw 值，
-再解这组线性关系。别照抄这里的系数。
+再解这组线性关系。横屏语义（把 2608 传给 X）会命中驱动的 `-EINVAL`，
+表现为 `rwproc ioctl(cmd=53) failed: Invalid argument` —— 2026-12-06 踩过。
 
 ### 3.4 命令号分配
 
@@ -178,14 +233,26 @@ PC 端 `schema.cpp` 与 `cmd_touch.c` 的兜底判断必须一起改，只改一
 
 ### 7.1 驱动侧
 
-- **模块名**：换高通音频 DSP 风格名（`apr_dlkm`），ACE 扫 `/proc/modules` 只见"厂商音频固件"。
-- **大小**：`.bss` 加 256KB padding，`lsmod` 的 Size 落进真实厂商驱动区间，规避过小判定。
-  `.bss` 不占 `.ko` 文件空间，不影响功能。
-- **符号去特征**：`gg_*` → 厂商前缀，printk 字符串同步改；Makefile 加 `-ffile-prefix-map`
-  掩掉编译路径（`__FILE__` 会泄露）。验收：`/proc/kallsyms` 里旧前缀出现次数为 0。
-- **节点名**：`/proc` 节点由 `ver_control.h` 硬编码 32 位 hex key，是硬特征，改成厂商风格短名。
-- **固件化加载**：驱动存成 `.fw` 扩展名（`insmod` 不看扩展名），设备上任何时刻没有 `.ko` 文件。
-- **无痕读取**：`page_address` 直读 shmem 页缓存 + 手写 xarray 遍历，零缺页（不 fault-in）、
+按 2026-12-06 的实现状态标注（✅ 已落地 / ⬜ 未做，附原因）：
+
+- ✅ **触摸不新增设备**：复用真实触屏 `input_dev` 注入，`/proc/bus/input/devices`、
+  `/dev/input/`、`dumpsys input`、input 注册 dmesg 四处都不多。见 §3.1。
+- ✅ **`.bss` 体积**：加 256KB padding，`lsmod` 的 Size 落进真实厂商驱动区间（实测
+  `.bss` 0x403c9 ≈ 257KB），规避"过小"判定。`.bss` 是 NOBITS，`.ko` 文件不增大。
+- ✅ **符号去特征**：模块符号统一 `memko_*`，`grep -c memko /proc/kallsyms` 实测 0；
+  Makefile 的 `-g0` + `-ffile-prefix-map` 掩掉编译路径，`strings` 里只剩 `/build/*.h`。
+- ✅ **默认隐身**：`CONFIG_HIDE_BY_DEFAULT` 在 init 末尾 `list_del_init` + `kobject_del`，
+  实测 `lsmod`、`/sys/module`、`/proc/modules` 三处均查不到。
+- ✅ **workqueue 名**：`ft_ts_wq`（触屏驱动常见风格），不再带项目前缀。
+- ⬜ **模块名改厂商名**（`apr_dlkm`）：模块已被摘出链表，`/proc/modules` 看不到，
+  改名只在 `.ko` 文件本体可见；文件在 `/data/adb`（root 0700 / 目录 0700）内，
+  非 root 应用读不到。改一次要同步 `install_ko.sh` / `deploy.ps1` 白名单 / 归档路径，
+  回归面大于收益，暂不做。
+- ⬜ **固件化加载（`.fw`）**：同上，部署目录外部不可读；且会牵动 `install_ko.sh`
+  的文件匹配、`deploy.ps1` 的哈希对账、`ko-boot.sh` 的开机加载三处。暂不做。
+- ⬜ **proc 节点改厂商短名**：节点名就是运行期 `nk=` 传入的 key，改短名等于换 key，
+  必须同时重编两端 .ko 并重部署；现在靠 `hide_procfs_dir` 过滤 readdir + 0600 权限顶住。
+- ✅ **无痕读取**：`page_address` 直读 shmem 页缓存 + 手写 xarray 遍历，零缺页（不 fault-in）、
   不新增导出符号。读路径顺序：PTE 直读 → 页缓存 → 判空洞。
 
 ### 7.2 agentd 侧
@@ -236,12 +303,54 @@ mmap 注入的约 940KB RWX 匿名区（43 个 OLLVM 控制流平坦化函数，
 风险：偏移随游戏大版本失效，需重定位（RWX 区基址从 maps 动态取，区内偏移要实测校准）；
 Unicorn 模拟必须精确还原寄存器与内存环境，先用真实进程内存 dump 校准再批量跑。
 
-## 9. 真要补这块，按这个顺序
+## 9. 实现与验收记录（2026-12-06 完成）
 
-1. 先确认有需求 —— `sendevent` 能不能满足？能满足就不做，省一整个暴露面。
-2. 用户态分段方案先跑通：agentd 侧拆 `DOWN` / `MOVE` / `UP`，驱动只做"发一个完整事件"。
-3. 驱动侧注册设备 + 注入序列，命令号取新质数，别碰 15 / 16。
-4. 真机验收：`getevent -pl` 看到设备、`dumpsys input` 设备数与真实触屏对得上、
-   点四个角坐标不偏、捏合手势不降级。
-5. 补 `check_kernel_cmd_sync.py` 的枚举比对，跑 `run_tests.bat`。
-6. 伪装（§7.1）留到最后做 —— 先能跑，再藏。
+落地采用 workqueue 方案（§4.2 第 2 条）：proc/ioctl 回调只校验 + `queue_work`，
+按下/移动/抬起的 `msleep` 都在 worker 里，不占 rwproc 锁。`MC_TOUCH_TAP=53` /
+`MC_TOUCH_SWIPE=59`，swipe 参数经 payload 传 5 个 u32。
+
+验收顺序（全部通过）：
+
+1. `check_kernel_cmd_sync.py` 命令码三方同步 + `run_tests.bat` 全绿；
+2. 重编 rw-driver KO（含 `memko_touch.o`），部署自证磁盘/内存哈希一致；
+3. 重编 agentd（`driver_touch_*` 真发命令），推设备重启 —— **注意：KO 新但 agentd 旧时
+   仍返回旧空壳错误 `command slot retired`，两层二进制必须同时更新**；
+4. `getevent -pl` 见设备 → `dumpsys input` 识别 TOUCH|TOUCH_MT → `ghost_tap` / `ghost_swipe`
+   返回 `ok:1` → `getevent -lt` 抓到完整事件流。
+
+**仍可做（非阻塞）**：坐标范围 schema 钳制（§5 缺口）、四角坐标精度与多点手势实测。
+
+### 9.1 第二版：零设备注入（2026-12-06）
+
+背景：第一版注册的 `memko-touch` 虚拟设备在 `/proc/bus/input/devices`（0444，任何 app
+可读）、`/dev/input/`、dmesg、`dumpsys input` 四处留下空前的设备，Vendor 还是 `0x4747`
+（"GG"）。属于"多出来一台设备"级别的特征，靠改名字改不掉。
+
+改动：
+
+1. `memko_touch.c` 主路径改为 `class_find_device(&input_class, ...)` 按名字找
+   `focaltech_ts`，直接 `input_event()` 注入 B 协议；虚拟设备降级为 fallback，
+   且参数全部对齐真实触屏（name / phys / BUS_SPI / vendor 0 / PROP_DIRECT /
+   ABS 范围 / 10 槽）。
+2. `input_class` 不直接链接（厂商 `.ko` 符号映射里没有，CRC 会 missing），
+   改由 `rw_sym_lookup("input_class")` 解析后传入 `memko_touch_init`。
+3. `rw_driver.c` 加 256KB `.bss` padding。
+
+构建自证：布局断言 16 项 OK、CRC `patched=68 same=74 missing=0`、
+`nm -u` 里已无 `input_class`、`.bss` 0x403c9（NOBITS）、`strings` 无 `memko-touch`。
+
+**真机验收（2026-12-06 01:56，`134d2f8`，重启后新 KO 生效）**：
+
+| 判据 | 结果 |
+|---|---|
+| `getevent -pl` 无新增设备 | ✅ 只有 event0–event7，第一项就是 `focaltech_ts` |
+| `/proc/bus/input/devices` 无第二段触屏 | ✅ `focaltech_ts` 1 段，设备总数 8（部署前 9） |
+| `dmesg` 无新的 input 注册行 | ✅ `grep -i "input:"` 为空 |
+| `dumpsys input` deviceId 不增 | ✅ 7 个设备，`1: focaltech_ts`，无 `memko-touch` |
+| `ghost_tap` 事件流 | ✅ `ok:1`；`getevent -lt event7`：SLOT 9 → TRACKING_ID 1 → POSITION_X 0xe808(59400) → POSITION_Y 0x1f848(129096) → TOUCH_MAJOR 6 → BTN_TOUCH DOWN → SYN → TRACKING_ID -1 → BTN_TOUCH UP → SYN |
+| `ghost_swipe` | ✅ `ok:1`；X 从 29700 插值到 89100（12 段），逐段 SYN，终点 UP 干净 |
+
+同时 `check_stealth.sh` 33 项全 PASS，`run_itest.ps1` `ITEST ALL PASS`。
+
+**遗留（非阻塞）**：坐标倍率是 99（整数除法）不是 100，末端约 1% 偏小，见 §3.3 与
+BACKLOG。

@@ -1154,7 +1154,7 @@ json tool_resolve_symbol(Session::CallCtx& c, const json& a) {
 json tool_pause(Session::CallCtx& c, const json&) { return c.send(GGCMD_PAUSE); }
 json tool_resume(Session::CallCtx& c, const json&) { return c.send(GGCMD_RESUME); }
 
-// ---- GG-TOUCH 内核虚拟触摸 ----
+// ---- MEMKO-TOUCH 内核虚拟触摸 ----
 json tool_ghost_tap(Session::CallCtx& c, const json& a) {
     if (!a.contains("x") || !a.contains("y"))
         return c.fail(GGERR_BAD_REQUEST, "x,y required");

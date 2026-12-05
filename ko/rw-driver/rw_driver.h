@@ -59,6 +59,10 @@ enum {
 	MC_HIDE_MODULE        = 41,
 	MC_ANON_GET_FD        = 43,
 	MC_UNHIDE_MODULE      = 47,
+	/* MEMKO-TOUCH：内核虚拟触摸（质数序列往后接，避开所有已用号）。
+	 * 参数 TAP: p1=x p2=y p3=hold_ms；SWIPE: p1/p2/p3 不用，4 个坐标经 buf 传。 */
+	MC_TOUCH_TAP          = 53,
+	MC_TOUCH_SWIPE        = 59,
 };
 
 //////////////////////////////////////////////////////////////////

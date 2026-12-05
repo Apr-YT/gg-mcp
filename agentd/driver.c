@@ -675,21 +675,45 @@ static ssize_t rwproc_write_mem(gg_driver_t *d, pid_t pid, uint64_t addr,
                        d->rwproc_handle, addr, force ? 1 : 0, buf, len);
 }
 
-/* ---------- GG-TOUCH 内核虚拟触摸（已下线） ----------
- * 驱动从未实现 TAP/SWIPE，原占 15/16 且 15 与 UNHIDE 撞号。命令号重排后两个号位
- * 永久释放，agentd 不再有对应常量。保留签名供上层调用，恒返回 -1。
- * 要真做的话见 docs/engineering/TOUCH.md。 */
+/* ---------- MEMKO-TOUCH 内核虚拟触摸（memko-touch input 设备） ----------
+ * 走内存模块 MC_TOUCH_TAP/MC_TOUCH_SWIPE，见 ko/rw-driver/memko_touch.c。
+ * 命令在驱动侧入 workqueue，回调立即返回；真机的按下/抬起在 worker 里做。
+ *
+ * ★不依赖 attach：触摸是系统级输入事件，与目标进程无关。
+ *   rwproc_call_ex 需要的是内存模块 fd（d->rwproc_mem_fd），不是会话 pid。 */
 int driver_touch_tap(gg_driver_t *d, uint32_t x, uint32_t y, uint32_t hold_ms) {
-    (void)x; (void)y; (void)hold_ms;
-    set_err(d, "GG-TOUCH unavailable: driver does not implement TAP; command slot retired");
-    return -1;
+    if (d->rwproc_mem_fd < 0) {
+        set_err(d, "MEMKO-TOUCH: rwproc fd not open");
+        return -1;
+    }
+    ssize_t r = rwproc_call_ex(d, d->rwproc_mem_fd, MC_TOUCH_TAP,
+                               x, y, hold_ms, NULL, 0, 0, NULL, 0);
+    if (r < 0) return -1;
+    if (r != 0) {
+        snprintf(d->last_error, sizeof(d->last_error),
+                 "MC_TOUCH_TAP failed: %lld", (long long)r);
+        return -1;
+    }
+    return 0;
 }
 
 int driver_touch_swipe(gg_driver_t *d, uint32_t x1, uint32_t y1,
                        uint32_t x2, uint32_t y2, uint32_t ms) {
-    (void)x1; (void)y1; (void)x2; (void)y2; (void)ms;
-    set_err(d, "GG-TOUCH unavailable: driver does not implement SWIPE; command slot retired");
-    return -1;
+    if (d->rwproc_mem_fd < 0) {
+        set_err(d, "MEMKO-TOUCH: rwproc fd not open");
+        return -1;
+    }
+    /* payload 布局必须与 ko/rw-driver/rw_driver.c 的 memko_touch_swipe_args 一致。 */
+    uint32_t args[5] = {x1, y1, x2, y2, ms};
+    ssize_t r = rwproc_call_ex(d, d->rwproc_mem_fd, MC_TOUCH_SWIPE,
+                               0, 0, 0, args, sizeof(args), 0, NULL, 0);
+    if (r < 0) return -1;
+    if (r != 0) {
+        snprintf(d->last_error, sizeof(d->last_error),
+                 "MC_TOUCH_SWIPE failed: %lld", (long long)r);
+        return -1;
+    }
+    return 0;
 }
 
 /* ---------- brk-driver 硬件断点 ---------- */

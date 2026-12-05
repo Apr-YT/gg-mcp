@@ -609,13 +609,13 @@ static const std::vector<ToolDef>& build() {
              json{{"tag", prop("string", "只注入该 tag（空=全部）")}},
              json::array()),
 
-        // ---- GG-TOUCH 内核虚拟触摸 ----
+        // ---- MEMKO-TOUCH 内核虚拟触摸 ----
         tool("memko_ghost_tap",
-             "内核虚拟触摸注入：单点 tap（display 坐标，横屏 2608x1200 逻辑像素；"
-             "经 rw-driver 驱动注册的 gg-touch 虚拟 input 设备注入，无新设备暴露在 InputManager 之外的标准管线）",
+             "内核虚拟触摸注入：单点 tap（display 逻辑坐标，竖屏 X 0-1199 / Y 0-2607；"
+             "经 rw-driver 注册的 memko-touch 虚拟 input 设备注入）",
              json{
-                 {"x", prop("integer", "display X（横屏 0-2607）")},
-                 {"y", prop("integer", "display Y（横屏 0-1199）")},
+                 {"x", prop("integer", "display X（竖屏 0-1199）")},
+                 {"y", prop("integer", "display Y（竖屏 0-2607）")},
                  {"hold_ms", prop("integer", "按下保持毫秒（默认 120）")},
              },
              json{"x", "y"}),

@@ -10,18 +10,18 @@
 PC 上的 MCP 服务器 + 安卓 root 端 agentd + 两个内核模块，让 AI agent 通过标准 MCP
 读写游戏进程内存。**只走 KO 通道**：没有用户态回退，没有 KPM，没有 hook 链路。
 
-## 2. 进程边界与代码量（29,802 行，不含测试与第三方）
+## 2. 进程边界与代码量（30,266 行，不含测试与第三方）
 
 | 层 | 产物 | 语言 | 位置 | 文件 | 行数 |
 |---|---|---|---:|---:|---:|
 | PC 侧 | `memko-mcp.exe` | C++17 | Windows | 14 | 4,214 |
 | PC 界面 | `memko-ui.exe` | C++17 + imgui | Windows | 2 | 2,538 |
-| 设备侧 | `memko-agentd` | C（NDK arm64） | Android root | 32 | 10,980 |
+| 设备侧 | `memko-agentd` | C（NDK arm64） | Android root | 32 | 11,009 |
 | 协议 | `wire_protocol.h` | 纯 C | 双端共用 | 1 | 255 |
-| 内核侧 | `rw-driver.ko` / `brk-driver.ko` | C | Android kernel | 38 | 11,815 |
+| 内核侧 | `rw-driver.ko` / `brk-driver.ko` | C | Android kernel | 40 | 12,250 |
 
 设备端占一半以上，是真正的重心；PC 侧是协议面与参数收敛层。
-内核侧 11,815 行里 `proc_maps.h`（2,914）与 `brk_driver.c`（1,471）占大头。
+内核侧 12,250 行里 `proc_maps.h`（2,914）与 `brk_driver.c`（1,471）占大头。
 
 ## 3. 通信链路
 
@@ -61,12 +61,12 @@ MCP client ──JSON-RPC──▶ memko-mcp ──20B 头 + JSON──▶ adb f
 | `proxy-server.cpp` | 60 | 独立代理进程，与主链路无关 |
 | 头文件 5 个 | 360 | `session.h` / `agent_client.h` / `annotations.h` / `protocol.h` / `schema.h` |
 
-### 设备侧 `agentd/`（32 文件 / 10,980 行）
+### 设备侧 `agentd/`（32 文件 / 11,009 行）
 
 | 文件 | 行数 | 职责 |
 |---|---:|---|
 | `search.c` | 2014 | 精确/区间/AoB/模糊搜索，位图 + 快照 + 两套 undo 栈 + 过滤 + 指针扫描 |
-| `driver.c` | 1063 | 唯一内核通道：节点发现与类型校验、33B 头、匿名 fd、hwbp、触摸、自检 |
+| `driver.c` | 1087 | 唯一内核通道：节点发现与类型校验、33B 头、匿名 fd、hwbp、触摸、自检 |
 | `cmd_analyze.c` | 766 | disasm / watch / aob_resolve / module_base / calc_offset / pointer_* |
 | `main.c` | 748 | dispatch（四道闸门）+ 连接生命周期 + 参数解析 |
 | `cmd_search.c` | 696 | 搜索域 handler + 结果集 save/load/refresh + 过滤 |
@@ -85,18 +85,19 @@ MCP client ──JSON-RPC──▶ memko-mcp ──20B 头 + JSON──▶ adb f
 | `cmd_status.c` | 154 | kernel_status / device_info / module_unhide / 快速通道 |
 | `ko_version.c` | 111 | 版本族匹配、KO 文件名版本提取 |
 | `disasm.c` | 85 | Capstone ARM64 封装 + 注释启发式 |
-| `cmd_touch.c` | 68 | 触摸域 handler（驱动未实现，恒返回 DEGRADED） |
-| 头文件 11 个 | 1,336 | `search.h` 291 / `agentd_internal.h` 243 / `driver.h` 230 / `dump.h` 147 / `watch.h` 146 / 其余 6 个 |
+| `cmd_touch.c` | 68 | 触摸域 handler（驱动已实现，见 TOUCH.md） |
+| 头文件 11 个 | 1,341 | `search.h` 291 / `agentd_internal.h` 243 / `driver.h` 235 / `dump.h` 147 / `watch.h` 146 / 其余 6 个 |
 
 `agentd_internal.h` 是跨文件声明的唯一来源，新增 handler 只在这里声明。
 
-### 内核侧 `ko/`（38 文件 / 11,815 行）
+### 内核侧 `ko/`（40 文件 / 12,250 行）
 
 下表只列主要文件，全量文件数与行数以 §2 为准。
 
 | 目录 | 文件 | 行数 | 职责 |
 |---|---|---:|---|
-| `rw_driver/` | `rw_driver.c` | 812 | 命令分发、页表遍历读物理内存 |
+| `rw_driver/` | `rw_driver.c` | 875 | 命令分发、页表遍历读物理内存 |
+| | `memko_touch.c` | 276 | 复用真实触屏 input_dev 注入触摸事件 |
 | | `proc_maps.h` | 2914 | VMA 遍历、`vm_file` 偏移自适应、maps 输出 |
 | | `phy_mem*.h` | 848 | 物理内存换算、大页、pfn 守卫 |
 | | `anon_channel.h` + `anon_ring.h` | 654 | 匿名 inode 通道、mmap 共享环 |
@@ -171,7 +172,7 @@ INST_PROCESS_HWBP_ALL、UNHIDE_KERNEL_MODULE、ANON_GET_FD、CLEAR_HIT_BUF。
 
 当前产物：`memko-mcp.exe`、`memko-ui.exe`、`memko-agentd`（ELF64 AArch64 PIE，
 仅 NEEDED `libc.so`/`libdl.so`）、
-`build/ko_built/rw-driver_6.12.69-android16-6-4k.ko`（50,824 B）、
+`build/ko_built/rw-driver_6.12.69-android16-6-4k.ko`（57,640 B）、
 `brk-driver_6.12.69-android16-6-4k.ko`（70,768 B）。
 
 ## 8. 测试覆盖

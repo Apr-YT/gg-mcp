@@ -51,6 +51,11 @@ enum {
     MC_HIDE_MODULE          = 41,
     MC_ANON_GET_FD          = 43,   /* 在当前进程装一个匿名 inode fd（返回值=fd 号） */
     MC_UNHIDE_MODULE        = 47,
+    /* MEMKO-TOUCH：内核虚拟触摸，与 ko/rw-driver/rw_driver.h 同步。
+     * TAP:  p1=x p2=y p3=hold_ms，无 payload。
+     * SWIPE: p1/p2/p3 不用，payload 是 5 个 u32（x1,y1,x2,y2,ms）。 */
+    MC_TOUCH_TAP            = 53,
+    MC_TOUCH_SWIPE          = 59,
 };
 
 /* 命令码与内核 brk_driver.h 的 BC_* 逐项一致（另一组非连续质数）。 */
@@ -205,7 +210,7 @@ ssize_t driver_write(gg_driver_t *d, pid_t pid, uint64_t addr, const void *buf, 
 ssize_t driver_write_force(gg_driver_t *d, pid_t pid, uint64_t addr, const void *buf, size_t len,
                            int force);
 
-/* GG-TOUCH 内核虚拟触摸注入。
+/* MEMKO-TOUCH 内核虚拟触摸注入。
  * display 坐标（横屏 2608x1200 逻辑像素）, 驱动内部换算 raw 并注入 input 子系统。
  * 返回 0 成功；-1 失败并置 last_error。 */
 int driver_touch_tap(gg_driver_t *d, uint32_t x, uint32_t y, uint32_t hold_ms);

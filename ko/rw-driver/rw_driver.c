@@ -1,4 +1,15 @@
 #include "rw_driver.h"
+#include "memko_touch.h"
+
+/* MEMKO-TOUCH 全局状态（init 里初始化，exit 里销毁）。 */
+static struct memko_touch_state g_memko_touch;
+
+/* ── 伪装：.bss 体积 ──────────────────────────────────────────────────────
+ * 本模块真实 .bss 只有几 KB，未隐藏时 lsmod 的 Size 落个位数 KB，与厂商
+ * 常驻驱动（音频 DSP / 触屏这类 100–500KB）差一个数量级，"过小"本身就是
+ * 特征。padding 把 Size 拉进厂商区间：.bss 是 NOBITS 段，不占 .ko 文件空间，
+ * 只占加载后的内存。模块默认 hide_by_default，这层是模块被翻出来时的兜底。 */
+static char memko_bss_pad[256 * 1024] __attribute__((used));
 
 #define MY_TASK_COMM_LEN 16
 
@@ -389,6 +400,40 @@ static ssize_t OnCmdUnhideKernelModule(struct ioctl_request *hdr, char __user* b
 	return (ssize_t)unhide_module();
 }
 
+/* ── MEMKO-TOUCH：内核虚拟触摸（见 memko_touch.h）─────────────────────────────
+ * 回调里只做参数校验 + memcpy + queue_work，绝不 sleep、不拿 memko_touch 的锁。
+ * 实际按下/移动/抬起与 msleep 都在 workqueue worker 里。 */
+static ssize_t OnCmdTouchTap(struct ioctl_request *hdr, char __user* buf) {
+	int r;
+	(void)buf;
+	r = memko_touch_queue_tap(&g_memko_touch, (uint32_t)hdr->param1,
+	                       (uint32_t)hdr->param2, (uint32_t)hdr->param3);
+	if (r) {
+		printk_debug(KERN_INFO "[memko-touch] tap queue failed %d\n", r);
+		return r;
+	}
+	return 0;
+}
+
+/* swipe 的 5 个 u32（x1,y1,x2,y2,ms）经 payload 传来，固定 20 字节。 */
+struct memko_touch_swipe_args {
+	uint32_t x1, y1, x2, y2, ms;
+};
+
+static ssize_t OnCmdTouchSwipe(struct ioctl_request *hdr, char __user* buf) {
+	struct memko_touch_swipe_args a;
+	int r;
+	(void)hdr;
+	if (hdr->buf_size < sizeof(a)) return -EINVAL;
+	if (x_copy_from_user(&a, buf, sizeof(a))) return -EFAULT;
+	r = memko_touch_queue_swipe(&g_memko_touch, a.x1, a.y1, a.x2, a.y2, a.ms);
+	if (r) {
+		printk_debug(KERN_INFO "[memko-touch] swipe queue failed %d\n", r);
+		return r;
+	}
+	return 0;
+}
+
 
 /* 前置声明：匿名通道桥接需要它，而它本体在文件更下方 */
 static inline ssize_t DispatchCommand(struct ioctl_request *hdr, char __user* buf);
@@ -481,6 +526,10 @@ static inline ssize_t DispatchCommand(struct ioctl_request *hdr, char __user* bu
 		return OnCmdHideKernelModule(hdr, buf);
 	case MC_UNHIDE_MODULE:
 		return OnCmdUnhideKernelModule(hdr, buf);
+	case MC_TOUCH_TAP:
+		return OnCmdTouchTap(hdr, buf);
+	case MC_TOUCH_SWIPE:
+		return OnCmdTouchSwipe(hdr, buf);
 #ifdef CONFIG_USE_ANON_CHANNEL
 	case MC_ANON_GET_FD:
 		return OnCmdAnonGetFd(hdr, buf);
@@ -727,6 +776,17 @@ static int rwProcMem_dev_init(void) {
 	hide_module_by_default();
 #endif
 
+	/* MEMKO-TOUCH：放在隐身之后。input 设备注册会碰 input 子系统的全局锁，
+	 * 与隐身流程无关；失败只让触摸不可用，不影响内存/断点主功能。
+	 * input_class 走 kallsyms 解析：设备厂商 .ko 的符号映射表里没有它，
+	 * 直接链接会在 CRC 修补阶段 missing，加载时有版本不匹配风险。 */
+	if (memko_touch_init(&g_memko_touch,
+			     (const struct class *)rw_sym_lookup("input_class"))) {
+		printk_debug(KERN_INFO "[memko-touch] input device register failed; touch disabled\n");
+	} else {
+		printk_debug(KERN_INFO "[memko-touch] memko-touch input device ready\n");
+	}
+
 #ifdef CONFIG_DEBUG_PRINTK
 	printk_debug(KERN_EMERG "Hello, %s debug\n", g_node_key);
 	//test1();
@@ -775,6 +835,9 @@ static void rwProcMem_dev_exit(void) {
 #ifdef CONFIG_USE_ANON_CHANNEL
 	anon_channel_destroy();
 #endif
+
+	/* MEMKO-TOUCH：先撤触摸（flush workqueue 可能睡 1s），再 free devp。 */
+	memko_touch_exit(&g_memko_touch);
 
 	kfree(g_rwProcMem_devp);
 	printk_debug(KERN_EMERG "Goodbye\n");
