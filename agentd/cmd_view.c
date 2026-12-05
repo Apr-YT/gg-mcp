@@ -1,9 +1,9 @@
 /* cmd_view.c — 内存查看 / 符号解析 / 多级指针追踪（自 main.c 拆出，2026-08-28）
  *
  * 域内三工具：
- *   gg_view_memory   — 结构化内存查看（按 etype 解码 + region 注解）
- *   gg_resolve_symbol — 地址→符号静态解析（elfsym 本地层，无网络）
- *   gg_pointer_chain — 多级指针追踪（逐级读 + 越界/fault 容错）
+ *   memko_view_memory   — 结构化内存查看（按 etype 解码 + region 注解）
+ *   memko_resolve_symbol — 地址→符号静态解析（elfsym 本地层，无网络）
+ *   memko_pointer_chain — 多级指针追踪（逐级读 + 越界/fault 容错）
  * 依赖：driver_read/process_maps（agentd 核心层）、elfsym（本地符号表）。
  * 引擎耦合仅 g_eng.drv / g_eng.session_pid，经 agentd_internal.h 消费。
  */
@@ -13,7 +13,7 @@
 
 #include <string.h>
 #include <stdlib.h>
-/* ---------------- 结构化内存查看（gg_view_memory） ---------------- */
+/* ---------------- 结构化内存查看（memko_view_memory） ---------------- */
 
 /* 元素解释类型: 1=int32 2=float32 3=pointer(arm64, 8B) */
 static int parse_view_etype(const char *s) {
@@ -126,7 +126,7 @@ void h_view_memory(int fd, uint32_t seq, cJSON *p) {
     cJSON_Delete(r);
 }
 
-/* ---------------- 地址解析（gg_resolve_symbol 本地静态层） ---------------- */
+/* ---------------- 地址解析（memko_resolve_symbol 本地静态层） ---------------- */
 
 static const char *path_basename(const char *path) {
     const char *s = strrchr(path, '/');
@@ -194,7 +194,7 @@ void h_resolve_symbol(int fd, uint32_t seq, cJSON *p) {
     cJSON_Delete(r);
 }
 
-/* ---------------- 多级指针追踪（gg_pointer_chain） ---------------- */
+/* ---------------- 多级指针追踪（memko_pointer_chain） ---------------- */
 
 #define GG_PC_MAX_DEPTH 32
 

@@ -1,6 +1,6 @@
 /* disasm.h — ARM64 反汇编（Capstone 5.x）
  *
- * 供 gg_disassemble 工具使用：读取目标进程内存后用 Capstone 反汇编，
+ * 供 memko_disassemble 工具使用：读取目标进程内存后用 Capstone 反汇编，
  * 返回结构化指令（地址/字节/助记符/操作数/注释）。
  */
 #ifndef GG_AGENTD_DISASM_H

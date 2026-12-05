@@ -119,7 +119,7 @@ void h_watch(int fd, uint32_t seq, cJSON *p) {
                          "hwbp unavailable: the breakpoint module node is not usable "
                          "(GET_NUM_BRPS failed). Check that the breakpoint module "
                          "is loaded and that --nk-brk points at it, not at the memory "
-                         "module. See gg_kernel_status / agentd log for the node path.");
+                         "module. See memko_kernel_status / agentd log for the node path.");
             } else {
                 send_err(fd, GGCMD_WATCH, seq, GGERR_DEGRADED,
                          "hwbp unavailable: GET_NUM_BRPS returned 4, which means the loaded "

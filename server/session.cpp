@@ -227,7 +227,7 @@ int Session::device_call(uint16_t cmd, const json& req, json* out) {
     int rc = client_.call(cmd, req, out);
     // 只有「连接都没建立起来」才是干净失败：请求一个字节都没发出去，重放不会
     // 改变任何远端状态。发送失败 / 响应超时 / 读中断 都可能意味着远端已经执行过，
-    // 盲目重放会让 gg_write、gg_set_results、gg_freeze 这类有副作用的命令跑两次。
+    // 盲目重放会让 memko_write、memko_set_results、memko_freeze 这类有副作用的命令跑两次。
     if (rc != 0 && client_.last_outcome == CallOutcome::ConnectFailed) {
         client_.close();
         // 重放只值一次快速尝试，不能再给一份完整预算：第一次 call() 内部已经按
@@ -443,7 +443,7 @@ json tool_filter_results(Session::CallCtx& c, const json& a) {
     return c.send(GGCMD_FILTER_RESULTS);
 }
 
-/* 屏幕差分（gg_screen_diff）。
+/* 屏幕差分（memko_screen_diff）。
  *
  * 视觉只回答「这块画面变了没」，不读数字 —— OCR 认错一个数字会让整轮搜索报废，
  * 精确值一律走内存。
@@ -522,7 +522,7 @@ json tool_screen_diff(Session::CallCtx& c, const json& a) {
     return c.ok(r);
 }
 
-/* 等画面变化 → 自动 refine（gg_screen_watch_refine）。
+/* 等画面变化 → 自动 refine（memko_screen_watch_refine）。
  *
  * 把「人盯着屏幕等数字变」替 AI 做完：轮询 ROI，一变就 refine。省掉的不是截图时间，
  * 是 AI 自己"截图→比对→再截图"的两三轮推理。
@@ -776,7 +776,7 @@ json tool_read(Session::CallCtx& c, const json& a) {
     if (json g = force_guard(c, a); !g.is_null()) return g;
     return c.send(GGCMD_READ);
 }
-json tool_read_bytes(Session::CallCtx& c, const json& a) {   // gg_read_bytes / gg_hex_dump
+json tool_read_bytes(Session::CallCtx& c, const json& a) {   // memko_read_bytes / memko_hex_dump
     if (!a.contains("addr")) return c.fail(GGERR_BAD_REQUEST, "addr required");
     // 落盘模式（save_to）：server 自动分段循环读（agentd 单段上限 65536），原始二进制
     // 写本地文件，只返回元信息，不占对话带宽。三条硬约束：
@@ -1213,14 +1213,14 @@ json tool_module_unhide(Session::CallCtx& c, const json& a) {
 // g_eng 是全局单例，UI 与 MCP 各开一条连接时，结果集和 attach 目标本来就是同一份。
 // 要补的不是数据同步，而是"对方在干什么"：
 //
-//   gg_context     AI 读人手动搜了什么值/类型/区域、选中了哪一行
-//   gg_ui_command  AI 让人面前的窗口执行动作（人不用把参数再敲一遍）
+//   memko_context     AI 读人手动搜了什么值/类型/区域、选中了哪一行
+//   memko_ui_command  AI 让人面前的窗口执行动作（人不用把参数再敲一遍）
 //
 // 通道是 build/gg-shared/ 下的文件（见 server/shared_ctx.h）：不占端口、崩溃安全、
 // 出问题 cat 一下就知道谁写了什么。UI 每 200ms 轮询指令。
 //
 // 只覆盖"看"和"定位"类操作（attach / 搜索 / 选中 / 读取 / 导出），不含 write / freeze
-// —— 改内存走 gg_write 那条有 safe_mode 和审计的路径，不在这里开第二条。
+// —— 改内存走 memko_write 那条有 safe_mode 和审计的路径，不在这里开第二条。
 
 json tool_context(Session::CallCtx& c, const json&) {
     json out = json::object();
@@ -1303,7 +1303,7 @@ json tool_ui_command(Session::CallCtx& c, const json& a) {
     }
     return c.ok(json{{"op", op}, {"queued", true}, {"id", idbuf},
                      {"hint", "UI 5 秒内没回执，指令仍留在队列里；"
-                              "可以用 gg_context 看它有没有执行"}});
+                              "可以用 memko_context 看它有没有执行"}});
 }
 
 // ---- 硬件断点 ----
@@ -1383,79 +1383,79 @@ json tool_annotate_context(Session::CallCtx& c, const json& a) {
 // ---- 分发表（单一数据源；与 schema.cpp::build() 的工具清单交叉校验见
 //      tests/unit/check_dispatch_consistency.py）----
 const ToolEntry kTools[] = {
-    {"gg_list_processes",   tool_list_processes,   false},
-    {"gg_attach",           tool_attach,           false},
-    {"gg_detach",           tool_detach,           false},
-    {"gg_target_info",      tool_target_info,      false},
-    {"gg_module_list",      tool_module_list,      false},
+    {"memko_list_processes",   tool_list_processes,   false},
+    {"memko_attach",           tool_attach,           false},
+    {"memko_detach",           tool_detach,           false},
+    {"memko_target_info",      tool_target_info,      false},
+    {"memko_module_list",      tool_module_list,      false},
 
-    {"gg_search",           tool_search,           false},
-    {"gg_search_unknown_init", tool_search_unknown_init, false},
-    {"gg_search_refine",    tool_search_refine,    false},
-    {"gg_search_undo",      tool_search_undo,      false},
-    {"gg_filter_results",   tool_filter_results,   false},
-    {"gg_screen_diff",      tool_screen_diff,      false},
-    {"gg_screen_watch_refine", tool_screen_watch_refine, false},
-    {"gg_search_range",     tool_search_range,     false},
-    {"gg_result_count",     tool_result_count,     false},
-    {"gg_get_results",      tool_get_results,      false},
-    {"gg_clear_results",    tool_clear_results,    false},
-    {"gg_results_save",     tool_results_save,     false},
-    {"gg_results_load",     tool_results_load,     false},
-    {"gg_results_refresh",  tool_results_refresh,  false},
-    {"gg_region_dump",      tool_region_dump,      false},
-    {"gg_region_restore",   tool_region_restore,   true},
-    {"gg_dump_list",        tool_dump_list,        false},
-    {"gg_region_diff",      tool_region_diff,      false},
+    {"memko_search",           tool_search,           false},
+    {"memko_search_unknown_init", tool_search_unknown_init, false},
+    {"memko_search_refine",    tool_search_refine,    false},
+    {"memko_search_undo",      tool_search_undo,      false},
+    {"memko_filter_results",   tool_filter_results,   false},
+    {"memko_screen_diff",      tool_screen_diff,      false},
+    {"memko_screen_watch_refine", tool_screen_watch_refine, false},
+    {"memko_search_range",     tool_search_range,     false},
+    {"memko_result_count",     tool_result_count,     false},
+    {"memko_get_results",      tool_get_results,      false},
+    {"memko_clear_results",    tool_clear_results,    false},
+    {"memko_results_save",     tool_results_save,     false},
+    {"memko_results_load",     tool_results_load,     false},
+    {"memko_results_refresh",  tool_results_refresh,  false},
+    {"memko_region_dump",      tool_region_dump,      false},
+    {"memko_region_restore",   tool_region_restore,   true},
+    {"memko_dump_list",        tool_dump_list,        false},
+    {"memko_region_diff",      tool_region_diff,      false},
 
-    {"gg_read",             tool_read,             false},
-    {"gg_read_bytes",       tool_read_bytes,       false},
-    {"gg_hex_dump",         tool_read_bytes,       false},
-    {"gg_view_memory",      tool_view_memory,      false},
-    {"gg_write",            tool_write,            true},
-    {"gg_set_results",      tool_set_results,      true},
-    {"gg_freeze",           tool_freeze,           true},
-    {"gg_unfreeze",         tool_unfreeze,         true},
-    {"gg_freeze_results",   tool_freeze_results,   true},
-    {"gg_freeze_save",      tool_freeze_save,      false},
-    {"gg_freeze_load",      tool_freeze_load,      true},
+    {"memko_read",             tool_read,             false},
+    {"memko_read_bytes",       tool_read_bytes,       false},
+    {"memko_hex_dump",         tool_read_bytes,       false},
+    {"memko_view_memory",      tool_view_memory,      false},
+    {"memko_write",            tool_write,            true},
+    {"memko_set_results",      tool_set_results,      true},
+    {"memko_freeze",           tool_freeze,           true},
+    {"memko_unfreeze",         tool_unfreeze,         true},
+    {"memko_freeze_results",   tool_freeze_results,   true},
+    {"memko_freeze_save",      tool_freeze_save,      false},
+    {"memko_freeze_load",      tool_freeze_load,      true},
 
-    {"gg_module_base",      tool_module_base,      false},
-    {"gg_calc_offset",      tool_calc_offset,      false},
-    {"gg_aob_resolve",      tool_aob_resolve,      false},
-    {"gg_pointer_scan",     tool_pointer_scan,     false},
-    {"gg_pointer_chain",    tool_pointer_chain,    false},
-    {"gg_pointer_path",     tool_pointer_path,     false},
-    {"gg_resolve_symbol",   tool_resolve_symbol,   false},
+    {"memko_module_base",      tool_module_base,      false},
+    {"memko_calc_offset",      tool_calc_offset,      false},
+    {"memko_aob_resolve",      tool_aob_resolve,      false},
+    {"memko_pointer_scan",     tool_pointer_scan,     false},
+    {"memko_pointer_chain",    tool_pointer_chain,    false},
+    {"memko_pointer_path",     tool_pointer_path,     false},
+    {"memko_resolve_symbol",   tool_resolve_symbol,   false},
 
-    {"gg_pause",            tool_pause,            true},
-    {"gg_resume",           tool_resume,           true},
+    {"memko_pause",            tool_pause,            true},
+    {"memko_resume",           tool_resume,           true},
 
-    {"gg_ghost_tap",        tool_ghost_tap,        true},
-    {"gg_ghost_swipe",      tool_ghost_swipe,      true},
+    {"memko_ghost_tap",        tool_ghost_tap,        true},
+    {"memko_ghost_swipe",      tool_ghost_swipe,      true},
 
-    {"gg_self_test",        tool_self_test,        false},
-    {"gg_kernel_status",    tool_kernel_status,    false},
-    {"gg_status",           tool_status,           false},
-    {"gg_shell",            tool_shell,            true},
-    {"gg_device_info",      tool_device_info,      false},
-    {"gg_module_unhide",    tool_module_unhide,    true},
+    {"memko_self_test",        tool_self_test,        false},
+    {"memko_kernel_status",    tool_kernel_status,    false},
+    {"memko_status",           tool_status,           false},
+    {"memko_shell",            tool_shell,            true},
+    {"memko_device_info",      tool_device_info,      false},
+    {"memko_module_unhide",    tool_module_unhide,    true},
 
-    {"gg_watch_set",        tool_watch_set,        true},
-    {"gg_watch_poll",       tool_watch_poll,       false},
-    {"gg_watch_inject",     tool_watch_inject,     false},
-    {"gg_watch_clear",      tool_watch_clear,      true},
-    {"gg_disassemble",      tool_disassemble,      false},
+    {"memko_watch_set",        tool_watch_set,        true},
+    {"memko_watch_poll",       tool_watch_poll,       false},
+    {"memko_watch_inject",     tool_watch_inject,     false},
+    {"memko_watch_clear",      tool_watch_clear,      true},
+    {"memko_disassemble",      tool_disassemble,      false},
 
-    {"gg_annotate_add",     tool_annotate_add,     false},
-    {"gg_annotate_list",    tool_annotate_list,    false},
-    {"gg_annotate_get",     tool_annotate_get,     false},
-    {"gg_annotate_remove",  tool_annotate_remove,  false},
-    {"gg_annotate_context", tool_annotate_context, false},
+    {"memko_annotate_add",     tool_annotate_add,     false},
+    {"memko_annotate_list",    tool_annotate_list,    false},
+    {"memko_annotate_get",     tool_annotate_get,     false},
+    {"memko_annotate_remove",  tool_annotate_remove,  false},
+    {"memko_annotate_context", tool_annotate_context, false},
 
     // UI 联动：和 gg-ui 共用一份工作上下文
-    {"gg_context",          tool_context,          false},
-    {"gg_ui_command",       tool_ui_command,       false},
+    {"memko_context",          tool_context,          false},
+    {"memko_ui_command",       tool_ui_command,       false},
 };
 
 }  // namespace

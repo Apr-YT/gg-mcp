@@ -1,4 +1,4 @@
-/* cmd_shell.c — gg_shell 工具实现（自 main.c 拆出，2026-08-28）
+/* cmd_shell.c — memko_shell 工具实现（自 main.c 拆出，2026-08-28）
  *
  * 安全模型（与 tests/unit/test_shell_security.c 共享 shell_util.h 单一事实源）：
  *   - 不经 sh -c，fork + execvp 直执行 argv（走 PATH）——天然免疫 ; | & $() 注入

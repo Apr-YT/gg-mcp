@@ -125,7 +125,7 @@ scheduling while atomic。
 
 **容量与边界**：
 
-- ARM64 只有 6 个硬件断点槽，`gg_watch_set` 后必须 `gg_watch_clear`，否则后续
+- ARM64 只有 6 个硬件断点槽，`memko_watch_set` 后必须 `memko_watch_clear`，否则后续
   `INST` 返回 `-ENOSPC`（表现为"代码坏了"，实际是槽被占）。
 - 模块静态句柄表 `HWBP_MAX_HANDLES=16`，所以 watch 对一个进程最多覆盖前 16 个线程
   （`start_all` 按 `/proc/<pid>/task` 顺序注册，第 17 个起 ENOSPC 被跳过）。
@@ -174,7 +174,7 @@ hwbp 的 handler 由内核在**自己的调用点**调用，检查在调用方�
   `agentd.conf` 的 key 加载会对不上节点名。回滚要么临时改回旧 key（用完立刻换回、
   不写回仓库），要么 `insmod proc_key=<旧 key>`。
 - 换完 KO 后 agentd 手里的 fd 全指向死 inode，要么重启 agentd，要么
-  `gg_kernel_status{"op":"reconnect"}` 热重连。热重连不动 `session_pid`，
+  `memko_kernel_status{"op":"reconnect"}` 热重连。热重连不动 `session_pid`，
   但已装载的 hwbp 属于旧模块实例，**要重新 set**。
 
 ## 8. 改完怎么验

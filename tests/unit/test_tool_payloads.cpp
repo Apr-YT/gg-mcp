@@ -4,7 +4,7 @@
 // 「非法枚举必须在 device_call 之前被拒」，合法参数的**转发**从没被验证过。
 // 结果是「schema 声明了某参数、agentd 也实现了，但 session.cpp 里忘了塞进
 // params」这类缺陷完全静默 —— AI 传了没反应，还以为自己改到了行为。
-// 2026-11-10 的静态护栏 check_tool_params.py 抓到了 gg_search_range.aligned，
+// 2026-11-10 的静态护栏 check_tool_params.py 抓到了 memko_search_range.aligned，
 // 但静态解析只能看「读了哪些键」，看不到「读出来的值到底怎么写的」。
 //
 // 做法：本机 127.0.0.1 起一个假 agentd（fake_agentd.h —— 真 socket、真
@@ -65,7 +65,7 @@ int main() {
      * aligned 是 2026-11-10 静态护栏抓到的真缺陷（此前 PC 侧从不转发）。 */
     {
         fake.clear();
-        json r = s.call_tool("gg_search_range",
+        json r = s.call_tool("memko_search_range",
                               json{{"min", 1}, {"max", 100}, {"type", "qword"},
                                    {"region", "writable"}, {"module", "libil2cpp.so"},
                                    {"aligned", false}});
@@ -89,18 +89,18 @@ int main() {
      * 若把 null 当 0 转发，默认语义被悄悄翻成逐字节 —— 结果数虚高且看不出原因。 */
     {
         fake.clear();
-        s.call_tool("gg_search_range", json{{"min", 1}, {"max", 2}});
+        s.call_tool("memko_search_range", json{{"min", 1}, {"max", 2}});
         check(!fake.last().params.contains("aligned"), "sr) missing aligned -> not sent");
 
         fake.clear();
-        s.call_tool("gg_search_range", json{{"min", 1}, {"max", 2}, {"aligned", nullptr}});
+        s.call_tool("memko_search_range", json{{"min", 1}, {"max", 2}, {"aligned", nullptr}});
         check(!fake.last().params.contains("aligned"), "sr) aligned=null -> not sent");
     }
 
     /* 3) aligned 显式非法必须在本地拒（不能静默当 0/1 发下去）。 */
     {
         fake.clear();
-        json r = s.call_tool("gg_search_range",
+        json r = s.call_tool("memko_search_range",
                              json{{"min", 1}, {"max", 2}, {"aligned", "yes"}});
         check(is_error(r), "sr) aligned=\"yes\" -> isError");
         check(fake.count() == 0, "sr) aligned=\"yes\" sends nothing to device");
@@ -110,7 +110,7 @@ int main() {
      * agentd 按 ->valuestring 取地址，数字原样透传会拿到 NULL。 */
     {
         fake.clear();
-        json r = s.call_tool("gg_read", json{{"addr", 4096}, {"type", "qword"}});
+        json r = s.call_tool("memko_read", json{{"addr", 4096}, {"type", "qword"}});
         check(!is_error(r), "read) call accepted");
         auto q = fake.last();
         check(q.cmd == GGCMD_READ, "read) cmd == GGCMD_READ");
@@ -121,7 +121,7 @@ int main() {
     /* 5) 结果分页：offset/limit 有默认值，且 2026-11-10 起不再带已废弃的 type。 */
     {
         fake.clear();
-        s.call_tool("gg_get_results", json::object());
+        s.call_tool("memko_get_results", json::object());
         auto q = fake.last();
         check(q.cmd == GGCMD_GET_RESULTS, "gr) cmd == GGCMD_GET_RESULTS");
         check(q.params.value("offset", -1) == 0 && q.params.value("limit", -1) == 100,
@@ -133,7 +133,7 @@ int main() {
      * 这条同时护住 check_tool_params.py 的 for-list 解析。 */
     {
         fake.clear();
-        json r = s.call_tool("gg_watch_inject",
+        json r = s.call_tool("memko_watch_inject",
                              json{{"pc", 4096}, {"sp", "0x7ff000"}, {"lr", 16}});
         check(!is_error(r), "wi) call accepted");
         auto q = fake.last();
@@ -147,7 +147,7 @@ int main() {
     /* 7) 区域差异：可选参数只在给出时下发，gap/limit 走显式值。 */
     {
         fake.clear();
-        s.call_tool("gg_region_diff",
+        s.call_tool("memko_region_diff",
                     json{{"name", "hp1"}, {"other", "hp0"}, {"gap", 0}, {"limit", 10}});
         auto q = fake.last();
         check(q.cmd == GGCMD_REGION_DIFF, "rd) cmd == GGCMD_REGION_DIFF");
@@ -157,24 +157,24 @@ int main() {
         check(q.params.value("limit", -1) == 10, "rd) limit forwarded");
 
         fake.clear();
-        s.call_tool("gg_region_diff", json{{"name", "hp1"}});
+        s.call_tool("memko_region_diff", json{{"name", "hp1"}});
         check(!fake.last().params.contains("other"), "rd) absent other not sent");
     }
 
     /* 8) 落盘类工具的 name 透传（设备端拼路径，PC 侧只做字符集校验）。 */
     {
         fake.clear();
-        s.call_tool("gg_freeze_save", json{{"name", "boss_fight"}});
+        s.call_tool("memko_freeze_save", json{{"name", "boss_fight"}});
         check(fake.last().cmd == GGCMD_FREEZE_SAVE, "fs) cmd == GGCMD_FREEZE_SAVE");
         check(fake.last().params.value("name", std::string()) == "boss_fight", "fs) name forwarded");
 
         fake.clear();
-        s.call_tool("gg_freeze_load", json{{"name", "boss_fight"}});
+        s.call_tool("memko_freeze_load", json{{"name", "boss_fight"}});
         check(fake.last().cmd == GGCMD_FREEZE_LOAD, "fl) cmd == GGCMD_FREEZE_LOAD");
         check(fake.last().params.value("name", std::string()) == "boss_fight", "fl) name forwarded");
 
         fake.clear();
-        s.call_tool("gg_region_dump", json{{"name", "hp"}, {"addr", "0x1000"}, {"len", 4096}});
+        s.call_tool("memko_region_dump", json{{"name", "hp"}, {"addr", "0x1000"}, {"len", 4096}});
         auto q = fake.last();
         check(q.cmd == GGCMD_REGION_DUMP, "dump) cmd == GGCMD_REGION_DUMP");
         check(q.params.value("addr", std::string()) == "0x1000", "dump) addr kept");
@@ -184,7 +184,7 @@ int main() {
     /* 9) 指针扫描：lookback/cap/aligned 三个可调项都是"给了才下发"。 */
     {
         fake.clear();
-        s.call_tool("gg_pointer_scan",
+        s.call_tool("memko_pointer_scan",
                     json{{"type", "qword"}, {"addr", "0x2000"}, {"lookback", 256},
                          {"cap", 10}, {"aligned", true}});
         auto q = fake.last();
@@ -199,7 +199,7 @@ int main() {
     /* 10) 恢复：addr 缺省不能编出 0（0 会被当成"显式写回地址 0"）。 */
     {
         fake.clear();
-        s.call_tool("gg_region_restore", json{{"name", "hp"}});
+        s.call_tool("memko_region_restore", json{{"name", "hp"}});
         auto q = fake.last();
         check(q.cmd == GGCMD_REGION_RESTORE, "rs) cmd == GGCMD_REGION_RESTORE");
         check(!q.params.contains("addr"), "rs) absent addr not sent (0 means override)");
@@ -212,7 +212,7 @@ int main() {
      *     带 offset 必须明确拒绝，不能静默忽略后写错地址。 */
     {
         fake.clear();
-        s.call_tool("gg_freeze_results", json{{"value", "7"}, {"limit", 10}});
+        s.call_tool("memko_freeze_results", json{{"value", "7"}, {"limit", 10}});
         auto q = fake.last();
         check(q.cmd == GGCMD_FREEZE_RESULTS, "fr) cmd == GGCMD_FREEZE_RESULTS");
         json legacy = json{{"limit", 10}, {"value", "7"}};
@@ -221,7 +221,7 @@ int main() {
               "fr) 不带 offset 时请求负载逐字节一致（无 offset 键）");
 
         fake.clear();
-        s.call_tool("gg_freeze_results",
+        s.call_tool("memko_freeze_results",
                     json{{"value", "7"}, {"limit", 10}, {"offset", 1000}});
         q = fake.last();
         check(q.params.value("offset", -1) == 1000, "fr) offset 原样下发");
@@ -230,14 +230,14 @@ int main() {
 
     {
         fake.clear();
-        json r = s.call_tool("gg_freeze_results", json{{"offset", -1}});
+        json r = s.call_tool("memko_freeze_results", json{{"offset", -1}});
         check(is_error(r), "fr) 负 offset 本地拒绝");
         check(fake.count() == 0, "fr) 负 offset 不发到设备");
     }
 
     {
         fake.clear();
-        s.call_tool("gg_set_results", json{{"all", true}, {"value", "5"}});
+        s.call_tool("memko_set_results", json{{"all", true}, {"value", "5"}});
         auto q = fake.last();
         check(q.cmd == GGCMD_SET_RESULTS, "sr2) cmd == GGCMD_SET_RESULTS");
         json legacy = json{{"all", true}, {"value", "5"}};
@@ -245,7 +245,7 @@ int main() {
               "sr2) all 不带 offset/limit 时负载逐字节一致");
 
         fake.clear();
-        s.call_tool("gg_set_results",
+        s.call_tool("memko_set_results",
                     json{{"all", true}, {"value", "5"}, {"offset", 2000}, {"limit", 500}});
         q = fake.last();
         check(q.params.value("offset", -1) == 2000 && q.params.value("limit", -1) == 500,
@@ -255,36 +255,36 @@ int main() {
     {
         /* values 形式：带 offset 是误用 —— 必须在本地拒绝且不发帧 */
         fake.clear();
-        json r = s.call_tool("gg_set_results",
+        json r = s.call_tool("memko_set_results",
                              json{{"values", json::array({{{"index", 0}, {"value", "1"}}})},
                                    {"offset", 10}});
         check(is_error(r), "sr2) values + offset -> isError");
         check(fake.count() == 0, "sr2) values + offset 不发到设备");
     }
 
-    /* 12) gg_kernel_status 的 op 透传（2026-11-27）：op="reconnect" 原样下发；
+    /* 12) memko_kernel_status 的 op 透传（2026-11-27）：op="reconnect" 原样下发；
      *     不传时必须与旧版负载逐字节一致（老客户端只读状态）；非法值本地拒，
      *     不能静默忽略 —— 否则调用方会以为"重连过了"而其实只读到旧状态。 */
     {
         fake.clear();
-        json r = s.call_tool("gg_kernel_status", json{{"op", "reconnect"}});
+        json r = s.call_tool("memko_kernel_status", json{{"op", "reconnect"}});
         check(!is_error(r), "ks) op=reconnect call accepted");
         auto q = fake.last();
         check(q.cmd == GGCMD_KERNEL_STATUS, "ks) cmd == GGCMD_KERNEL_STATUS");
         check(q.params.value("op", std::string()) == "reconnect", "ks) op forwarded");
 
         fake.clear();
-        s.call_tool("gg_kernel_status", json::object());
+        s.call_tool("memko_kernel_status", json::object());
         q = fake.last();
         check(q.cmd == GGCMD_KERNEL_STATUS, "ks) cmd without op");
         check(q.params.empty(), "ks) missing op -> empty payload (old client unchanged)");
 
         fake.clear();
-        s.call_tool("gg_kernel_status", json{{"op", nullptr}});
+        s.call_tool("memko_kernel_status", json{{"op", nullptr}});
         check(fake.last().params.empty(), "ks) op=null -> empty payload");
 
         fake.clear();
-        json bad = s.call_tool("gg_kernel_status", json{{"op", "reboot"}});
+        json bad = s.call_tool("memko_kernel_status", json{{"op", "reboot"}});
         check(is_error(bad), "ks) op=\"reboot\" -> isError");
         check(fake.count() == 0, "ks) invalid op sends nothing to device");
     }

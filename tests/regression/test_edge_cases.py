@@ -155,7 +155,7 @@ def case_no_device():
         c.init()
         t0 = time.time()
         try:
-            r = c.call("tools/call", {"name": "gg_list_processes", "arguments": {}}, timeout=30)
+            r = c.call("tools/call", {"name": "memko_list_processes", "arguments": {}}, timeout=30)
             elapsed = time.time() - t0
             txt = json.dumps(r).upper()
             is_err = bool((r.get("result") or {}).get("isError")) or ("NO_DEVICE" in txt)
@@ -179,7 +179,7 @@ def case_normal():
     try:
         c.init()
         t0 = time.time()
-        r = c.call("tools/call", {"name": "gg_kernel_status", "arguments": {}}, timeout=60)
+        r = c.call("tools/call", {"name": "memko_kernel_status", "arguments": {}}, timeout=60)
         elapsed = time.time() - t0
         ok = not (r.get("result") or {}).get("isError")
         check("normal call succeeds", ok, "%.2fs" % elapsed)
@@ -201,7 +201,7 @@ def case_agentd_down():
         c.init()
         t0 = time.time()
         try:
-            r = c.call("tools/call", {"name": "gg_kernel_status", "arguments": {}}, timeout=150)
+            r = c.call("tools/call", {"name": "memko_kernel_status", "arguments": {}}, timeout=150)
             elapsed = time.time() - t0
             is_err = bool((r.get("result") or {}).get("isError"))
             # 关键：它必须"尝试过重试"（耗时明显长于正常），而不是像无设备那样秒失败

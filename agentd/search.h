@@ -253,7 +253,7 @@ typedef struct gg_chain_node {
     int64_t  offset;   /* 下一级地址 - value（可负：lookback 命中偏移） */
 } gg_chain_node_t;
 
-typedef struct gg_pointer_chain {
+typedef struct memko_pointer_chain {
     size_t          depth;                        /* 链长度（级数） */
     gg_chain_node_t nodes[GG_CHAIN_MAX_DEPTH];
 } gg_pointer_chain_t;

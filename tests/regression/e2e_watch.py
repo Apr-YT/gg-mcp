@@ -121,23 +121,23 @@ def main():
     send({"jsonrpc": "2.0", "method": "notifications/initialized"})
     time.sleep(0.2)
 
-    r = call(2, "gg_kernel_status", {})
+    r = call(2, "memko_kernel_status", {})
     ok("__error__" not in r and not r.get("degraded", False),
        "kernel_status", json.dumps(r, ensure_ascii=False)[:160])
 
-    r = call(3, "gg_attach", {"pid": pid})
+    r = call(3, "memko_attach", {"pid": pid})
     ok("__error__" not in r, "attach pid=%d" % pid,
        json.dumps(r, ensure_ascii=False)[:160])
 
     # 3. 三断点并存
     for i, ad in enumerate(addrs):
-        r = call(10 + i, "gg_watch_set", {"addr": "0x" + ad})
+        r = call(10 + i, "memko_watch_set", {"addr": "0x" + ad})
         bps = r.get("breakpoints", [])
         ok(len(bps) == i + 1, "watch_set #%d" % (i + 1),
            "breakpoints=%d" % len(bps))
 
     time.sleep(3)
-    r = call(20, "gg_watch_poll", {})
+    r = call(20, "memko_watch_poll", {})
     hits = r.get("list", [])
     if hits:
         print("poll#1 首条原始:", json.dumps(hits[0], ensure_ascii=False)[:400])
@@ -149,10 +149,10 @@ def main():
        json.dumps(per, ensure_ascii=False)[:200])
 
     # 4. 按址清除一个，其余两个继续命中
-    r = call(21, "gg_watch_clear", {"addr": "0x" + addr2})
+    r = call(21, "memko_watch_clear", {"addr": "0x" + addr2})
     print("clear 返回:", json.dumps(r, ensure_ascii=False)[:200])
     time.sleep(2)
-    r = call(22, "gg_watch_poll", {})
+    r = call(22, "memko_watch_poll", {})
     hits = r.get("list", [])
     if hits:
         print("poll#2 首条原始:", json.dumps(hits[0], ensure_ascii=False)[:400])
@@ -164,7 +164,7 @@ def main():
        json.dumps(per, ensure_ascii=False)[:200])
 
     # 5. module 搜索（修复后默认 REGION_ALL）
-    r = call(30, "gg_search",
+    r = call(30, "memko_search",
              {"value": "WATCHTEST", "type": "bytes", "encoding": "utf-8",
               "substring": True, "module": "watchtest"})
     print("search 原始:", json.dumps(r, ensure_ascii=False)[:600])
@@ -172,7 +172,7 @@ def main():
     ok(cnt > 0 and not r.get("degraded", False),
        "search module=watchtest", "count=%d" % cnt)
 
-    call(40, "gg_detach", {})
+    call(40, "memko_detach", {})
     p.stdin.close()
     try:
         p.wait(timeout=10)

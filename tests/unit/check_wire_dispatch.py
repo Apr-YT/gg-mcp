@@ -41,7 +41,7 @@ KNOWN_UNSENT = {
     "GGCMD_PING":
         "连通性探测。协议允许未认证连接发它，但当前 PC 侧从不主动发",
     "GGCMD_HEX_DUMP":
-        "别名 case。工具 gg_hex_dump 走 READ_BYTES，agentd 按 h->cmd 回填不同的命令值",
+        "别名 case。工具 memko_hex_dump 走 READ_BYTES，agentd 按 h->cmd 回填不同的命令值",
     "GGCMD_LOAD_GG":
         "GG 核心注入链已删，case 保留只为返回错误（PROJECT_MAP §5 的 5 条占位之一）",
     "GGCMD_CORE_VERSIONS":

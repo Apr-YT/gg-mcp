@@ -22,7 +22,7 @@
 
 | # | 项 | 判据 |
 |---|---|---|
-| 1 | 驱动自检 | `gg_kernel_status` → `state=1 kernel-driver`，`error` 空 |
+| 1 | 驱动自检 | `memko_kernel_status` → `state=1 kernel-driver`，`error` 空 |
 | 2 | 全链路 itest | `deploy.ps1` → `run_itest.ps1` **ALL PASS** |
 | 3 | 隐蔽性 | `check_stealth.sh` 12 项全 PASS（含"功能仍正常"那一项） |
 | 4 | 搜索 | 精确 / 区间 / AoB / 模糊 init+refine 各一条命中，数量与预期一致 |
@@ -46,7 +46,7 @@ scripts\build_ko.bat all          # 改了驱动才需要
 
 scripts\deploy.ps1                # push / insmod / adb forward / 起 agentd，拉回 wire key
 
-build\pc\gg-ghost-mcp.exe --config configs\server.json   # 再调 gg_kernel_status，期望 state=1
+build\pc\gg-ghost-mcp.exe --config configs\server.json   # 再调 memko_kernel_status，期望 state=1
 
 tests\integration\run_itest.ps1
 1..5 | ForEach-Object { tests\integration\run_itest.ps1 }   # 冻结/回滚类时序用例连跑 5 轮

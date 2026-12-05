@@ -1,7 +1,7 @@
 # UE4_REFLECTION.md — 不装 frida 定位 UE4 对象
 
 > 方法（签名 → 命中 → 反汇编 → 全局地址 → 解引用）通用；文中偏移只对当时那个游戏版本成立。
-> `gg_aob_resolve` 的实战来源就是本文。工具：`scripts/arm64_globals.py`、
+> `memko_aob_resolve` 的实战来源就是本文。工具：`scripts/arm64_globals.py`、
 > `scripts/ue4_esp_probe.py`。
 
 ## 为什么不用 frida
@@ -10,8 +10,8 @@
 
 | frida | 替代 | 状态 |
 |---|---|---|
-| `Module.findExportByName` | `gg_module_base` + `llvm-readelf` 查 `.dynsym` | ✓ |
-| `Memory.scanSync`（带 `??`） | `gg_search(type=bytes)` | ✓ |
+| `Module.findExportByName` | `memko_module_base` + `llvm-readelf` 查 `.dynsym` | ✓ |
+| `Memory.scanSync`（带 `??`） | `memko_search(type=bytes)` | ✓ |
 | `Instruction.parse`（ADRP/ADD） | `scripts/arm64_globals.py` 自己解码 | ✓ |
 
 ## 1. GName 的弯路（重要教训）
@@ -31,7 +31,7 @@ UE 4.23+ 的 `FNameEntryHeader` 布局（`len=4, wide=0`）。
 ## 2. GUObjectArray（打通的部分）
 
 签名 `e1 ?? 40 b9 e2 ?? 40 b9 e3 ?? 40 39`，离线扫 `libUE4.so` 唯一命中于文件偏移
-`0x686F80C`；运行时 `gg_search` 带通配验证：命中地址 = base + 0x686F80C，完全一致（462ms）。
+`0x686F80C`；运行时 `memko_search` 带通配验证：命中地址 = base + 0x686F80C，完全一致（462ms）。
 
 算全局地址：`arm64_globals.py 0x686F7F0` → `0x686F818 adrp+ldr 0xA76B028`，
 `base + 0xA76B028` 读出 `GUObjectArray` 指针。

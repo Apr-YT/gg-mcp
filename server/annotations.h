@@ -1,7 +1,7 @@
 // annotations.h — 轻量标注库（JSON 文件持久化）
 //
 // AI 逆向分析时每发现一个字段（金币/血量/坐标…）就保存一条标注，
-// 后续会话/调用通过 gg_annotate_context 把标注作为上下文注入，
+// 后续会话/调用通过 memko_annotate_context 把标注作为上下文注入，
 // 实现跨会话的"记忆"。
 //
 // 数据模型: {"annotations": {"<tag>": {...}}}

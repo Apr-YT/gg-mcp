@@ -20,7 +20,7 @@
 **半帧语义**：重组到一半失败时，对端已经执行过命令并发出过前 N 字节，所以
 不能当"没收到响应"处理——客户端不重放、不报超时，对外 `GGERR_NO_DEVICE` +
 `OutcomeUnknown`，`last_error` 写明已重组字节数，半截 payload 一律不交给上层。
-驱动侧按"命令已执行"对待，重复请求会造成副作用（`gg_write` 写两次）。
+驱动侧按"命令已执行"对待，重复请求会造成副作用（`memko_write` 写两次）。
 
 ## 2. 小帧 40ms：Nagle + delayed ACK
 
@@ -78,8 +78,8 @@ AI 传了没反应，还以为改到了行为。两条互补的检查：
 `aligned` 的 null 语义：判据是 `contains("aligned") && !is_null()`，
 null 与缺省等价。照搬 `parse_flag01` 会把"不传 = 1、传 null = 0"，默认值被悄悄翻成逐字节。
 
-历史上这套检查抓出三个真问题：`gg_search_range.aligned` 从未转发、
-`gg_hex_dump.save_to` 未声明、`gg_get_results.type` 已废弃仍挂着。
+历史上这套检查抓出三个真问题：`memko_search_range.aligned` 从未转发、
+`memko_hex_dump.save_to` 未声明、`memko_get_results.type` 已废弃仍挂着。
 
 ## 6. 传输类单测：不要用紧墙钟阈值
 
@@ -128,19 +128,19 @@ stdout 重定向时默认全缓冲，用例挂住会整体丢输出，必须 `se
 （header-only）。用文件不用 socket：崩溃后文件还在、零依赖、`cat` 就知道谁写了什么；
 原子写是 tmp+rename。
 
-- `gg_context` 让 AI 读人的上下文，`gg_ui_command` 让 AI 驱动窗口
+- `memko_context` 让 AI 读人的上下文，`memko_ui_command` 让 AI 驱动窗口
   （attach/search/refine/select/read/export/refresh）。**故意不含 write/freeze**——
-  改内存只走 `gg_write` 那条有 safe_mode 和审计的路径。
+  改内存只走 `memko_write` 那条有 safe_mode 和审计的路径。
 - `search.mode` 必须传：range 模式下 `value` 是 `"90-110"`，不标模式 AI 会当字面量。
 - `ui_alive` 不能只看 ts：正常退出写 `closed:true`，强杀不会，所以还要 ts 3 秒过期兜底。
-- UI 没开时 `gg_ui_command` 直接报错，不能把命令埋进队列（否则下次开 UI 会执行一条
+- UI 没开时 `memko_ui_command` 直接报错，不能把命令埋进队列（否则下次开 UI 会执行一条
   几十分钟前的 attach）；UI 侧也校验 30 秒过期。
 
 ## 8. 已知限制
 
 - `force=1` 永久禁用：`is_force_read` 在本机内核 panic，schema 已不声明该参数，
   传了直接 `BAD_REQUEST`。
-- `gg_get_results` limit=10000 约 510–740KB，离 8MiB 重组上限还有余量，
+- `memko_get_results` limit=10000 约 510–740KB，离 8MiB 重组上限还有余量，
   但上调前先看 `GGWM_MAX_REASSEMBLED`。
 - 负载混淆是滚动 XOR（seed 固定 `0xA5`），**是混淆不是加密**。
 - wire 头结构体依赖两端同为小端，没有显式 encode/decode。

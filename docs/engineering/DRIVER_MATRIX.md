@@ -161,5 +161,5 @@ wire 命令码 28/29 保留占位，调用返回明确错误。
 ## 8. 驱动相关待办
 
 - 读路径合并连续页（减少 ioctl 次数，收益待测）。
-- `gg_disassemble` 对 ELF 头起始地址返回 `count=0`，未确认是 capstone 行为还是缺陷。
+- `memko_disassemble` 对 ELF 头起始地址返回 `count=0`，未确认是 capstone 行为还是缺陷。
 - hwbp 双 fd 的 T19–T22 用例（关一个 fd 另一个仍存活、A 清不掉 B）尚缺上机结果。

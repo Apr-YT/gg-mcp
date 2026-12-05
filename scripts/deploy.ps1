@@ -418,7 +418,7 @@ if ($selfCheckFail -gt 0) {
     Write-Host ("  [FAIL] 部署未闭环：{0} 项不一致。" -f $selfCheckFail) -ForegroundColor Red
     Write-Host "         文件已推到设备，问题在内存里那份没换。二选一：" -ForegroundColor DarkYellow
     Write-Host "           reboot（开机脚本 ko-boot.sh 会加载新的），或" -ForegroundColor DarkYellow
-    Write-Host "           停 agentd → gg_module_unhide → rmmod 两个模块 → 重跑本脚本" -ForegroundColor DarkYellow
+    Write-Host "           停 agentd → memko_module_unhide → rmmod 两个模块 → 重跑本脚本" -ForegroundColor DarkYellow
 } else {
     Write-Host "  [OK]   磁盘、内存、驱动自检三者一致" -ForegroundColor Green
 }
@@ -427,4 +427,4 @@ Write-Host ""
 Write-Host "== 部署完成 ==" -ForegroundColor Green
 Write-Host "启动 PC 端 MCP 服务器:"
 Write-Host "  build\pc\gg-ghost-mcp.exe --config configs\server.json --transport http --port 8788"
-Write-Host "然后调 gg_kernel_status 验证: 期望 state=kernel-driver"
+Write-Host "然后调 memko_kernel_status 验证: 期望 state=kernel-driver"

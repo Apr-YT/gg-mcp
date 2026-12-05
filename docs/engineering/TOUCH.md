@@ -4,7 +4,7 @@
 > 不是已完成功能的说明书。
 >
 > 契约现状：wire `GGCMD_GHOST_TAP=40` / `GGCMD_GHOST_SWIPE=41`（已定，别改数值），
-> 工具 `gg_ghost_tap` / `gg_ghost_swipe`（已注册），驱动侧**无实现**。
+> 工具 `memko_ghost_tap` / `memko_ghost_swipe`（已注册），驱动侧**无实现**。
 
 ## 1. 当前状态
 

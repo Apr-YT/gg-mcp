@@ -103,32 +103,32 @@ int main() {
 
     // ---- d4) 端到端：非法枚举必须变成 GGERR_BAD_REQUEST，且不碰设备 ----
     {
-        json r = s.call_tool("gg_search", json{{"value", "100"}, {"type", "nope"}});
-        check(r.value("isError", false) == true, "d4) gg_search bad type -> isError");
-        check(error_code_of(r) == GGERR_BAD_REQUEST, "d4) gg_search bad type -> GGERR_BAD_REQUEST");
+        json r = s.call_tool("memko_search", json{{"value", "100"}, {"type", "nope"}});
+        check(r.value("isError", false) == true, "d4) memko_search bad type -> isError");
+        check(error_code_of(r) == GGERR_BAD_REQUEST, "d4) memko_search bad type -> GGERR_BAD_REQUEST");
 
-        r = s.call_tool("gg_search", json{{"value", "100"}, {"region", "everywhere"}});
-        check(r.value("isError", false) == true, "d4) gg_search bad region -> isError");
-        check(error_code_of(r) == GGERR_BAD_REQUEST, "d4) gg_search bad region -> GGERR_BAD_REQUEST");
+        r = s.call_tool("memko_search", json{{"value", "100"}, {"region", "everywhere"}});
+        check(r.value("isError", false) == true, "d4) memko_search bad region -> isError");
+        check(error_code_of(r) == GGERR_BAD_REQUEST, "d4) memko_search bad region -> GGERR_BAD_REQUEST");
 
-        r = s.call_tool("gg_search_refine", json{{"op", "sideways"}});
-        check(r.value("isError", false) == true, "d4) gg_search_refine bad op -> isError");
-        check(error_code_of(r) == GGERR_BAD_REQUEST, "d4) gg_search_refine bad op -> GGERR_BAD_REQUEST");
+        r = s.call_tool("memko_search_refine", json{{"op", "sideways"}});
+        check(r.value("isError", false) == true, "d4) memko_search_refine bad op -> isError");
+        check(error_code_of(r) == GGERR_BAD_REQUEST, "d4) memko_search_refine bad op -> GGERR_BAD_REQUEST");
     }
 
     // ---- f1) 负数字符串地址必须被拒 ----
     // strtoull 接受前导 '-' 并做模运算："-1" → 0xFFFFFFFFFFFFFFFF，且不设 ERANGE。
     // 旧实现在 dispatch 的集中校验里只看 endptr/ERANGE，负地址会漏过去。
     {
-        json r = s.call_tool("gg_read", json{{"addr", "-1"}, {"type", "dword"}});
+        json r = s.call_tool("memko_read", json{{"addr", "-1"}, {"type", "dword"}});
         check(r.value("isError", false) == true, "f1) addr=\"-1\" -> isError");
         check(error_code_of(r) == GGERR_BAD_REQUEST, "f1) addr=\"-1\" -> GGERR_BAD_REQUEST");
 
-        r = s.call_tool("gg_read", json{{"addr", "-0x10"}, {"type", "dword"}});
+        r = s.call_tool("memko_read", json{{"addr", "-0x10"}, {"type", "dword"}});
         check(error_code_of(r) == GGERR_BAD_REQUEST, "f1) addr=\"-0x10\" -> GGERR_BAD_REQUEST");
 
-        r = s.call_tool("gg_read_bytes", json{{"addr", "-1"}, {"len", 4}});
-        check(error_code_of(r) == GGERR_BAD_REQUEST, "f1) gg_read_bytes addr=\"-1\" rejected");
+        r = s.call_tool("memko_read_bytes", json{{"addr", "-1"}, {"len", 4}});
+        check(error_code_of(r) == GGERR_BAD_REQUEST, "f1) memko_read_bytes addr=\"-1\" rejected");
     }
 
     // ---- f2) force 参数已永久禁用 ----
@@ -137,15 +137,15 @@ int main() {
     // 现在 schema 不再声明 force，且传 1 必须**明确拒绝**：rw-driver 的
     // is_force_read 在本机内核上会 panic，静默忽略会让调用方以为强制读生效了。
     {
-        json r = s.call_tool("gg_read", json{{"addr", "0x1000"}, {"force", "abc"}});
+        json r = s.call_tool("memko_read", json{{"addr", "0x1000"}, {"force", "abc"}});
         check(r.value("isError", false) == true, "f2) force=\"abc\" -> isError");
         check(error_code_of(r) == GGERR_BAD_REQUEST, "f2) force=\"abc\" -> GGERR_BAD_REQUEST");
 
-        r = s.call_tool("gg_read", json{{"addr", "0x1000"}, {"force", 2}});
+        r = s.call_tool("memko_read", json{{"addr", "0x1000"}, {"force", 2}});
         check(error_code_of(r) == GGERR_BAD_REQUEST, "f2) force=2 -> GGERR_BAD_REQUEST");
 
         // 传 1 现在是显式拒绝（不是"放行后由设备端拒"）
-        r = s.call_tool("gg_read", json{{"addr", "0x1000"}, {"force", 1}});
+        r = s.call_tool("memko_read", json{{"addr", "0x1000"}, {"force", 1}});
         check(error_code_of(r) == GGERR_BAD_REQUEST, "f2) force=1 -> GGERR_BAD_REQUEST (disabled)");
 
         // force=0 视同未传：必须继续走 device_call，且请求内容不受影响。
@@ -153,7 +153,7 @@ int main() {
         // 真的发出了一条 GGCMD_READ、addr 规范化成 "0x1000"、且 payload 里
         // 没有 force 键（force 不是设备端参数）。
         fake.clear();
-        r = s.call_tool("gg_read", json{{"addr", "0x1000"}, {"force", 0}});
+        r = s.call_tool("memko_read", json{{"addr", "0x1000"}, {"force", 0}});
         check(error_code_of(r) != GGERR_BAD_REQUEST, "f2) force=0 still accepted");
         auto q = fake.last();
         check(q.cmd == GGCMD_READ, "f2) force=0 -> request actually sent (GGCMD_READ)");

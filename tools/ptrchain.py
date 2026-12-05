@@ -8,7 +8,7 @@ ptrchain.py — 正向指针链追踪（基址 + 偏移链 → 逐级解引用 �
     python ptrchain.py 0x700592d000 0x30 0x100
 base 支持: 0x... / 十进制 / 模块名+0x偏移 (复用模块基址解析)
 每级: addr = prev + off → 读 qword 指针 → 下一级
-指针读取用 view(int32,2) 拼 LE（绕开 gg_read qword 高低 32 位颠倒的 server bug）
+指针读取用 view(int32,2) 拼 LE（绕开 memko_read qword 高低 32 位颠倒的 server bug）
 """
 import sys
 from gg_client import GG, _resolve

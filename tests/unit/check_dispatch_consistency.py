@@ -14,7 +14,7 @@ gg-mcp 分发一致性护栏（工程改动纪律核心）
 设计原则（符合「不影响其他功能」纪律）：
   - 纯静态解析，零编译、零功能风险，可直接进 CI / run_tests.bat
   - 不依赖任何构建产物，git clone 后即可跑
-  - 解析宽松：容忍 `gg_a || gg_b` 合并分支、`gg_status` 等本地处理分支
+  - 解析宽松：容忍 `gg_a || gg_b` 合并分支、`memko_status` 等本地处理分支
 
 用法：
   python check_dispatch_consistency.py [gg_repo_root]
@@ -24,13 +24,14 @@ import os
 import re
 import sys
 
-TOOL_RE = re.compile(r'tool\(\s*"([^"]+)"')          # schema.cpp: tool("gg_xxx",
+TOOL_PREFIX = "memko_"   # 工具名前缀；改项目名时只改这里和 schema/session 里的字符串
+TOOL_RE = re.compile(r'tool\(\s*"([^"]+)"')          # schema.cpp: tool(memko_*,
 # session.cpp 分发名字提取（双模式并集）：
-#  旧 if 链:  if (name == "gg_xxx")            -> NAME_RE
-#  表驱动:    {"gg_xxx", tool_xxx, false},     -> TBL_RE（M1 重构后形态）
-NAME_RE = re.compile(r'name\s*==\s*"([^"]+)"')        # session.cpp: if (name == "gg_xxx"
-TBL_RE  = re.compile(r'\{\s*"(gg_[a-z_]+)"\s*,')      # session.cpp: {"gg_xxx", fn, ...}
-OR_RE   = re.compile(r'name\s*==\s*"([^"]+)"\s*\|\|')  # session.cpp: gg_a || gg_b
+#  旧 if 链:  if (name == memko_a)            -> NAME_RE
+#  表驱动:    {memko_*, tool_xxx, false},     -> TBL_RE（M1 重构后形态）
+NAME_RE = re.compile(r'name\s*==\s*"([^"]+)"')        # session.cpp: if (name == memko_a)
+TBL_RE  = re.compile(r'\{\s*"(' + TOOL_PREFIX + r'[a-z_]+)"\s*,')   # session.cpp: {memko_*, fn, ...}
+OR_RE   = re.compile(r'name\s*==\s*"([^"]+)"\s*\|\|')  # session.cpp: memko_a || memko_b
 
 
 def norm_root(r: str) -> str:
@@ -72,8 +73,8 @@ def extract_session_dispatch(root: str) -> set:
     km = re.search(r"kTools\[\]\s*=\s*\{(.*?)\n\};", text, re.S)
     if km:
         names |= set(TBL_RE.findall(km.group(1)))
-    # 过滤掉非 gg_ 的（理论不会，保险）
-    return {n for n in names if n.startswith("gg_")}
+    # 过滤掉非工具前缀的（理论不会，保险）
+    return {n for n in names if n.startswith(TOOL_PREFIX)}
 
 
 def main() -> int:

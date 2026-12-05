@@ -141,7 +141,8 @@ def strip_comments(text):
 
 # ---------------------------------------------------------------- schema 侧
 
-TOOL_CALL_RE = re.compile(r"\btool\(\s*\"(gg_[A-Za-z0-9_]+)\"")
+TOOL_PREFIX = "memko_"   # 工具名前缀；改项目名时只改这里和 schema/session 里的字符串
+TOOL_CALL_RE = re.compile(r"\btool\(\s*\"(" + TOOL_PREFIX + r"[A-Za-z0-9_]+)\"")
 
 
 def props_keys(props_text):
@@ -212,7 +213,7 @@ def extract_schema(root):
 
 # ---------------------------------------------------------------- session 侧
 
-KTABLE_RE = re.compile(r"\{\s*\"(gg_[A-Za-z0-9_]+)\"\s*,\s*([A-Za-z_][A-Za-z0-9_]*)\s*,")
+KTABLE_RE = re.compile(r"\{\s*\"(" + TOOL_PREFIX + r"[A-Za-z0-9_]+)\"\s*,\s*([A-Za-z_][A-Za-z0-9_]*)\s*,")
 FUNC_DEF_RE = re.compile(
     r"(?:static\s+)?(?:json|void|bool|int)\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)\)\s*\{")
 
@@ -301,7 +302,7 @@ def extract_session(root):
 # 键写 "*" 表示该工具全部键都放过（只用于「整包透传」这类 handler）。
 # 加白名单必须写清理由 —— 它是「这条为什么不修」的唯一记录。
 WARN_ALLOW = {
-    ("gg_annotate_add", "*"):
+    ("memko_annotate_add", "*"):
         "整包委派 AnnotationStore::add()：它遍历 args 的所有键写进标注库，"
         "schema 里的字段只是给 AI 看的文档（自由格式标注），handler 不逐个读取",
 }
@@ -311,10 +312,10 @@ WARN_ALLOW = {
 # 在本机内核 panic），handler 仍读它**是故意的** —— 旧客户端/直连脚本传了必须
 # 明确报错，静默忽略会让调用方以为强制读生效了。
 ERR_ALLOW = {
-    ("gg_read", "force"): "force_guard 故意拒绝（参数已永久下线，仅保留报错路径）",
-    ("gg_read_bytes", "force"): "同上",
-    ("gg_hex_dump", "force"): "同上",
-    ("gg_view_memory", "force"): "同上",
+    ("memko_read", "force"): "force_guard 故意拒绝（参数已永久下线，仅保留报错路径）",
+    ("memko_read_bytes", "force"): "同上",
+    ("memko_hex_dump", "force"): "同上",
+    ("memko_view_memory", "force"): "同上",
 }
 
 

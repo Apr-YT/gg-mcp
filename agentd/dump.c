@@ -187,7 +187,7 @@ int gg_region_restore_from_file(gg_driver_t *d, pid_t pid, const char *path,
     return 0;
 }
 
-int gg_dump_list(const char *dir, gg_dump_entry_t *out, size_t cap) {
+int memko_dump_list(const char *dir, gg_dump_entry_t *out, size_t cap) {
     DIR *dp = opendir(dir);
     if (!dp) return -1;
     size_t n = 0;

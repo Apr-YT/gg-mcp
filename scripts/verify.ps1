@@ -31,24 +31,16 @@ function Mcp-Call {
 function Section($t) { Write-Host "`n===== $t =====" -ForegroundColor Cyan }
 
 Section "1) 设备信息"
-$di = Mcp-Call "gg_device_info" @{}
+$di = Mcp-Call "memko_device_info" @{}
 if ($di) { $di | ConvertTo-Json -Depth 4 }
 
 Section "2) 内核通道 (QX 驱动) — 期望 ko_loaded=true, state=kernel-driver"
-$ks = Mcp-Call "gg_kernel_status" @{}
+$ks = Mcp-Call "memko_kernel_status" @{}
 if ($ks) { $ks | ConvertTo-Json -Depth 4 }
 
-Section "3) GG 核心目录 — 期望看到 com.tencent.gamereva 与 101.1"
-$cv = Mcp-Call "gg_core_versions" @{}
-if ($cv) { $cv | ConvertTo-Json -Depth 5 }
-
-Section "4) 加载 GG 核心（版本族 101.*）"
-$ld = Mcp-Call "gg_kernel_load_gg" @{ pattern = "101.*"; strict = $true }
-if ($ld) { $ld | ConvertTo-Json -Depth 5 }
-
-Section "5) 进程列表（前 10）"
-$lp = Mcp-Call "gg_list_processes" @{}
+Section "3) 进程列表（前 10）"
+$lp = Mcp-Call "memko_list_processes" @{}
 if ($lp -and $lp.processes) { $lp.processes | Select-Object -First 10 | Format-Table pid, name, uid -AutoSize }
 
 Write-Host "`n===== 验证完成 =====" -ForegroundColor Green
-Write-Host "把 1~4 的输出贴给开发确认即可。第 5 步确认能列出游戏进程后，下一步是 attach + 搜索。"
+Write-Host "把 1~3 的输出贴给开发确认即可。第 3 步确认能列出游戏进程后，下一步是 attach + 搜索。"

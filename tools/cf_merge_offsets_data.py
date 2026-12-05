@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-# 拼接 gg_read_bytes 结果文件 → 完整偏移数组数据镜像
+# 拼接 memko_read_bytes 结果文件 → 完整偏移数组数据镜像
 # 段清单: 地址 → 结果文件后缀（在 tool-results 目录）
 import re, os, glob
 

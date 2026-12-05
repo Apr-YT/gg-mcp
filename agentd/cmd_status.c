@@ -82,7 +82,7 @@ void h_kernel_status(int fd, uint32_t seq, cJSON *p) {
     cJSON_AddNumberToObject(r, "frozen", (double)frozen);
     cJSON_AddBoolToObject(r, "safe_mode", safe ? 1 : 0);
     /* ---- O2 可观测性扩展：只读暴露已有字段, 零行为变化 ----
-     * 这些字段经 gg_status 的 kernel 子对象透传到 PC 端,
+     * 这些字段经 memko_status 的 kernel 子对象透传到 PC 端,
      * 无需改 PC 端 local_status()（它整对象透传 ks）。 */
     cJSON_AddBoolToObject(r, "shell_enabled", shell ? 1 : 0);
     cJSON_AddNumberToObject(r, "session_pid", (double)s_pid);

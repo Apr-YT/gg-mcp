@@ -58,7 +58,7 @@ def one_call(i):
     """发一个带唯一 id 的调用，返回 (id, status, ok_id_matches, is_error)."""
     rid = 1000 + i
     st, body = post({"jsonrpc": "2.0", "id": rid, "method": "tools/call",
-                     "params": {"name": "gg_kernel_status", "arguments": {}}})
+                     "params": {"name": "memko_kernel_status", "arguments": {}}})
     got = body.get("id")
     is_err = bool((body.get("result") or {}).get("isError")) if isinstance(body.get("result"), dict) else True
     return rid, st, (got == rid), is_err

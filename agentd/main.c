@@ -435,7 +435,7 @@ static void *conn_thread(void *arg) {
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
     /* Nagle 必须关：wire 是请求-响应小帧协议，一个响应只有几十字节时，若前一个
      * 小包还没被确认，内核会把后续小包压到对端 delayed ACK（40ms）。实测单点
-     * gg_read 稳定 40.0ms/次，就是这 40ms（见 wire_io.c send_hdr_payload 注释）。
+     * memko_read 稳定 40.0ms/次，就是这 40ms（见 wire_io.c send_hdr_payload 注释）。
      * 与 send_hdr_payload 的"合并 header+payload"是一套组合拳，缺一个仍会退化。 */
     int one = 1;
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));

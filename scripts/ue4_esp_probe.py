@@ -52,7 +52,7 @@ def call(name, args, timeout=120):
 
 def rd(addr, n):
     try:
-        return bytes.fromhex(json.loads(call("gg_read_bytes", {"addr": hex(addr), "len": n})).get("hex", ""))
+        return bytes.fromhex(json.loads(call("memko_read_bytes", {"addr": hex(addr), "len": n})).get("hex", ""))
     except Exception:
         return b""
 
@@ -68,8 +68,8 @@ def main():
     ap.add_argument("--all", action="store_true", help="列出全部 Actor（默认只列有坐标的）")
     args = ap.parse_args()
 
-    call("gg_attach", {"pid": args.pid})
-    base = int(json.loads(call("gg_module_base", {"name": "libUE4.so"}))["base"], 16)
+    call("memko_attach", {"pid": args.pid})
+    base = int(json.loads(call("memko_module_base", {"name": "libUE4.so"}))["base"], 16)
 
     gw = q(rd(base + OFF_GWORLD, 8), 0)
     if not is_heap(gw):

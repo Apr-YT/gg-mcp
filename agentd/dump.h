@@ -67,7 +67,7 @@ int gg_region_restore_from_file(gg_driver_t *d, pid_t pid, const char *path,
                                 uint64_t *out_addr, uint64_t *out_len,
                                 char *err, size_t errsz);
 
-/* dumps 目录条目（gg_dump_list 用）：name 去掉 .bin 后缀。 */
+/* dumps 目录条目（memko_dump_list 用）：name 去掉 .bin 后缀。 */
 typedef struct gg_dump_entry {
     char     name[65];
     uint64_t orig_addr;
@@ -79,9 +79,9 @@ typedef struct gg_dump_entry {
  * 返回条目数（≥0）；目录打不开返回 -1。
  * 头部非法的文件**跳过**（混入的坏文件不该让整个列表失败，restore 时会被
  * FNV 挡住）。 */
-int gg_dump_list(const char *dir, gg_dump_entry_t *out, size_t cap);
+int memko_dump_list(const char *dir, gg_dump_entry_t *out, size_t cap);
 
-/* ---------------- 区域差异比较（gg_region_diff） ----------------
+/* ---------------- 区域差异比较（memko_region_diff） ----------------
  *
  * CE "compare memory" 的对应物。三个用途：dump vs 当前内存（restore 前后确认改动
  * 范围）、两个 dump 对比、只改一个字段看差异落点。
@@ -109,7 +109,7 @@ typedef struct gg_diff_state {
 } gg_diff_state_t;
 
 /* 区间回调。addr/span 是绝对范围；a_pre/b_pre 为区间起点起连续 pre_len 字节的
- * 副本（跨块长区间的前缀可能短于 GG_DIFF_PREFIX，要完整内容用 gg_hex_dump）。
+ * 副本（跨块长区间的前缀可能短于 GG_DIFF_PREFIX，要完整内容用 memko_hex_dump）。
  * 回调在扫描热循环里，不要在里面调 driver 或做重活。 */
 typedef void (*gg_diff_cb)(void *ud, uint64_t addr, uint64_t span,
                            const uint8_t *a_pre, const uint8_t *b_pre, size_t pre_len);

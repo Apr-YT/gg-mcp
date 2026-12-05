@@ -59,7 +59,7 @@ agentd 启动
 ```
 
 **判"驱动好不好"别看 `/proc/modules`**：模块隐藏后那里查不到名字。
-唯一判据是 `gg_kernel_status` 的自检状态加一次真实 attach 读写。
+唯一判据是 `memko_kernel_status` 的自检状态加一次真实 attach 读写。
 
 ## 4. 引擎职责划分
 

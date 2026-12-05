@@ -2,15 +2,15 @@
  *
  * 用法: watchtest <秒数>
  *   - 打印: "WATCHTEST pid=<pid> addr=0x<全局变量地址>"
- *   - 每 10ms 对全局变量 g_counter 做一次 4 字节写（与 gg_watch_set 默认
+ *   - 每 10ms 对全局变量 g_counter 做一次 4 字节写（与 memko_watch_set 默认
  *     type=W(len=4) 完全匹配），持续 <秒数> 秒后退出。
  *
  * 配合流程（agentd rwproc 后端 + 修复后的 brk_driver）:
  *   1. 设备端:  ./watchtest 60            # 拿到 pid 与 addr
- *   2. PC:      gg_attach <pid>
- *   3. PC:      gg_watch_set {addr: "0x..."}        # 不再崩溃
- *   4. PC:      gg_watch_poll {}                    # 应返回命中 (tid/pc/module...)
- *   5. PC:      gg_watch_clear {}
+ *   2. PC:      memko_attach <pid>
+ *   3. PC:      memko_watch_set {addr: "0x..."}        # 不再崩溃
+ *   4. PC:      memko_watch_poll {}                    # 应返回命中 (tid/pc/module...)
+ *   5. PC:      memko_watch_clear {}
  *   6. 设备端:  观察 dmesg 每命中一条 "hwbp HIT bp:... pc:..."，无重启
  *
  * 变量特意不用 volatile 之外的手段优化掉: 写操作通过 *(volatile int*) 完成。

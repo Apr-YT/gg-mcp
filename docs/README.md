@@ -48,7 +48,7 @@
 | [BACKLOG.md](engineering/BACKLOG.md) | 未闭环待办 + 明确不做 + 性能基线。已完成的历史在 `archive/`。 |
 | [TOUCH.md](engineering/TOUCH.md) | 内核虚拟触摸设计稿（驱动侧未实现）：三条路径分工、实现规格、内核硬约束、伪装措施。 |
 | [GG_UI.md](engineering/GG_UI.md) | PC 界面：异步队列、分页、批量写入、与 AI 联动的两条文件通道。 |
-| [POINTER_PATH.md](engineering/POINTER_PATH.md) | `gg_pointer_path` 的编址约定、回溯算法、锚点选择、已知限制。 |
+| [POINTER_PATH.md](engineering/POINTER_PATH.md) | `memko_pointer_path` 的编址约定、回溯算法、锚点选择、已知限制。 |
 | [UE4_REFLECTION.md](engineering/UE4_REFLECTION.md) | UE4 反射定位方法：签名→命中→反汇编→全局地址。 |
 | [DEVICE_PROBE.md](engineering/DEVICE_PROBE.md) | 绕过 MCP，直接用探针从设备读数据。 |
 | [NAMING.md](engineering/NAMING.md) | 命名审计：目录/文件/标识符/对外契约对不上的地方，四波改法与代价。 |

@@ -6,7 +6,7 @@
 
 ## P0 · GG-TOUCH 驱动侧未实现（功能被止血）
 
-现状：`gg_ghost_tap` / `gg_ghost_swipe` 在 agentd 侧被 `GGTOUCH_DRIVER_AVAILABLE=0` 挡住，
+现状：`memko_ghost_tap` / `memko_ghost_swipe` 在 agentd 侧被 `GGTOUCH_DRIVER_AVAILABLE=0` 挡住，
 直接返回 `GGERR_DEGRADED` 并写清原因，**不会真的发命令**。
 
 原因有两层：
@@ -47,11 +47,11 @@ pagemap 在本机能读到真实 pfn（未被屏蔽）。
 **风险高**：这块是"设备重启"和"静默漏读"两次事故的现场。改完必须跑 `check_stealth` +
 `run_itest` + 64KB 区间集合比对，且要在驱动侧改（`ko/` 与工作副本同步）。
 
-## P1 · `gg_pointer_path` 真机验证
+## P1 · `memko_pointer_path` 真机验证
 
 单测覆盖了链构造（三级链 offset 逐个核对），真机上的链质量与耗时没有记录。
 设备接上后按 [POINTER_PATH.md](POINTER_PATH.md) 走一遍：UE4 游戏 → 搜稳定 dword →
-`depth=2, module="libUE4.so"` → 用 `gg_pointer_chain` 从锚点重走 `expr` 确认可复现。
+`depth=2, module="libUE4.so"` → 用 `memko_pointer_chain` 从锚点重走 `expr` 确认可复现。
 
 ## P2 · 驱动主动塞 fd（彻底去掉 proc 节点）
 
@@ -82,7 +82,7 @@ AI 侧表现为 `refine failed (search first?)`。要支持需要把结果集按
 
 - **CFI 补丁还原**：检查在内核侧调用点，模块编译期管不到；关掉直接 panic。
 - **搜索结果自动刷新值**：每帧重读几百个地址会打满设备 IO，且读会触发缺页干扰目标。
-  要刷新用 `gg_results_refresh` 手动触发。
+  要刷新用 `memko_results_refresh` 手动触发。
 - **UI 做 watch/断点面板**：低频操作，ARM64 只有 6 个断点槽，误点一下就把槽占满。
 - **`benchmark.bat` 补源码**：设备 IO 抖动大于被测差异，撑不起稳定基准。
 

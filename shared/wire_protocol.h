@@ -42,7 +42,7 @@ static inline int gg_payload_fits(size_t len) {
  * 中断语义：重组到一半失败时，对端**已经执行过本命令并发出过前 N 字节**，因此不能
  * 当成"没收到响应"——客户端不重放、不报超时，对外回 GGERR_NO_DEVICE 并记
  * OutcomeUnknown，last_error 写明已重组字节数；半截 payload 一律不交给上层。
- * 驱动侧仍按"命令已执行"对待，重发会有副作用（如 gg_write 写两次）。
+ * 驱动侧仍按"命令已执行"对待，重发会有副作用（如 memko_write 写两次）。
  */
 #define GGWM_MAX_REASSEMBLED (8u << 20)   /* 重组后的上限 8MiB，防对端无限分片 */
 

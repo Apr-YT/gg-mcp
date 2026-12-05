@@ -306,7 +306,7 @@ int main(void) {
      *   → 再等 150ms（>2 个自增周期）值必须离开 v1（证明 restore 真写了，
      *     不是"碰巧读到相等"）。
      * 之后翻 dump 文件一个字节 → restore 必须被 FNV 拒掉；
-     * gg_dump_list 必须能列出刚 dump 的条目。 */
+     * memko_dump_list 必须能列出刚 dump 的条目。 */
     {
         const char *dpath = "/data/local/tmp/ggmcp/itest_dump.bin";
         remove(dpath);
@@ -389,7 +389,7 @@ int main(void) {
 
             /* list 必须能列出该条目（name 去 .bin 后缀） */
             gg_dump_entry_t ents[8];
-            int n = gg_dump_list("/data/local/tmp/ggmcp", ents, 8);
+            int n = memko_dump_list("/data/local/tmp/ggmcp", ents, 8);
             int found = 0;
             for (int i = 0; i < n; i++)
                 if (strcmp(ents[i].name, "itest_dump") == 0 &&
@@ -604,7 +604,7 @@ int main(void) {
         results_clear(&rs);
     }
 
-    /* 15) 区域差异比较（gg_region_diff）：dump → 改 4 字节 → diff vs live
+    /* 15) 区域差异比较（memko_region_diff）：dump → 改 4 字节 → diff vs live
      *     精确定位到 +100 / span 4 → 两 dump 互比结论一致 → 改回原值 diff 归零。
      * 地址选 base+32768，避开其他用例的全部靶点；先把整页写成 0x5A，
      * 既保证页已分配（否则 dump 可能因未落页短读失败），也给了确定基线。 */

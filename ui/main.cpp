@@ -321,7 +321,7 @@ struct ProcsJob {
     ToolResult tr;
 };
 static void exec_refresh_procs(gg::Session* sess, ProcsJob* j) {
-    j->tr = call_tool(sess, "gg_list_processes", json::object());
+    j->tr = call_tool(sess, "memko_list_processes", json::object());
 }
 static void apply_refresh_procs(ProcsJob* j) {
     if (!j->tr.ok) { logf("[进程] 获取失败: %s", j->tr.err.c_str()); return; }
@@ -356,7 +356,7 @@ struct ConnectJob {
 };
 static void exec_connect(const gg::ServerConfig& cfg, ConnectJob* j) {
     j->sess = new gg::Session(cfg);
-    j->tr = call_tool(j->sess, "gg_device_info", json::object());
+    j->tr = call_tool(j->sess, "memko_device_info", json::object());
 }
 static void apply_connect(ConnectJob* j) {
     if (j->sess) {
@@ -402,7 +402,7 @@ struct AttachJob {
     int        pid = 0;
 };
 static void exec_attach(gg::Session* sess, AttachJob* j) {
-    j->tr = call_tool(sess, "gg_attach", json{{"pid", j->pid}});
+    j->tr = call_tool(sess, "memko_attach", json{{"pid", j->pid}});
 }
 static void apply_attach(AttachJob* j) {
     if (!j->tr.ok) { logf("[attach] pid=%d 失败: %s", j->pid, j->tr.err.c_str()); return; }
@@ -439,7 +439,7 @@ static void post_attach(int pid) {
 
 static void refresh_results(int limit) {
     if (!g_app.sess) return;
-    ToolResult c = call_tool(g_app.sess, "gg_result_count", json::object());
+    ToolResult c = call_tool(g_app.sess, "memko_result_count", json::object());
     if (c.ok) g_app.hit_total = c.data.value("count", (int64_t)0);
 
     // 结果数可能变小（refine / undo / 换搜索），offset 要夹回合法范围；
@@ -454,7 +454,7 @@ static void refresh_results(int limit) {
                           ? ((g_app.hit_total - 1) / limit) * limit : 0;
     if (g_app.page_offset < 0) g_app.page_offset = 0;
 
-    ToolResult q = call_tool(g_app.sess, "gg_get_results",
+    ToolResult q = call_tool(g_app.sess, "memko_get_results",
                              json{{"offset", g_app.page_offset}, {"limit", limit}});
     if (!q.ok) { logf("[结果] 拉取失败: %s", q.err.c_str()); return; }
     g_app.hits.clear();
@@ -486,7 +486,7 @@ struct SearchJob {
 };
 
 static void exec_exact_search(gg::Session* sess, SearchJob* j) {
-    j->tr = call_tool(sess, "gg_search",
+    j->tr = call_tool(sess, "memko_search",
                       json{{"value", j->value},
                            {"type", kTypeNames[j->type_idx]},
                            {"region", kRegionNames[j->region_idx]}});
@@ -528,7 +528,7 @@ static void post_exact_search() {
 }
 
 static void exec_range_search(gg::Session* sess, SearchJob* j) {
-    j->tr = call_tool(sess, "gg_search_range",
+    j->tr = call_tool(sess, "memko_search_range",
                       json{{"min", j->range_lo}, {"max", j->range_hi},
                            {"type", kTypeNames[j->type_idx]},
                            {"region", kRegionNames[j->region_idx]}});
@@ -576,7 +576,7 @@ static void post_range_search() {
 }
 
 static void exec_unknown_init(gg::Session* sess, SearchJob* j) {
-    j->tr = call_tool(sess, "gg_search_unknown_init",
+    j->tr = call_tool(sess, "memko_search_unknown_init",
                       json{{"type", kTypeNames[j->type_idx]},
                            {"region", kRegionNames[j->region_idx]}});
 }
@@ -609,7 +609,7 @@ static void post_unknown_init() {
 }
 
 static void exec_refine(gg::Session* sess, SearchJob* j) {
-    j->tr = call_tool(sess, "gg_search_refine", json{{"op", j->refine_op}});
+    j->tr = call_tool(sess, "memko_search_refine", json{{"op", j->refine_op}});
 }
 static void apply_refine(SearchJob* j) {
     if (!j->tr.ok) { logf("[再次扫描 %s] 失败: %s", j->refine_op.c_str(), j->tr.err.c_str()); return; }
@@ -640,7 +640,7 @@ static void post_refine(const char* op) {
 
 static void do_undo() {
     if (!g_app.sess) return;
-    ToolResult r = call_tool(g_app.sess, "gg_search_undo", json::object());
+    ToolResult r = call_tool(g_app.sess, "memko_search_undo", json::object());
     if (!r.ok) { logf("[撤销] 失败: %s", r.err.c_str()); return; }
     logf("[撤销] 恢复到 %lld", (long long)r.data.value("remaining", (int64_t)0));
     ui_publish("undo");
@@ -648,7 +648,7 @@ static void do_undo() {
 
 static void do_clear() {
     if (!g_app.sess) return;
-    call_tool(g_app.sess, "gg_clear_results", json::object());
+    call_tool(g_app.sess, "memko_clear_results", json::object());
     g_app.hits.clear();
     g_app.hit_total = 0;
     g_app.total_seen = 0;
@@ -662,10 +662,10 @@ static void do_read_one(uint64_t addr) {
     if (!g_app.sess) return;
     char a[32];
     snprintf(a, sizeof(a), "0x%llx", (unsigned long long)addr);
-    ToolResult r = call_tool(g_app.sess, "gg_read",
+    ToolResult r = call_tool(g_app.sess, "memko_read",
                              json{{"addr", a}, {"type", kTypeNames[g_app.type_idx]}});
     if (!r.ok) { logf("[读] %s 失败: %s", a, r.err.c_str()); return; }
-    /* gg_read 返回 {bytes, value} —— **没有 value_hex**（这里以前取 value_hex，
+    /* memko_read 返回 {bytes, value} —— **没有 value_hex**（这里以前取 value_hex，
      * 日志一直是 "0x?"）。value 可能是无符号/有符号，也可能是 float/double，
      * 所以按 JSON 类型分支打印，别硬转 int64。 */
     const json v = r.data.contains("value") ? r.data["value"] : json(nullptr);
@@ -688,7 +688,7 @@ static void do_write(uint64_t addr) {
     if (!parse_num(g_app.write_input, &v)) { logf("[写] 值非法: %s", g_app.write_input); return; }
     char a[32];
     snprintf(a, sizeof(a), "0x%llx", (unsigned long long)addr);
-    ToolResult r = call_tool(g_app.sess, "gg_write",
+    ToolResult r = call_tool(g_app.sess, "memko_write",
                              json{{"addr", a}, {"type", kTypeNames[g_app.type_idx]},
                                   {"value", g_app.write_input}});
     if (!r.ok) { logf("[写] %s 失败: %s", a, r.err.c_str()); return; }
@@ -701,7 +701,7 @@ static void do_freeze(uint64_t addr, const char* val) {
     snprintf(a, sizeof(a), "0x%llx", (unsigned long long)addr);
     json args = {{"addr", a}, {"type", kTypeNames[g_app.type_idx]}};
     if (val && *val) args["value"] = val;
-    ToolResult r = call_tool(g_app.sess, "gg_freeze", args);
+    ToolResult r = call_tool(g_app.sess, "memko_freeze", args);
     if (!r.ok) { logf("[冻结] %s 失败: %s", a, r.err.c_str()); return; }
     logf("[冻结] %s = %s", a, (val && *val) ? val : "(当前值)");
 }
@@ -710,7 +710,7 @@ static void do_unfreeze(uint64_t addr) {
     if (!g_app.sess) return;
     char a[32];
     snprintf(a, sizeof(a), "0x%llx", (unsigned long long)addr);
-    ToolResult r = call_tool(g_app.sess, "gg_unfreeze", json{{"addr", a}});
+    ToolResult r = call_tool(g_app.sess, "memko_unfreeze", json{{"addr", a}});
     if (!r.ok) { logf("[解冻] %s 失败: %s", a, r.err.c_str()); return; }
     logf("[解冻] %s", a);
 }
@@ -718,8 +718,8 @@ static void do_unfreeze(uint64_t addr) {
 /* 批量冻结 / 批量写入的共享 job。
  *
  * 两条执行路径：
- *   1. bulk=true  —— 一次 call_tool 走设备端 offset+limit（gg_freeze_results /
- *      gg_set_results all=true），N 条只一次 wire 往返。
+ *   1. bulk=true  —— 一次 call_tool 走设备端 offset+limit（memko_freeze_results /
+ *      memko_set_results all=true），N 条只一次 wire 往返。
  *   2. bulk=false —— 逐条 call_tool（旧路径）。**必须保留**：offset 只有在
  *      "本地这一页确实对应设备结果集同一段"时才可信，外部客户端改了结果集、
  *      或页起点对不上时只能逐条（地址来自本地 hits，不依赖设备端下标）。
@@ -729,7 +729,7 @@ struct BatchJob {
     std::vector<uint64_t> addrs;
     char        value[128] = "";
     int         type_idx = 2;
-    bool        write = false;      // true = gg_write / gg_set_results，false = gg_freeze / gg_freeze_results
+    bool        write = false;      // true = memko_write / memko_set_results，false = memko_freeze / memko_freeze_results
     int         ok = 0;
     int         short_n = 0;        // 只读页 short write 计数（仅 write 用）
     // ---- 设备端批量路径 ----
@@ -747,7 +747,7 @@ static void exec_batch_per_item(gg::Session* sess, BatchJob* j) {
     for (size_t i = 0; i < j->addrs.size(); i++) {
         char a[32];
         snprintf(a, sizeof(a), "0x%llx", (unsigned long long)j->addrs[i]);
-        ToolResult r = call_tool(sess, j->write ? "gg_write" : "gg_freeze",
+        ToolResult r = call_tool(sess, j->write ? "memko_write" : "memko_freeze",
                                  json{{"addr", a}, {"type", kTypeNames[j->type_idx]},
                                       {"value", j->value}});
         if (r.ok) j->ok++;
@@ -765,7 +765,7 @@ static void probe_batch_failures(gg::Session* sess, BatchJob* j) {
     for (size_t i = 0; i < j->addrs.size(); i++) {
         char a[32];
         snprintf(a, sizeof(a), "0x%llx", (unsigned long long)j->addrs[i]);
-        ToolResult r = call_tool(sess, j->write ? "gg_write" : "gg_freeze",
+        ToolResult r = call_tool(sess, j->write ? "memko_write" : "memko_freeze",
                                  json{{"addr", a}, {"type", kTypeNames[j->type_idx]},
                                       {"value", j->value}});
         if (!r.ok) {
@@ -780,7 +780,7 @@ static void probe_batch_failures(gg::Session* sess, BatchJob* j) {
  * 此时按设备下标批量写/冻就会打到界面上没显示的地址上。 */
 static bool bulk_window_matches(gg::Session* sess, const BatchJob* j) {
     if (j->addrs.empty()) return false;
-    ToolResult r = call_tool(sess, "gg_get_results",
+    ToolResult r = call_tool(sess, "memko_get_results",
                              json{{"offset", j->offset}, {"limit", 1}});
     if (!r.ok || !r.data.contains("results") || !r.data["results"].is_array() ||
         r.data["results"].empty())
@@ -795,11 +795,11 @@ static void exec_batch(gg::Session* sess, BatchJob* j) {
     if (j->bulk && !bulk_window_matches(sess, j)) { j->bulk = false; j->fell_back = true; }
     if (!j->bulk) { exec_batch_per_item(sess, j); return; }
     ToolResult r = j->write
-        ? call_tool(sess, "gg_set_results",
+        ? call_tool(sess, "memko_set_results",
                     json{{"all", true}, {"value", j->value},
                          {"offset", j->offset}, {"limit", j->limit},
                          {"type", kTypeNames[j->type_idx]}})
-        : call_tool(sess, "gg_freeze_results",
+        : call_tool(sess, "memko_freeze_results",
                     json{{"value", j->value}, {"offset", j->offset},
                          {"limit", j->limit}, {"type", kTypeNames[j->type_idx]}});
     if (!r.ok) { j->err = r.err; return; }
@@ -1000,7 +1000,7 @@ struct ModulesJob {
     ToolResult tr;
 };
 static void exec_refresh_modules(gg::Session* sess, ModulesJob* j) {
-    j->tr = call_tool(sess, "gg_module_list", json::object());
+    j->tr = call_tool(sess, "memko_module_list", json::object());
 }
 static void apply_refresh_modules(ModulesJob* j) {
     if (!j->tr.ok) { logf("[模块] 失败: %s", j->tr.err.c_str()); return; }
@@ -1050,7 +1050,7 @@ struct PtrJob {
 };
 
 static void exec_resolve_symbol(gg::Session* sess, PtrJob* j) {
-    j->tr = call_tool(sess, "gg_resolve_symbol", json{{"addr", j->addr}});
+    j->tr = call_tool(sess, "memko_resolve_symbol", json{{"addr", j->addr}});
 }
 static void apply_resolve_symbol(PtrJob* j) {
     if (!j->tr.ok) { logf("[解析] 失败: %s", j->tr.err.c_str()); return; }
@@ -1094,7 +1094,7 @@ static void post_resolve_symbol() {
 }
 
 static void exec_pointer_chain(gg::Session* sess, PtrJob* j) {
-    j->tr = call_tool(sess, "gg_pointer_chain",
+    j->tr = call_tool(sess, "memko_pointer_chain",
                       json{{"addr", j->addr}, {"max_depth", j->depth}});
 }
 static void apply_pointer_chain(PtrJob* j) {
@@ -1173,7 +1173,7 @@ static void post_pointer_chain() {
  * 没结果时直接提示 —— 静默返回空数组会让人以为"没有指针指向"。
  * 全内存扫描，是三件套里最慢的，异步收益最大。 */
 static void exec_pointer_scan(gg::Session* sess, PtrJob* j) {
-    j->tr = call_tool(sess, "gg_pointer_scan",
+    j->tr = call_tool(sess, "memko_pointer_scan",
                       json{{"type", "qword"}, {"cap", 5000}});
 }
 static void apply_pointer_scan(PtrJob* j) {
@@ -1483,7 +1483,7 @@ static json ui_run_cmd(const json& cmd) {
             if (g_app.hits[i].addr == want) { found = i; break; }
         if (found < 0) {
             out["ok"] = false;
-            out["err"] = "该地址不在当前已加载的结果页里（可以先用 gg_ui_command op=search 让 UI 重新搜）";
+            out["err"] = "该地址不在当前已加载的结果页里（可以先用 memko_ui_command op=search 让 UI 重新搜）";
             return out;
         }
         g_app.hit_sel = found;
@@ -1545,7 +1545,7 @@ struct FollowJob {
 };
 
 static void exec_follow_count(gg::Session* sess, FollowJob* j) {
-    j->tr = call_tool(sess, "gg_result_count", json::object());
+    j->tr = call_tool(sess, "memko_result_count", json::object());
 }
 
 static void apply_follow_count(FollowJob* j) {
@@ -1760,7 +1760,7 @@ static void draw_top_bar() {
     }
 
     // AI 联动开关。开着的时候每次搜索/选中都会写进 build/gg-shared/context.json，
-    // AI 那边调 gg_context 就能读到"人搜的是什么"。关掉会删文件，AI 立刻看不到。
+    // AI 那边调 memko_context 就能读到"人搜的是什么"。关掉会删文件，AI 立刻看不到。
     ImGui::SameLine();
     ImGui::TextDisabled("|");
     ImGui::SameLine();
@@ -1771,7 +1771,7 @@ static void draw_top_bar() {
     }
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("共享当前目标 / 搜索值 / 选中行给 AI（build/gg-shared/context.json），"
-                          "AI 用 gg_context 读、gg_ui_command 反向驱动本窗口。\n点击切换。");
+                          "AI 用 memko_context 读、memko_ui_command 反向驱动本窗口。\n点击切换。");
     if (ImGui::IsItemClicked()) {
         g_app.ai_context = !g_app.ai_context;
         if (g_app.ai_context) {
@@ -2374,7 +2374,7 @@ int main(int argc, char** argv) {
 
     save_layout();   /* 自绘分隔条的宽高：拖拽结束已存过一次，退出再存一次兜住"没拖过"的情况 */
 
-    // 标记为已关闭而不是删文件：AI 那边 gg_context 仍能看到"人最后在搜什么"，
+    // 标记为已关闭而不是删文件：AI 那边 memko_context 仍能看到"人最后在搜什么"，
     // 只是 running=false（shared_ctx::ui_alive 会先看 closed）。
     if (g_app.ai_context) {
         json c;

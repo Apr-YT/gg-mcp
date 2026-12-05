@@ -7,7 +7,7 @@
  *   完全不看调用方的 limit。而 out_addrs / out_values 是 malloc(limit * 8) 的，
  *   于是 vt=DWORD 时 seg_n 可涨到 65536，一次性写 512KB 进 800 字节的缓冲。
  *   搜索结果天然是大量连续地址（扫数组/结构体几乎全连续），
- *   一次 gg_get_results(limit=100) 就能触发，agentd 还是 root 进程。
+ *   一次 memko_get_results(limit=100) 就能触发，agentd 还是 root 进程。
  *
  * 判据：
  *   1) out_count <= limit（不能多写）

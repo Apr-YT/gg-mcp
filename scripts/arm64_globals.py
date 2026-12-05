@@ -18,7 +18,7 @@
     # 离线：在 .so 文件里分析某个函数（要求 vaddr==file offset，或自动按段换算）
     python scripts/arm64_globals.py build/libUE4.so 0x662ca64 --count 16
 
-    # 已知字节（比如从 gg_hex_dump 拿到的运行时内存）
+    # 已知字节（比如从 memko_hex_dump 拿到的运行时内存）
     python scripts/arm64_globals.py --hex "480216f0 08014091" --base 0x1234
 
 输出每个 ADRP 及其后续 ADD/LDR 的解析结果，标注是"取址"还是"解引用"。

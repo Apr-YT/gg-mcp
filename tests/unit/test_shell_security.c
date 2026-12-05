@@ -1,4 +1,4 @@
-/* test_shell_security.c — gg_shell 注入防护护栏
+/* test_shell_security.c — memko_shell 注入防护护栏
  *
  * 共享 agentd/shell_util.h 的 shell_split_argv / shell_argv_allowed（单一事实源），
  * 验证"白名单 argv 直执行"能彻底拦截 ; & | $() 等 shell 注入 —— 即 S1 回归守护。
@@ -45,7 +45,7 @@ static void expect_denied(const char *cmd) {
 }
 
 int main(void) {
-    printf("=== gg_shell 注入防护测试 ===\n");
+    printf("=== memko_shell 注入防护测试 ===\n");
 
     /* --- 白名单内：应允许（功能全留） --- */
     expect_allowed("ps -A");
@@ -76,7 +76,7 @@ int main(void) {
     expect_allowed("ps -A; cat /etc/passwd");     /* 分号降为参数, 只执行 ps, 绝不串联执行 cat */
 
     if (failures == 0) {
-        printf("\n[PASS] 全部 gg_shell 注入防护用例通过\n");
+        printf("\n[PASS] 全部 memko_shell 注入防护用例通过\n");
         return 0;
     }
     printf("\n[FAIL] %d 个用例失败\n", failures);

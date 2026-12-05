@@ -160,7 +160,7 @@ INST_PROCESS_HWBP_ALL、UNHIDE_KERNEL_MODULE、ANON_GET_FD、CLEAR_HIT_BUF。
 | agentd 编译 | ✅ | `scripts\build_ndk.bat`（NDK r30 + capstone 5.0.1，`-Wall` 零告警） |
 | KO 编译 | ✅ | `scripts\build_ko.bat all`（WSL + 设备 config + 12 项布局 assert） |
 | PC 单测 | ✅ | `tests\unit\run_tests.bat`，20 个源 / 4,371 行 |
-| 结构护栏 | ✅ | 12 道，挂在 `run_tests.bat`，任一失败即退出 |
+| 结构护栏 | ✅ | 13 道，挂在 `run_tests.bat`，任一失败即退出 |
 | 真机集成 | ✅ | `tests\integration\run_itest.ps1` |
 | 隐蔽性自检 | ✅ | `scripts\check_stealth.sh`（12 项） |
 | 性能基准 | ❌ | `scripts\benchmark.bat` 会报错退出：仓内无基准源码 |
@@ -183,12 +183,13 @@ INST_PROCESS_HWBP_ALL、UNHIDE_KERNEL_MODULE、ANON_GET_FD、CLEAR_HIT_BUF。
 `test_process_maps`、`test_freeze`、`test_dump`、`test_watch`、`test_elfsym`、
 `test_version`、`test_shell_security`、`test_async_runner`。
 
-**结构护栏 12 道**：工具表一致、kernel-only、rwproc 锁内拷贝、hwbp detail buf_size、
+**结构护栏 13 道**：工具表一致、kernel-only、rwproc 锁内拷贝、hwbp detail buf_size、
 标量命令不走 `call_ex`、工具参数双向覆盖、驱动命令码三方同步、驱动 key 明文、
 ko 快照同步、stale 引用（`scripts\check_stale_refs.py`）、本文件的数字断言
 （`tests\unit\check_doc_numbers.py`）、wire 命令码三方一致
 （`tests\unit\check_wire_dispatch.py`：`wire_protocol.h` 定义 / `server/` 发出 /
-`agentd/` 的 case）。
+`agentd/` 的 case）、工具名引用一致（`tests\unit\check_tool_refs.py`：`schema.cpp`
+权威 vs 全仓带引号的工具名）。
 
 **integration**：`itest.c`（真机 + root）+ `hwbp_smoke` + `lat_probe`。
 **regression**：`test_api.bat`、`test_stdio_smoke.py`。
@@ -206,12 +207,12 @@ ko 快照同步、stale 引用（`scripts\check_stale_refs.py`）、本文件的
 | pagemap 驻留筛选 | 只真机生效，Windows 单测走 fallback 分支 |
 | 硬件断点 | 6 槽、16 句柄、1024 命中上限；agentd 层 bp fd 单值，多客户端共享 |
 | 32 位目标 | 不支持，attach 直接 `GGERR_ARCH_UNSUPPORTED` |
-| `gg_pointer_path` | 真机耗时/噪声未系统记录 |
+| `memko_pointer_path` | 真机耗时/噪声未系统记录 |
 | 基准测试 | 端到端延迟有基线，见 `BENCH.md`；搜索/冻结/指针链类指标仍缺（无稳定测试靶子） |
 
 ## 10. 推进顺序
 
 1. 真机 itest 保持绿——设备端改动没跑 itest 就不算完成。
-2. `gg_pointer_path` 真机验证（UE4 目标，`depth=2, module="libUE4.so"`）。
+2. `memko_pointer_path` 真机验证（UE4 目标，`depth=2, module="libUE4.so"`）。
 3. 靶场回归：真实用例比扩功能更容易暴露问题。
 4. wire 头显式编解码（两端同步改，收益小于前三项）。

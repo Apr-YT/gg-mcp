@@ -601,7 +601,7 @@ int main(void) {
     }
 
     {
-        /* === 15) 多级指针链反向搜索（gg_pointer_path） ===
+        /* === 15) 多级指针链反向搜索（memko_pointer_path） ===
          *
          * 造一条三级链：
          *   [M+0x0100] = M+0x2200      ← 锚点（在 libtest.so 段内）

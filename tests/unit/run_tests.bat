@@ -274,8 +274,8 @@ if errorlevel 1 ( echo [FAIL] driver command sync guardrail & exit /b 1 )
 rem Tool parameter drift guard: for every tool, the keys the handler reads out of
 rem args must be declared in schema.cpp (otherwise the AI can never pass them --
 rem silent feature loss), and every declared key should actually be read.
-rem Caught gg_search_range.aligned (schema + agentd had it, PC layer never
-rem forwarded it) and gg_hex_dump.save_to (handler supported it, schema did not).
+rem Caught memko_search_range.aligned (schema + agentd had it, PC layer never
+rem forwarded it) and memko_hex_dump.save_to (handler supported it, schema did not).
 echo === tool parameter guardrail: schema keys vs handler keys ===
 "%PYEXE%" "%ROOT%\tests\unit\check_tool_params.py" "%ROOT%"
 if errorlevel 1 ( echo [FAIL] tool parameter guardrail & exit /b 1 )
@@ -329,6 +329,16 @@ rem a written reason, and an entry that stops matching is itself an error.
 echo === wire dispatch: wire enum vs server emit vs agentd case ===
 "%PYEXE%" "%ROOT%\tests\unit\check_wire_dispatch.py" "%ROOT%"
 if errorlevel 1 ( echo [FAIL] wire dispatch gap - see KNOWN_UNSENT in the checker & exit /b 1 )
+
+rem Tool name reference guard: the tool names are the MCP contract, and 15 files wrote
+rem them down besides schema.cpp and session.cpp (ui/main.cpp, tools/*.py, tests/*.py,
+rem scripts/*.py). After the gg_ -> memko_ rename, a missed spot compiles clean, passes
+rem every other guardrail, and only fails at run time as unknown tool. This scans every
+rem quoted tool-name string in the repo and reports: leftover old prefix, names that
+rem schema does not declare, and declared names nobody references.
+echo === tool refs: schema authority vs every quoted name in the repo ===
+"%PYEXE%" "%ROOT%\tests\unit\check_tool_refs.py" "%ROOT%"
+if errorlevel 1 ( echo [FAIL] tool name reference drift - see tests\unit\check_tool_refs.py & exit /b 1 )
 
 goto :gg_guardrails_done
 

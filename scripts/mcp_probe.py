@@ -72,8 +72,8 @@ def main():
     send({"jsonrpc": "2.0", "method": "notifications/initialized"})
     time.sleep(0.2)
 
-    call("kernel_status", 2, "gg_kernel_status", {})
-    call("list_processes", 3, "gg_list_processes", {"filter": a.sort})
+    call("kernel_status", 2, "memko_kernel_status", {})
+    call("list_processes", 3, "memko_list_processes", {"filter": a.sort})
 
     p.stdin.close()
     try:

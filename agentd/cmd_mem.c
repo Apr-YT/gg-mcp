@@ -28,7 +28,7 @@ void h_read(int fd, uint32_t seq, cJSON *p) {
     int sz = vt_size(type);
     /* VT_BYTES 的 vt_size 是 0：拿它做单值读会以 0 长度调驱动，再把零初始化的 buf 当结果 */
     if (sz <= 0) { send_err(fd, GGCMD_READ, seq, GGERR_BAD_REQUEST,
-                            "type bytes not supported for single-value read (use gg_read_bytes)"); return; }
+                            "type bytes not supported for single-value read (use memko_read_bytes)"); return; }
     uint64_t addr = strtoull(as, NULL, 0);
     uint8_t buf[8] = {0};
     ssize_t got = driver_read_ex(&g_eng.drv, g_eng.session_pid, addr, buf, (size_t)sz,
@@ -50,7 +50,7 @@ void h_read(int fd, uint32_t seq, cJSON *p) {
 }
 
 /* cmd 由调用方传入：HEX_DUMP 与 READ_BYTES 共用本函数，响应帧的 cmd 必须
- * 回填请求里的那个值。旧实现硬编码 GGCMD_READ_BYTES，导致 gg_hex_dump 的
+ * 回填请求里的那个值。旧实现硬编码 GGCMD_READ_BYTES，导致 memko_hex_dump 的
  * 响应 cmd=16 而请求是 17 —— 违反「响应 cmd 回填请求 cmd」的协议约定。 */
 void h_read_bytes(int fd, uint16_t cmd, uint32_t seq, cJSON *p) {
     if (g_eng.session_pid <= 0) { send_err(fd, cmd, seq, GGERR_NO_SESSION, "no session"); return; }
@@ -83,7 +83,7 @@ void h_read_bytes(int fd, uint16_t cmd, uint32_t seq, cJSON *p) {
         if (got == 0)
             cJSON_AddStringToObject(r, "note",
                 "read 0 bytes: page not resident (is_force=0 does not flip PTE). "
-                "Try an address in an executing/active mapping, or gg_search_range within a mapped region");
+                "Try an address in an executing/active mapping, or memko_search_range within a mapped region");
     }
     free(buf);
     send_ok(fd, cmd, seq, r);
@@ -445,7 +445,7 @@ void h_dump_list(int fd, uint32_t seq, cJSON *p) {
     gg_dump_entry_t ents[128];   /* 备份是低频手工操作，128 个槽足够；超出静默截断 */
     char ddir[256];
     gg_deploy_path(ddir, sizeof(ddir), "%s", "dumps");
-    int n = gg_dump_list(ddir, ents, 128);
+    int n = memko_dump_list(ddir, ents, 128);
     if (n < 0) {
         /* 目录还没建过（从没 dump 过）：返回空列表而不是错误 */
         cJSON *r = cJSON_CreateObject();

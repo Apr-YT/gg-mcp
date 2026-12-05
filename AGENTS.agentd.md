@@ -58,19 +58,19 @@ pagemap 只跳确定为 absent 的页，因此不漏。
 - **区间/AoB 搜索后的第一次 refine 只建基线**（count 不变、op 被忽略），第二次起才收缩。
   这是 `exact_vals_valid` 的语义，写自动化流程时别假设第一轮就收敛。
 
-**`gg_search_undo` 是两套独立栈**（深度都是 3）：模糊存位图副本（256MB 区约 8.4MB/级），
+**`memko_search_undo` 是两套独立栈**（深度都是 3）：模糊存位图副本（256MB 区约 8.4MB/级），
 精确/区间存 addrs+vals 副本（≤1.6MB/级）。不要合并成一套——值变化方向和绝对值区间
 不是同一种语义。
 
 **`module` 参数**：子串匹配 maps 路径，叠加在 `region_type` 之后（先按 anonymous/writable
 选段，再按模块名筛）。匿名段 path 为空，任何 module 都匹配不上。
-`gg_aob_resolve` 内部没接 module（它有自己的"先 writable 后 all"两段逻辑），别顺手改。
+`memko_aob_resolve` 内部没接 module（它有自己的"先 writable 后 all"两段逻辑），别顺手改。
 
 **验收四步**（改搜索逻辑必做）：
 
 1. `run_itest.ps1` ALL PASS
 2. 精确搜索 count 与改前同量级、抽查结果值正确
-3. 取命中密集的 64KB 区间，用 `gg_read_bytes` 分块拉回本地扫，与 `gg_search` 的命中
+3. 取命中密集的 64KB 区间，用 `memko_read_bytes` 分块拉回本地扫，与 `memko_search` 的命中
    **集合**逐地址比对（数量相等不够，要比集合）
 4. 模糊：init → refine → undo 状态机走通，remaining 数合理
 
@@ -117,7 +117,7 @@ UI 一 attach 就会 `session_drop`，AI 建的模糊基线直接没了。多结
 
 ## 8. 执行外部命令与日志
 
-- `gg_shell` 是白名单 argv 直执行（fork+execvp，不经 shell），`read` + `waitpid` 双超时，
+- `memko_shell` 是白名单 argv 直执行（fork+execvp，不经 shell），`read` + `waitpid` 双超时，
   超时 SIGKILL 返 `GGERR_TIMEOUT`。不加 shell 语义，避免注入面。
 - **不逐请求打日志**。`conn: magic=...` 每请求一行、UI 每 900ms 轮询，一天上万行，
   会把 `check_stealth.sh` 的日志窗口挤掉（自检误报 FAIL），还白写 flash。
@@ -141,10 +141,10 @@ UI 一 attach 就会 `session_drop`，AI 建的模糊基线直接没了。多结
 ## 10. 已知限制（不是 bug）
 
 - 单结果集、单会话：两个客户端不能各看各的进程。
-- `gg_pointer_path` 逐级回溯，depth 级 = depth 次全内存扫描（微信量级单级约 10s），
+- `memko_pointer_path` 逐级回溯，depth 级 = depth 次全内存扫描（微信量级单级约 10s），
   depth 上限 6 是性能上限；每级候选硬上限 2000，撑满时返回 `warning`，表现为"某些链找不到"。
 - 32 位目标不支持，attach 直接 `GGERR_ARCH_UNSUPPORTED`。
-- `gg_disassemble` 要求 4 字节对齐：非对齐地址会解出一两条像指令的垃圾然后停住。
+- `memko_disassemble` 要求 4 字节对齐：非对齐地址会解出一两条像指令的垃圾然后停住。
 
 ## 11. 二进制不得带特征字符串
 

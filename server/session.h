@@ -40,7 +40,7 @@ public:
     // 执行 MCP 工具调用（name + args）→ MCP 结果对象（含 content/isError）
     json call_tool(const std::string& name, const json& args);
 
-    // gg_status 用：本地会话概览
+    // memko_status 用：本地会话概览
     json local_status();
 
     // 表驱动 handler 上下文（M1）：C++11 嵌套类是外层隐式 friend，
@@ -147,7 +147,7 @@ private:
     AgentClient client_;
     AnnotationStore store_;
     std::mutex mtx_;
-    /* 屏幕差分基线（gg_screen_diff）：key = "x:y:w:h"，值是上一次的降采样灰度帧。
+    /* 屏幕差分基线（memko_screen_diff）：key = "x:y:w:h"，值是上一次的降采样灰度帧。
      * 用独立锁：device_call 不持 mtx_，混用会让差分和工具调用互相等。
      *
      * 上限 32 键 + LRU：每个基线是一整帧 ROI 灰度（最大约几十 KB），无限增长

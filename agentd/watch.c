@@ -231,7 +231,7 @@ int watch_start(gg_watch_t *w, gg_driver_t *drv, pid_t pid, uint64_t addr,
         w->active = 1;
 
         /* 槽位 0 的句柄同步到旧的扁平字段：只读单断点的调用方
-         * （gg_kernel_status 等）直接读这些字段，不该被多断点改动打断。 */
+         * （memko_kernel_status 等）直接读这些字段，不该被多断点改动打断。 */
         w->rwproc_bp_count = w->slots[0].bp_count;
         memcpy(w->rwproc_bp_ids, w->slots[0].bp_ids,
                sizeof(uint64_t) * w->slots[0].bp_count);

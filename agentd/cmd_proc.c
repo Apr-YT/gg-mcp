@@ -125,7 +125,7 @@ int session_guard(void) {
      * /proc/<pid>/stat 不可读，st 恒为 0。判"退出"前必须先确认 /proc/<pid>
      * 还在，否则 attach(pid 1) 会被自愈立刻清掉 —— 2026-12-01 真机日志：
      * "session self-heal: pid 1 exited (starttime now=0 expected=0)"，
-     * 随后 gg_module_base 直接报 no session。 */
+     * 随后 memko_module_base 直接报 no session。 */
     int gone   = (st == 0) && !process_exists(g_eng.session_pid);
     int reused = (st != 0 && g_eng.session_starttime != 0 &&
                   st != g_eng.session_starttime);

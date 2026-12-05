@@ -7,7 +7,7 @@ cfm_coord_read.py —— 穿越火线手游(CFM, com.tencent.tmgp.cf) 坐标无�
   * CFM = Unity/il2cpp 引擎，坐标值是**明文 Vec3**，存于运行时提取的字段偏移，
     没有 DFM(三角洲/Unreal) 那种 shellcode 值加密 —— 无需 Unicorn 解密。
   * 读取走 gg 内核驱动(KO：rw-driver / brk-driver)，经 MCP(http://127.0.0.1:8788/mcp)：
-      - gg_attach 在当前 kernel-driver 模式仅登记 session_pid，**不注入**（见 agentd main.c h_attach），
+      - memko_attach 在当前 kernel-driver 模式仅登记 session_pid，**不注入**（见 agentd main.c h_attach），
         内核直读对 ACE/TPRT 完全不可见（TPRT 不 hook 读取路径、process_vm=0）。
       - 铁律：只读不写/不冻结；CFM 坐标读取不触发注入，安全。
   * 真正难点是「对象基址定位」(EntityStateSyncManager 实例)，见 --locate 模式。
@@ -79,19 +79,19 @@ class Mcp:
 
     # ---- 读原语 ----
     def read_qword(self, addr):
-        r = self.call("gg_read", {"addr": hex(addr), "type": "qword"})
+        r = self.call("memko_read", {"addr": hex(addr), "type": "qword"})
         return int(r.get("value", 0))
 
     def read_dword(self, addr):
-        r = self.call("gg_read", {"addr": hex(addr), "type": "dword"})
+        r = self.call("memko_read", {"addr": hex(addr), "type": "dword"})
         return int(r.get("value", 0))
 
     def read_float(self, addr):
-        r = self.call("gg_read", {"addr": hex(addr), "type": "float"})
+        r = self.call("memko_read", {"addr": hex(addr), "type": "float"})
         return float(r.get("value", 0.0))
 
     def read_vec3(self, addr):
-        r = self.call("gg_read_bytes", {"addr": hex(addr), "len": 12})
+        r = self.call("memko_read_bytes", {"addr": hex(addr), "len": 12})
         hx = r.get("hex", "")
         if not hx or len(hx) < 24:
             return None
@@ -99,18 +99,18 @@ class Mcp:
         return struct.unpack("<fff", b)
 
     def list_processes(self, filt=None):
-        return self.call("gg_list_processes", {"filter": filt} if filt else {})
+        return self.call("memko_list_processes", {"filter": filt} if filt else {})
 
     def attach(self, pid=None, name=None):
         a = {"pid": pid} if pid else {"name": name}
-        return self.call("gg_attach", a)
+        return self.call("memko_attach", a)
 
     def detach(self):
-        return self.call("gg_detach", {})
+        return self.call("memko_detach", {})
 
     def result_count(self):
         try:
-            r = self.call("gg_result_count", {})
+            r = self.call("memko_result_count", {})
             # 模糊搜索用 fuzzy_candidates（位图候选数）；精确搜索用 count
             if r.get("fuzzy_active"):
                 return r.get("fuzzy_candidates", 0)
@@ -119,12 +119,12 @@ class Mcp:
             return 0
 
     def get_results(self, offset=0, limit=200):
-        return self.call("gg_get_results", {"offset": offset, "limit": limit})
+        return self.call("memko_get_results", {"offset": offset, "limit": limit})
 
 
 def find_cfm(mcp):
     procs = mcp.list_processes(CFM_PKG) or []
-    # gg_list_processes 返回结构: {processes:[{pid,name,comm,...}]}
+    # memko_list_processes 返回结构: {processes:[{pid,name,comm,...}]}
     for p in procs.get("processes", procs if isinstance(procs, list) else []):
         nm = (p.get("name") or p.get("comm") or "")
         if CFM_PKG in nm or "cf" in nm.lower():
@@ -191,7 +191,7 @@ def cmd_locate(mcp, pid):
     print(f"[attach] pid={pid}")
     mcp.attach(pid=pid)
     # 第一轮：模糊初始化（全区域 float）
-    r0 = mcp.call("gg_search_unknown_init", {"type": "float", "region": "all"})
+    r0 = mcp.call("memko_search_unknown_init", {"type": "float", "region": "all"})
     print(f"[unknown_init] elements={r0.get('elements')}")
     print("[*] 请在游戏内移动一段距离（走路/跳），然后本脚本再跑: locate_refine --op changed")
 
@@ -223,7 +223,7 @@ def cmd_locate_refine(mcp, pid, op):
     if n <= 0:
         print("[!] 当前无搜索候选（可能 agentd 重启或还没 locate）。请先跑: locate --pid <PID>")
         return
-    r = mcp.call("gg_search_refine", {"op": op})
+    r = mcp.call("memko_search_refine", {"op": op})
     print(f"[refine op={op}] remaining={r.get('remaining')}")
     print("[*] 反复 移动→changed / 站定→unchanged 收敛到少量候选，再用 candidates 看地址、read 验证哪是本地坐标")
 

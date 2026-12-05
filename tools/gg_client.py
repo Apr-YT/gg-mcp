@@ -61,13 +61,13 @@ class GG:
 
     # ---- 进程 ----
     def attach(self, pid):
-        return self._call("gg_attach", {"pid": pid})
+        return self._call("memko_attach", {"pid": pid})
 
     def detach(self):
-        return self._call("gg_detach", {})
+        return self._call("memko_detach", {})
 
     def modules(self):
-        return self._call("gg_module_list", {})
+        return self._call("memko_module_list", {})
 
     def module_base(self, name_substr):
         """按名字子串找模块基址(字符串)"""
@@ -78,59 +78,59 @@ class GG:
 
     # ---- 搜索 ----
     def search(self, value, typ="dword", region="all"):
-        return self._call("gg_search", {"value": str(value), "type": typ, "region": region})
+        return self._call("memko_search", {"value": str(value), "type": typ, "region": region})
 
     def refine(self, op):
-        return self._call("gg_search_refine", {"op": op})
+        return self._call("memko_search_refine", {"op": op})
 
     def results(self, limit=100, typ="dword"):
-        return self._call("gg_get_results", {"limit": limit, "type": typ})
+        return self._call("memko_get_results", {"limit": limit, "type": typ})
 
     # ---- 内存 ----
     def read(self, addr, typ="dword"):
-        return self._call("gg_read", {"addr": addr, "type": typ})
+        return self._call("memko_read", {"addr": addr, "type": typ})
 
     def write(self, addr, value, typ="dword"):
-        return self._call("gg_write", {"addr": addr, "value": str(value), "type": typ})
+        return self._call("memko_write", {"addr": addr, "value": str(value), "type": typ})
 
     def view(self, addr, elem="int32", count=16):
-        return self._call("gg_view_memory", {"addr": addr, "element_type": elem, "range": count})
+        return self._call("memko_view_memory", {"addr": addr, "element_type": elem, "range": count})
 
     def freeze(self, addr, value, typ="dword"):
-        return self._call("gg_freeze", {"addr": addr, "value": str(value), "type": typ})
+        return self._call("memko_freeze", {"addr": addr, "value": str(value), "type": typ})
 
     def unfreeze(self, addr):
-        return self._call("gg_unfreeze", {"addr": addr})
+        return self._call("memko_unfreeze", {"addr": addr})
 
     # ---- 指针 ----
     def pointer_scan(self, typ="qword", cap=2000):
         """可写区找指向当前搜索结果地址的指针"""
-        return self._call("gg_pointer_scan", {"type": typ, "cap": cap})
+        return self._call("memko_pointer_scan", {"type": typ, "cap": cap})
 
     def pointer_chain(self, addr, max_depth=8):
         """从存有指针的容器地址逐级解引用到基址, 还原 base+offset"""
-        return self._call("gg_pointer_chain", {"addr": addr, "max_depth": max_depth})
+        return self._call("memko_pointer_chain", {"addr": addr, "max_depth": max_depth})
 
     # ---- 断点 ----
     def watch_set(self, addr, typ=2, length=4):
-        return self._call("gg_watch_set", {"addr": addr, "len": length, "type": typ})
+        return self._call("memko_watch_set", {"addr": addr, "len": length, "type": typ})
 
     def watch_poll(self):
-        return self._call("gg_watch_poll", {})
+        return self._call("memko_watch_poll", {})
 
     def watch_clear(self):
-        return self._call("gg_watch_clear", {})
+        return self._call("memko_watch_clear", {})
 
     # ---- 反汇编 ----
     def disasm(self, addr, count=16):
-        return self._call("gg_disassemble", {"addr": addr, "count": count})
+        return self._call("memko_disassemble", {"addr": addr, "count": count})
 
     # ---- 触摸 ----
     def tap(self, x, y, hold=80):
-        return self._call("gg_ghost_tap", {"x": x, "y": y, "hold_ms": hold})
+        return self._call("memko_ghost_tap", {"x": x, "y": y, "hold_ms": hold})
 
     def swipe(self, x1, y1, x2, y2, ms=300):
-        return self._call("gg_ghost_swipe",
+        return self._call("memko_ghost_swipe",
                           {"x1": x1, "y1": y1, "x2": x2, "y2": y2, "ms": ms})
 
 

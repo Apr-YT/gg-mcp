@@ -7,9 +7,9 @@
 
 | 工具 | 方向 | 回答 |
 |---|---|---|
-| `gg_pointer_scan` | 目标 ← 一级 | 谁指向这个地址（含 lookback 对象内偏移） |
-| `gg_pointer_chain` | 给定位置 → 逐级解引用 | 这条链走不走得通，基址在哪 |
-| `gg_pointer_path` | 目标 ← N 级 | **自动搜出从模块到目标的整条链** |
+| `memko_pointer_scan` | 目标 ← 一级 | 谁指向这个地址（含 lookback 对象内偏移） |
+| `memko_pointer_chain` | 给定位置 → 逐级解引用 | 这条链走不走得通，基址在哪 |
+| `memko_pointer_path` | 目标 ← N 级 | **自动搜出从模块到目标的整条链** |
 
 缺的是第三个。搜索结果收敛到 1~3 个地址后，堆地址重启就变，必须换成"模块基址 + 固定偏移"
 才能复用。没有它只能拿 `pointer_scan` 的结果一个个手喂 `pointer_chain` 试，几十个候选就是
@@ -63,5 +63,5 @@ nodes[depth-1].offset = target - nodes[depth-1].value
 宽度 / `target=0` / `depth=1` 三个边界。
 
 **未验证**：真机链质量与耗时。设备接上后：UE4 游戏搜一个稳定 dword，收敛到个位数后
-跑 `depth=2, module="libUE4.so"`，看能否出链，再用 `gg_pointer_chain` 从锚点重走
+跑 `depth=2, module="libUE4.so"`，看能否出链，再用 `memko_pointer_chain` 从锚点重走
 确认 `expr` 可复现。

@@ -567,7 +567,7 @@ int rwproc_attach(gg_driver_t *d) {
      * 拆开拼避免二进制里出现完整的版本标识。 */
     snprintf(d->ko_module, sizeof(d->ko_module), "%s-%d", "rw", 1);
     snprintf(d->ko_version, sizeof(d->ko_version), "rw-driver/v1");
-    /* 节点 key 不能出现在这里：drv_link 会进 agentd.log，也会随 gg_kernel_status
+    /* 节点 key 不能出现在这里：drv_link 会进 agentd.log，也会随 memko_kernel_status
      * 回给 PC 客户端。只保留长度，够判断"配没配/配了几位"，反推不出 key。
      * （2026-11-27 修：原先拼的是 mem=<key> bp=<key>，日志与状态接口都是泄密面） */
     snprintf(d->ko_file, sizeof(d->ko_file),

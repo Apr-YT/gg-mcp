@@ -33,8 +33,8 @@ CFG_TMP = os.path.join(ROOT, "build", "pc", "_bench.json")
 # 输出用英文：这个脚本会被 cmd（GBK）和 pwsh（UTF-8）两种终端调用，中文表头
 # 在其中一边必然乱码。给人读的中文版在 docs/engineering/BENCH.md。
 CASES = (
-    ("gg_kernel_status", "driver round-trip (KO self-test each call)", 100),
-    ("gg_list_processes", "process enum (reads /proc, no attach)", 20),
+    ("memko_kernel_status", "driver round-trip (KO self-test each call)", 100),
+    ("memko_list_processes", "process enum (reads /proc, no attach)", 20),
 )
 
 
@@ -163,7 +163,7 @@ def main():
 
         # 预热一次：第一次调用含建连 + adb forward，不该算进取样
         try:
-            c.call("tools/call", {"name": "gg_kernel_status", "arguments": {}}, timeout=60)
+            c.call("tools/call", {"name": "memko_kernel_status", "arguments": {}}, timeout=60)
         except TimeoutError:
             print("[bench] FAIL: 设备不可用（预热超时）——检查 adb devices / agentd",
                   file=sys.stderr)

@@ -1,6 +1,6 @@
 /* elfsym.h — ELF64 动态符号表查询（纯静态解析）
  *
- * gg_resolve_symbol 的本地静态层：在模块 ELF 文件的 .dynsym/.symtab 中
+ * memko_resolve_symbol 的本地静态层：在模块 ELF 文件的 .dynsym/.symtab 中
  * 找"不大于给定偏移的最近导出符号"，让 AI 在无 IDA 时也能拿到函数名。
  */
 #ifndef GG_AGENTD_ELFSYM_H

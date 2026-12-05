@@ -23,7 +23,7 @@ typedef struct gg_freeze_entry {
     int      last_err;      /* 最近一次写入错误号 */
 } gg_freeze_entry_t;
 
-typedef struct gg_freeze {
+typedef struct memko_freeze {
     gg_driver_t *drv;
     pid_t        pid;
     /* attach 时目标的 starttime（见 process_starttime）。循环线程每轮比对，

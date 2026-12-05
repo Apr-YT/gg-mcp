@@ -254,7 +254,7 @@ Remove-Item "$Stage\ko\rwNova33*.ko"
 | 指 | 在哪 |
 |---|---|
 | 产品（MCP 服务器） | `gg-ghost-mcp.exe`、`configs/server.json` |
-| 未实现的触摸模块 | `GGCMD_GHOST_TAP/SWIPE`、`gg_ghost_tap/swipe`、`docs/engineering/GG-GHOST.md` |
+| 未实现的触摸模块 | `GGCMD_GHOST_TAP/SWIPE`、`memko_ghost_tap/swipe`、`docs/engineering/GG-GHOST.md` |
 | 仓库名 | `gg-mcp` |
 
 **方案**：产品层用 `gg-mcp`（`configs/server.json`、`server.example.json`）；
@@ -418,17 +418,17 @@ case GGCMD_HEX_DUMP:    h_read_bytes(fd, h->cmd, seq, p); break;  /* 同 READ_BY
 
 ### D9. 63 个工具名动词位置约各半（D 类，改要一次到位）
 
-动词在前：`gg_get_results`、`gg_set_results`、`gg_clear_results`、`gg_list_processes`、
-`gg_read`、`gg_write`、`gg_resolve_symbol`、`gg_calc_offset`、`gg_annotate_*`。
-名词在前：`gg_results_save`、`gg_results_load`、`gg_results_refresh`、`gg_module_base`、
-`gg_module_list`、`gg_freeze_results`、`gg_pointer_scan`、`gg_watch_set`。
+动词在前：`memko_get_results`、`memko_set_results`、`memko_clear_results`、`memko_list_processes`、
+`memko_read`、`memko_write`、`memko_resolve_symbol`、`memko_calc_offset`、`gg_annotate_*`。
+名词在前：`memko_results_save`、`memko_results_load`、`memko_results_refresh`、`memko_module_base`、
+`memko_module_list`、`memko_freeze_results`、`memko_pointer_scan`、`memko_watch_set`。
 
-同一个域被拆散：结果集有 `gg_get_results` / `gg_clear_results` / `gg_result_count` 三个动词式
-和 `gg_results_save` / `gg_results_load` / `gg_results_refresh` 三个名词式。
+同一个域被拆散：结果集有 `memko_get_results` / `memko_clear_results` / `memko_result_count` 三个动词式
+和 `memko_results_save` / `memko_results_load` / `memko_results_refresh` 三个名词式。
 
 **方案**：统一 `gg_<域>_<动作>`：`gg_results_get` / `gg_results_clear` / `gg_results_count` /
-`gg_results_save` / `gg_results_load` / `gg_results_refresh`。同时把明显错位的四个读工具改成
-`gg_mem_read` / `gg_mem_read_raw` / `gg_mem_hex` / `gg_mem_view`，`gg_pause`/`gg_resume` 改成
+`memko_results_save` / `memko_results_load` / `memko_results_refresh`。同时把明显错位的四个读工具改成
+`gg_mem_read` / `gg_mem_read_raw` / `gg_mem_hex` / `gg_mem_view`，`memko_pause`/`memko_resume` 改成
 `gg_proc_pause` / `gg_proc_resume`。
 
 **代价**：工具名是对外 API，任何 prompt、`tools/*.py`、`docs/` 里的引用都会失效。
@@ -436,8 +436,8 @@ case GGCMD_HEX_DUMP:    h_read_bytes(fd, h->cmd, seq, p); break;  /* 同 READ_BY
 
 ### D10. `gg_screen_*` 族缺基础成员（D 类）
 
-有 `gg_screen_diff`、`gg_screen_watch_refine`，但没有 `gg_screen_capture`——截图的
-`GGCMD_SCREENSHOT_ROI` 只能经 `gg_ui_command` 间接调用。
+有 `memko_screen_diff`、`memko_screen_watch_refine`，但没有 `gg_screen_capture`——截图的
+`GGCMD_SCREENSHOT_ROI` 只能经 `memko_ui_command` 间接调用。
 
 **方案**：补 `gg_screen_capture`，或把这两个名字改成 `gg_screencap_diff` / `gg_screencap_refine`。
 
@@ -612,7 +612,7 @@ D9（63 个工具名统一，新旧名并存一个周期）、C1（`GHOST` → `
 
 设备上跑的内存模块是 12:27 编的 `09dfd8f2…`，仓库里的产物是 13:45 编的 `ed996d22…`，
 大小相同内容不同——`cf10f95` 那次重新构建的 `.ko` 从未上过机。这不是命名问题，
-是"交付产物与在跑版本不一致"，需要一次部署 + insmod + `gg_self_test` 才算闭环。
+是"交付产物与在跑版本不一致"，需要一次部署 + insmod + `memko_self_test` 才算闭环。
 断点模块两边一致（`7ec6203f…`）。
 
 ---

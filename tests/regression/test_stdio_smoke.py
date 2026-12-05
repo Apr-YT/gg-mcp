@@ -32,7 +32,7 @@ CFG = os.path.join(ROOT, "configs", "server.json")
 
 # 测试隔离（2026-10-21 审查 F-16）：
 # 用例 5 断言"无设备时必须返回错误而不是挂住"，但它原先直接用仓库配置。
-# 只要本机 adb 有设备、forward 已建立、agentd 在跑，gg_list_processes 就会成功，
+# 只要本机 adb 有设备、forward 已建立、agentd 在跑，memko_list_processes 就会成功，
 # 这条断言随即假失败 —— 实测 test_all 在有设备在线时直接红。
 # 因此这里生成一份临时配置，把 agent_port 指到 discard 端口（必然无人监听），
 # 让"无设备"路径变成确定性行为，而不是取决于机器的外部状态。
@@ -195,7 +195,7 @@ def main():
         names = [t.get("name") for t in tools if isinstance(t, dict)]
         check(len(names) > 0, "tools/list non-empty (count=%d)" % len(names))
         check(len(names) == len(set(names)), "tools/list has no duplicate names")
-        for required in ("gg_read", "gg_search", "gg_attach"):
+        for required in ("memko_read", "memko_search", "memko_attach"):
             check(required in names, "tool present: %s" % required)
 
         # ---- 2. JSON-RPC error layering -----------------------------------
@@ -221,29 +221,29 @@ def main():
         check("result" in r, "server still alive after malformed input")
 
         # ---- 3. argument validation (no device needed) --------------------
-        r = c.tool(7, "gg_read", {"addr": "0x1000", "len": 4, "type": "dwordd"})
+        r = c.tool(7, "memko_read", {"addr": "0x1000", "len": 4, "type": "dwordd"})
         txt = tool_text(r)
         check("dwordd" in txt or "invalid" in txt.lower() or "type" in txt.lower(),
               "invalid enum type rejected (not silently defaulted)", txt[:120])
         check("0x1000" not in txt or "dwordd" in txt,
               "invalid type does not fall through to a real read", txt[:120])
 
-        r = c.tool(8, "gg_search", {"value": "100", "type": "notatype"})
+        r = c.tool(8, "memko_search", {"value": "100", "type": "notatype"})
         txt = tool_text(r)
         check("notatype" in txt or "invalid" in txt.lower(),
-              "gg_search invalid type rejected", txt[:120])
+              "memko_search invalid type rejected", txt[:120])
 
         # ---- 4. save_to path boundary -------------------------------------
-        # save_to 是 gg_read_bytes 的参数；路径校验发生在 device_call 之前，
+        # save_to 是 memko_read_bytes 的参数；路径校验发生在 device_call 之前，
         # 所以无设备也能验证边界。
-        r = c.tool(9, "gg_read_bytes",
+        r = c.tool(9, "memko_read_bytes",
                    {"addr": "0x1000", "len": 16, "save_to": "../../pwned.bin"})
         txt = tool_text(r)
         check(("save_to" in txt) and (("reject" in txt.lower()) or ("export_dir" in txt)),
               "save_to traversal rejected", txt[:140])
 
         # ---- 5. no-device behavior: must answer, not hang ----------------
-        r = c.tool(10, "gg_list_processes", {}, timeout=25)
+        r = c.tool(10, "memko_list_processes", {}, timeout=25)
         txt = tool_text(r)
         res = r.get("result") or {}
         no_dev = ("NO_DEVICE" in txt.upper()) or ("no device" in txt.lower()) \

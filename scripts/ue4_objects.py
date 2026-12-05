@@ -39,7 +39,7 @@ def rd(addr, n):
     while got < n:
         want = min(READ_CHUNK, n - got)
         try:
-            j = json.loads(call("gg_read_bytes", {"addr": hex(addr + got), "len": want}))
+            j = json.loads(call("memko_read_bytes", {"addr": hex(addr + got), "len": want}))
         except Exception:
             break
         h = j.get("hex") or j.get("data") or ""
@@ -64,7 +64,7 @@ def i32(b, off):
 
 
 def module_base(name):
-    j = json.loads(call("gg_module_base", {"name": name}))
+    j = json.loads(call("memko_module_base", {"name": name}))
     return int(j["base"], 16)
 
 
@@ -104,7 +104,7 @@ def main():
     ap.add_argument("--sample", type=int, default=400, help="读多少个对象的 Class 做聚类")
     args = ap.parse_args()
 
-    call("gg_attach", {"pid": args.pid})
+    call("memko_attach", {"pid": args.pid})
     base = int(args.base, 16) if args.base else module_base("libUE4.so")
     print(f"libUE4.so base = 0x{base:X}")
 

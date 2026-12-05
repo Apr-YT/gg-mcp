@@ -6,7 +6,7 @@ ptrscan.py — 多级指针扫描（CE 式），脚本化自动追到模块基�
     python ptrscan.py <目标地址> [最大层数=4]
     python ptrscan.py libgame+0x702ED4
 
-原理: 目标值 → ① gg_set_results 设为结果集 → ② pointer_scan 找"谁指向它"(容器)
+原理: 目标值 → ① memko_set_results 设为结果集 → ② pointer_scan 找"谁指向它"(容器)
       → ③ 对容器 pointer_chain 追级, 命中模块基址 → 输出静态路径
       → ④ 未命中则容器作为新目标迭代, 直到到达模块基址或空
 输出: 所有 [模块基址 + 偏移 ... → 目标] 的指针链路径
@@ -33,7 +33,7 @@ def scan(gg, target, max_depth):
     for d in range(max_depth):
         # 设结果集 = 当前目标, 扫描指向它的指针容器
         try:
-            gg._call("gg_set_results", {"type": "qword",
+            gg._call("memko_set_results", {"type": "qword",
                                         "values": [{"addr": cur, "value": "0"}]})
             r = gg.pointer_scan("qword", 5000)
         except Exception as e:

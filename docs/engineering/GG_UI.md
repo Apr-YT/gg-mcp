@@ -18,7 +18,7 @@ build\pc\gg-ui.exe --pid 5462 --search --value 12345 --type dword ^
 和 MCP 客户端走同一条路径：
 
 ```
-gg-ui.exe ──▶ Session::call_tool("gg_search", {...})
+gg-ui.exe ──▶ Session::call_tool("memko_search", {...})
                   └─▶ AgentClient (wire) ── adb forward ──▶ agentd ──▶ KO
 ```
 
@@ -62,8 +62,8 @@ scripts\build_ui.bat
 
 | 文件 | 谁写 | 谁读 | 内容 |
 |---|---|---|---|
-| `context.json` | gg-ui（attach/搜索/选中 + 400ms 心跳） | AI 调 `gg_context` | 目标进程、搜索值/类型/区域/**模式**、结果数、选中行、最近动作、日志尾部 |
-| `cmd.json` | AI 调 `gg_ui_command` | gg-ui（200ms 轮询） | `{id, op, args}`，执行后删文件并写 `cmd_result.json` |
+| `context.json` | gg-ui（attach/搜索/选中 + 400ms 心跳） | AI 调 `memko_context` | 目标进程、搜索值/类型/区域/**模式**、结果数、选中行、最近动作、日志尾部 |
+| `cmd.json` | AI 调 `memko_ui_command` | gg-ui（200ms 轮询） | `{id, op, args}`，执行后删文件并写 `cmd_result.json` |
 
 用文件不用本地 socket：崩溃后文件还在（能看到人最后在干什么）、零依赖、`cat` 就知道
 谁写了什么。原子写是 tmp + rename，中途崩不会留半个 JSON 把读方卡死。
@@ -71,12 +71,12 @@ scripts\build_ui.bat
 `search.mode`（`exact/range/fuzzy/none`）是关键字段：`value` 是输入框原文，range 模式下
 是 `"90-110"`，AI 不知道 mode 就会当字面量。
 
-**三个场景**：手搜完问 AI（AI 调 `gg_context` 拿到 value/type/selected.addr）；
+**三个场景**：手搜完问 AI（AI 调 `memko_context` 拿到 value/type/selected.addr）；
 AI 搜完自动上屏（UI 每 900ms 比对 `result_count`，靠本地基准 `total_seen` 区分"谁改的"）；
-AI 驱动窗口（`gg_ui_command` 的 op：attach / search / search_range / fuzzy_init / refine /
+AI 驱动窗口（`memko_ui_command` 的 op：attach / search / search_range / fuzzy_init / refine /
 select / read / export / refresh）。
 
-`gg_ui_command` **故意不含 write / freeze**：改内存走 `gg_write` 那条有 safe_mode 和审计的
+`memko_ui_command` **故意不含 write / freeze**：改内存走 `memko_write` 那条有 safe_mode 和审计的
 路径，不开第二条。UI 没开时直接报错，不埋队列；写进去的指令超过 30 秒 UI 也丢弃。
 
 边界：
@@ -108,20 +108,20 @@ select / read / export / refresh）。
 
 两个独立浮窗。窗口标题写快捷键，`draw_ui` 开头真的响应——不要留只写在标题上的假快捷键。
 
-**F2 模块列表**（`gg_module_list`）：Android 上通常 900+ 条，带过滤框；双击把 base 填进
+**F2 模块列表**（`memko_module_list`）：Android 上通常 900+ 条，带过滤框；双击把 base 填进
 指针地址框。attach 新进程后列表过期，用 `module_dirty` 标记控制重拉，
 **不能写成"列表为空就拉"**（拉失败会每帧重试）。
 
-**F3 指针/符号**：解析符号（`gg_resolve_symbol`）→ 追指针链（`gg_pointer_chain`）→
-扫描谁指向结果集（`gg_pointer_scan`）。扫完自动把第一个容器填进地址框。
+**F3 指针/符号**：解析符号（`memko_resolve_symbol`）→ 追指针链（`memko_pointer_chain`）→
+扫描谁指向结果集（`memko_pointer_scan`）。扫完自动把第一个容器填进地址框。
 
 三个容易误解的语义：
 
 1. 指针链里的 `mapped` 说的是"解引用出来的指针指向哪里"，不是这一级地址本身。
    某处存的是普通数值 100，解引用到 0x64 → `mapped:false`、`stopped:"unmapped"`。
    **这是正常结束**，不是失败。
-2. `gg_resolve_symbol` 对匿名映射返回 `module:""`，不是失败。
-3. `gg_pointer_scan` 返回 `hits:[{container,target,ptype}]`。字段名以
+2. `memko_resolve_symbol` 对匿名映射返回 `module:""`，不是失败。
+3. `memko_pointer_scan` 返回 `hits:[{container,target,ptype}]`。字段名以
    `agentd` 的 handler 为准，别猜。
 
 ## 8. 改 UI 前先看的坑

@@ -1,6 +1,6 @@
 # cfm_pawn_probe.ps1 — CFM 人物基址只读探测（经 GG-MCP KO 内核通道）
 # 用法: pwsh -File scripts\cfm_pawn_probe.ps1 [-McpUrl http://127.0.0.1:8788/mcp] [-TargetPid 6990]
-# 约束: 全程只读（gg_read_bytes），绝不写内存；需游戏处于【对局/训练营】中才能枚举到人物
+# 约束: 全程只读（memko_read_bytes），绝不写内存；需游戏处于【对局/训练营】中才能枚举到人物
 # 偏移表来源: D:\project\trae\learn\cf\offsets.md (2026-08-15, Unity5.6.4p4 IL2CPP)
 
 param(
@@ -10,7 +10,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $lib = 0
-$baseAddr = 0x7a41a00000   # 占位，运行时用 gg_module_base 刷新
+$baseAddr = 0x7a41a00000   # 占位，运行时用 memko_module_base 刷新
 
 function Invoke-Mcp($id, $name, $argsObj) {
   $body = @{ jsonrpc = "2.0"; id = $id; method = "tools/call"; params = @{ name = $name; arguments = $argsObj } } | ConvertTo-Json -Depth 6 -Compress
@@ -21,7 +21,7 @@ function Invoke-Mcp($id, $name, $argsObj) {
 
 function ReadHex($addr, $len) {
   $h = "{0:X}" -f $addr
-  $t = Invoke-Mcp 90 "gg_read_bytes" @{ addr = ("0x" + $h); len = $len }
+  $t = Invoke-Mcp 90 "memko_read_bytes" @{ addr = ("0x" + $h); len = $len }
   $j = $t | ConvertFrom-Json
   return $j.hex
 }
@@ -63,17 +63,17 @@ function IsUserPtr($v) { return ($v -ge 0x7000000000 -and $v -lt 0x8000000000) }
 # ---- 1. 附加 + 取 libil2cpp 基址 ----
 Write-Host "== 1. attach & module base =="
 if ($TargetPid -eq 0) {
-  $procText = Invoke-Mcp 91 "gg_list_processes" @{ filter = "tmgp.cf" }
+  $procText = Invoke-Mcp 91 "memko_list_processes" @{ filter = "tmgp.cf" }
   $procs = ($procText | ConvertFrom-Json)
   $target = $procs.processes | Where-Object { $_.name -match "tmgp.cf" } | Select-Object -First 1
   if (-not $target) { throw "CFM process not found: $procText" }
   $TargetPid = $target.pid
   Write-Host ("CFM pid = {0}" -f $TargetPid)
 } else {
-  $null = Invoke-Mcp 92 "gg_attach" @{ pid = $TargetPid }
+  $null = Invoke-Mcp 92 "memko_attach" @{ pid = $TargetPid }
   Write-Host ("attached pid = {0}" -f $TargetPid)
 }
-$modText = Invoke-Mcp 93 "gg_module_base" @{ name = "libil2cpp.so" }
+$modText = Invoke-Mcp 93 "memko_module_base" @{ name = "libil2cpp.so" }
 $mod = $modText | ConvertFrom-Json
 $lib = [Convert]::ToUInt64($mod.base.Substring(2), 16)
 Write-Host ("libil2cpp.so base = 0x{0:X}" -f $lib)

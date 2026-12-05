@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-# 解析 gg_read_bytes 结果文件（64KB hex）并追加到聚合文件
+# 解析 memko_read_bytes 结果文件（64KB hex）并追加到聚合文件
 # 用法: cf_parse_foffsets.py <结果文件路径> <聚合文件> <基址> <起始索引>
 import re, sys, json, os
 

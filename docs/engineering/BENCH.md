@@ -36,14 +36,14 @@ python tests\bench\bench_mcp.py --iters 50   # 改迭代次数
 
 | tool | measures | n | ok | p50 | p95 | max |
 |---|---|---:|---:|---:|---:|---:|
-| `gg_kernel_status` | 驱动通道往返（每次带 KO 自检） | 100 | 100 | 1.1 ms | 2.2 ms | 3.7 ms |
-| `gg_list_processes` | 进程枚举（读 `/proc`，不 attach） | 20 | 20 | 38.9 ms | 42.5 ms | 58.1 ms |
+| `memko_kernel_status` | 驱动通道往返（每次带 KO 自检） | 100 | 100 | 1.1 ms | 2.2 ms | 3.7 ms |
+| `memko_list_processes` | 进程枚举（读 `/proc`，不 attach） | 20 | 20 | 38.9 ms | 42.5 ms | 58.1 ms |
 
 读法：
 
-- `gg_kernel_status` 的 1 ms 是**驱动通道的下限**——只做一次 ioctl 往返加自检，
+- `memko_kernel_status` 的 1 ms 是**驱动通道的下限**——只做一次 ioctl 往返加自检，
   不含任何搜索。AI 每轮对话的固定开销以此为底。
-- `gg_list_processes` 的 39 ms 主要花在遍历 `/proc` 与读每个进程的 `cmdline`，
+- `memko_list_processes` 的 39 ms 主要花在遍历 `/proc` 与读每个进程的 `cmdline`，
   与本机进程数正相关。设备上有 400+ 进程时属正常范围。
 
 ## 4. 已知缺口（没测，不假装测过）
@@ -62,5 +62,5 @@ python tests\bench\bench_mcp.py --iters 50   # 改迭代次数
 ## 5. 回归警戒
 
 暂不设阈值。先积累几轮基线，确认同设备同 `.ko` 下的波动范围——当前重复跑
-`gg_kernel_status`，p50 在 0.7–1.1 ms 之间浮动，属噪声。有了稳定基线再定警戒线，
+`memko_kernel_status`，p50 在 0.7–1.1 ms 之间浮动，属噪声。有了稳定基线再定警戒线，
 否则阈值本身会成为假警报来源。
