@@ -62,6 +62,13 @@ nodes[depth-1].offset = target - nodes[depth-1].value
 锚点段不覆盖链首 → 0 条；`nanchors=0` 不过滤 → 有输出；`lookback=0` 精确模式 → 断链；
 宽度 / `target=0` / `depth=1` 三个边界。
 
-**未验证**：真机链质量与耗时。设备接上后：UE4 游戏搜一个稳定 dword，收敛到个位数后
-跑 `depth=2, module="libUE4.so"`，看能否出链，再用 `memko_pointer_chain` 从锚点重走
-确认 `expr` 可复现。
+**真机已验证**（`com.tencent.tmgp.pubgmhd`，libUE4.so 基址 `0x73e0809000`）：从
+libUE4.so 的 rw-p 段取一个真实指针值作 target，跑
+`depth=2, module="libUE4.so", lookback=4096` 出 11 条链、anchors=7，耗时 0.6–0.7s。
+`memko_read` 读锚点 qword 与链的 `value` 一致；`memko_pointer_chain` 从锚点正走落到
+同一 target；重跑 `pointer_path` 的 `expr` 不变——可复现闭环成立。
+
+**排障要点**：拿搜索结果里的散落常量做 target 会得到 `chains=[]`，这不是缺陷——
+若持有它的容器落在匿名 `rw-p` 段（`region:""`），按设计不作锚点（重启即变），
+`pointer_scan` 交叉验证同样 `hits=[]`。要出链，容器必须在有 `path` 的文件映射段
+（如 libUE4.so 自身）。这解释了"搜到一个值但反向搜不到链"的常见困惑。
