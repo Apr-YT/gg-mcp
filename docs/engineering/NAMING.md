@@ -261,9 +261,10 @@ Remove-Item "$Stage\ko\rwNova33*.ko"
 仓库名 `memko`；触摸域改名 `touch`（`GGCMD_TOUCH_TAP`、`gg_touch_tap`）；
 `GG-GHOST.md` 改名 `TOUCH.md`。命令值与工具名的改动放到第 4 波。
 
-**大小写**：仓库名、目录名、命令、二进制一律小写（`memko`、`memko-mcp.exe`）；
-文档里当产品名陈述时才写 `Memko`。同一个词的两种写法不是两个东西——`.git`
-目录名、远端 URL、配置键全部小写。
+**大小写**：Windows 目录用 `Memko` / `Memko-assets`；二进制、命令、远端 URL 一律
+小写（`memko-mcp.exe`、`gitee.com/wei-yetao/memko`）；工具名与 wire 前缀小写
+（`memko_*`）。文档里指代这个项目时写 `Memko`。同一个词的几种写法不是几个东西，
+但每一层各自的写法是固定的——别在命令里写 `Memko-mcp.exe`，也别在路径里写小写目录名。
 
 ### C2. `configs/agentd.local.conf` 的键名
 
