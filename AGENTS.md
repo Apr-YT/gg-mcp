@@ -59,8 +59,7 @@ KO 构建只认设备配置：`scripts/ko_layout_assert.h` 把设备 BTF 的 12 
 
 - 提交信息：`<域>: <动词开头的一句话>`（域 = agentd / server / wire / ko / scripts / docs / tests / chore）
 - 新增工具三处同步：`schema.cpp`、`session.cpp` 的 `kTools[]`、agentd handler。
-  `check_dispatch_consistency.py` 只守前两处；agentd 侧漏实现没有护栏能抓，只能靠
-  真机 itest 发现（缺口登记在 `PROJECT_MAP` §9）
+  前两处由 `check_dispatch_consistency.py` 守，第三处由 `check_wire_dispatch.py` 守
 - 新增驱动命令码三处同步：`ko/` 头文件、`ko/` 实现、`agentd/driver.h`，
   `check_kernel_cmd_sync.py` 抓漏
 - 改了 `ko/` 工作副本，用 `scripts/sync_ko_src.py` 回写快照，

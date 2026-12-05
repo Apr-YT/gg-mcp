@@ -318,6 +318,18 @@ echo === doc numbers: PROJECT_MAP.md claims vs measured ===
 "%PYEXE%" "%ROOT%\tests\unit\check_doc_numbers.py" "%ROOT%"
 if errorlevel 1 ( echo [FAIL] PROJECT_MAP numbers drifted - update the table & exit /b 1 )
 
+rem Wire dispatch guard: AGENTS.md claimed "new tool = three places in sync, caught by
+rem check_dispatch_consistency.py", but that script only reads schema.cpp and
+rem session.cpp. The agentd handler was never checked -- a new tool whose case is
+rem missing in agentd/main.c compiles clean, passes every guardrail, and only fails
+rem on a real device as unknown command. This compares the three sides: GGCMD_*
+rem defined in shared/wire_protocol.h, emitted anywhere under server/, and dispatched
+rem as case labels under agentd/. Known one-sided entries live in KNOWN_UNSENT with
+rem a written reason, and an entry that stops matching is itself an error.
+echo === wire dispatch: wire enum vs server emit vs agentd case ===
+"%PYEXE%" "%ROOT%\tests\unit\check_wire_dispatch.py" "%ROOT%"
+if errorlevel 1 ( echo [FAIL] wire dispatch gap - see KNOWN_UNSENT in the checker & exit /b 1 )
+
 goto :gg_guardrails_done
 
 :gg_skip_guardrails
