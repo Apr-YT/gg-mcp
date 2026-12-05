@@ -64,8 +64,8 @@ if defined BUILD_KO (
 
 echo [summary]
 set "MISSING=0"
-if defined BUILD_PC if exist "%ROOT%\build\pc\gg-ghost-mcp.exe" (echo   PC:      build\pc\gg-ghost-mcp.exe  OK) else (echo   PC:      build\pc\gg-ghost-mcp.exe  MISSING & set "MISSING=1")
-if defined BUILD_ANDROID if exist "%ROOT%\build\agentd\gg-agentd" (echo   Android: build\agentd\gg-agentd  OK) else (echo   Android: build\agentd\gg-agentd  MISSING & set "MISSING=1")
+if defined BUILD_PC if exist "%ROOT%\build\pc\memko-mcp.exe" (echo   PC:      build\pc\memko-mcp.exe  OK) else (echo   PC:      build\pc\memko-mcp.exe  MISSING & set "MISSING=1")
+if defined BUILD_ANDROID if exist "%ROOT%\build\agentd\memko-agentd" (echo   Android: build\agentd\memko-agentd  OK) else (echo   Android: build\agentd\memko-agentd  MISSING & set "MISSING=1")
 if defined BUILD_KO if exist "%ROOT%\build\ko\rw-driver.ko" (echo   RW KO:   build\ko\rw-driver.ko  OK) else (echo   RW KO:   build\ko\rw-driver.ko  MISSING & set "MISSING=1")
 if defined BUILD_KO if exist "%ROOT%\build\ko\brk-driver.ko" (echo   BP KO:   build\ko\brk-driver.ko  OK) else (echo   BP KO:   build\ko\brk-driver.ko  MISSING & set "MISSING=1")
 if defined PACK_RELEASE if exist "%ROOT%\build\GG-release.sh" (echo   Release: build\GG-release.sh  OK) else (echo   Release: build\GG-release.sh  MISSING & set "MISSING=1")

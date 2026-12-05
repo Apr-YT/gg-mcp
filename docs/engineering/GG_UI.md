@@ -4,10 +4,10 @@
 > 工具数见 [PROJECT_MAP.md](PROJECT_MAP.md) §5。
 
 ```
-build\pc\gg-ui.exe                                   # 启动即自动连接
-build\pc\gg-ui.exe --pid 5462 --search --value 100 --type dword
-build\pc\gg-ui.exe --pid 5462 --search --value 100 --type dword --page 3
-build\pc\gg-ui.exe --pid 5462 --search --value 12345 --type dword ^
+build\pc\memko-ui.exe                                   # 启动即自动连接
+build\pc\memko-ui.exe --pid 5462 --search --value 100 --type dword
+build\pc\memko-ui.exe --pid 5462 --search --value 100 --type dword --page 3
+build\pc\memko-ui.exe --pid 5462 --search --value 12345 --type dword ^
                    --write-value 999 --write-all      # 批量写入（绕过二次确认，只给脚本）
 ```
 
@@ -18,7 +18,7 @@ build\pc\gg-ui.exe --pid 5462 --search --value 12345 --type dword ^
 和 MCP 客户端走同一条路径：
 
 ```
-gg-ui.exe ──▶ Session::call_tool("memko_search", {...})
+memko-ui.exe ──▶ Session::call_tool("memko_search", {...})
                   └─▶ AgentClient (wire) ── adb forward ──▶ agentd ──▶ KO
 ```
 
@@ -62,8 +62,8 @@ scripts\build_ui.bat
 
 | 文件 | 谁写 | 谁读 | 内容 |
 |---|---|---|---|
-| `context.json` | gg-ui（attach/搜索/选中 + 400ms 心跳） | AI 调 `memko_context` | 目标进程、搜索值/类型/区域/**模式**、结果数、选中行、最近动作、日志尾部 |
-| `cmd.json` | AI 调 `memko_ui_command` | gg-ui（200ms 轮询） | `{id, op, args}`，执行后删文件并写 `cmd_result.json` |
+| `context.json` | memko-ui（attach/搜索/选中 + 400ms 心跳） | AI 调 `memko_context` | 目标进程、搜索值/类型/区域/**模式**、结果数、选中行、最近动作、日志尾部 |
+| `cmd.json` | AI 调 `memko_ui_command` | memko-ui（200ms 轮询） | `{id, op, args}`，执行后删文件并写 `cmd_result.json` |
 
 用文件不用本地 socket：崩溃后文件还在（能看到人最后在干什么）、零依赖、`cat` 就知道
 谁写了什么。原子写是 tmp + rename，中途崩不会留半个 JSON 把读方卡死。
@@ -84,7 +84,7 @@ select / read / export / refresh）。
 - UI 关掉后 AI 仍能读到最后状态，但 `running=false`。判据是 `closed` 标记（正常退出写）
   加 `ts` 3 秒过期——**强杀不会写 `closed`**，两条都要留。
 - 两个进程工作目录必须一致（`build/gg-shared/` 是相对路径），否则设 `GG_SHARED_DIR`。
-- 只支持单实例：开两个 gg-ui 会互相覆盖 `context.json`。
+- 只支持单实例：开两个 memko-ui 会互相覆盖 `context.json`。
 - 顶栏可以关掉共享（会删 `context.json`）。
 
 ## 5. 结果分页

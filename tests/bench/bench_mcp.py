@@ -25,7 +25,7 @@ import threading
 import time
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-EXE = os.path.join(ROOT, "build", "pc", "gg-ghost-mcp.exe")
+EXE = os.path.join(ROOT, "build", "pc", "memko-mcp.exe")
 CFG_SRC = os.path.join(ROOT, "configs", "server.json")
 CFG_TMP = os.path.join(ROOT, "build", "pc", "_bench.json")
 

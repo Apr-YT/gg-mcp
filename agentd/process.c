@@ -134,7 +134,7 @@ int parse_maps_line(const char *line, gg_map_region_t *r) {
  * 缓存已解析结果，TTL 5s；attach/detach 时 maps_cache_invalidate 强制失效。
  * 返回副本（调用方 free 不影响缓存）。
  *
- * 为什么不是单槽：PC 端 gg-ui 与 MCP 服务器各开一条连接，两边交替操作时会
+ * 为什么不是单槽：PC 端 memko-ui 与 MCP 服务器各开一条连接，两边交替操作时会
  * 互相把对方的 maps 缓存踢掉，等于每次都要重新解析（20ms 级开销 + 反复读
  * /proc 的行为特征）。4 槽足以覆盖"人和 AI 各看一个进程"的常态。 */
 #define MAPS_CACHE_TTL_SEC 5

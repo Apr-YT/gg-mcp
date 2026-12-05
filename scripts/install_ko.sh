@@ -1,9 +1,9 @@
 #!/system/bin/sh
 # install_ko.sh — 加载 KO 内核驱动（外挂圈子方式：insmod，不依赖 KPM/KPatch-Next）
-# 用法: su -c 'sh /data/adb/GG-Ghost/install_ko.sh'
+# 用法: su -c 'sh /data/adb/memko/install_ko.sh'
 #
 # 说明：
-#   - KO 驱动文件放入 /data/adb/GG-Ghost/ko/ 目录
+#   - KO 驱动文件放入 /data/adb/memko/ko/ 目录
 #   - 文件名可带版本号（如 driverQX114_6.12.9.ko），agentd 会按版本族模式
 #     （默认 6.12.*）选择加载，同族补丁号任意均可加载
 #   - SELinux：仅加载期间临时 permissive，完成后立即恢复 enforcing
@@ -11,7 +11,7 @@
 #   - dev 型 KO 的设备节点由 agentd 启动时按 /proc/misc 自动创建
 set -e
 
-DIR=/data/adb/GG-Ghost
+DIR=/data/adb/memko
 KO_DIR=$DIR/ko
 LOG=$DIR/install_ko.log
 LOADED=$DIR/ko-loaded.txt

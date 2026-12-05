@@ -27,7 +27,7 @@ import threading
 import time
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-EXE = os.path.join(ROOT, "build", "pc", "gg-ghost-mcp.exe")
+EXE = os.path.join(ROOT, "build", "pc", "memko-mcp.exe")
 CFG_REAL = os.path.join(ROOT, "configs", "server.json")
 TMP_DIR = os.path.join(ROOT, "build", "pc")
 
@@ -66,12 +66,12 @@ def agentd_running():
 
 
 def start_agentd():
-    adb("shell", "su -c 'sh /data/adb/GG-Ghost/start_agentd.sh start'")
+    adb("shell", "su -c 'sh /data/adb/memko/start_agentd.sh start'")
     time.sleep(3)
 
 
 def stop_agentd():
-    adb("shell", "su -c 'sh /data/adb/GG-Ghost/start_agentd.sh stop'")
+    adb("shell", "su -c 'sh /data/adb/memko/start_agentd.sh stop'")
     time.sleep(2)
 
 

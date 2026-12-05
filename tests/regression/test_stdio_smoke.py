@@ -27,7 +27,7 @@ import sys
 import threading
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-EXE = os.path.join(ROOT, "build", "pc", "gg-ghost-mcp.exe")
+EXE = os.path.join(ROOT, "build", "pc", "memko-mcp.exe")
 CFG = os.path.join(ROOT, "configs", "server.json")
 
 # 测试隔离（2026-10-21 审查 F-16）：

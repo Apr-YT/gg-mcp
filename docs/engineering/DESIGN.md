@@ -8,12 +8,12 @@
 | 组件 | 身份 | 暴露面 | 信任 |
 |---|---|---|---|
 | MCP client | 普通用户进程 | —— | 不可信 |
-| `gg-ghost-mcp.exe` | Windows 普通用户 | stdio；或 `127.0.0.1:8788/mcp` | 半可信：持有 wire key，本身不是安全边界 |
-| `gg-agentd` | **设备 root** | `127.0.0.1:34127`（只绑回环） | 全权：读写任意进程、白名单 shell、注入触摸 |
+| `memko-mcp.exe` | Windows 普通用户 | stdio；或 `127.0.0.1:8788/mcp` | 半可信：持有 wire key，本身不是安全边界 |
+| `memko-agentd` | **设备 root** | `127.0.0.1:34127`（只绑回环） | 全权：读写任意进程、白名单 shell、注入触摸 |
 | KO | kernel | `/proc/<key>/<key>` + 匿名 fd | 全权 |
 
 **信任根只有两个**：设备 root 与设备上的 wire key。PC 端配置、`safe_mode` 开关都不是安全
-边界——能启动 `gg-ghost-mcp.exe` 的人就能改配置。真正的闸门在 agentd（§8）。
+边界——能启动 `memko-mcp.exe` 的人就能改配置。真正的闸门在 agentd（§8）。
 
 全链路不跨网络：`adb forward` 把设备回环端口映射到 PC 回环，两端都只听 `127.0.0.1`。
 
@@ -21,7 +21,7 @@
 
 ```
 MCP client
-  └─ tools/call ──▶ gg-ghost-mcp
+  └─ tools/call ──▶ memko-mcp
        ├ Session::mtx_ 加锁（整次调用串行）
        ├ 参数规范化（"dword"→3，地址→"0x..."）
        └ AgentClient::call(cmd, {"p":{...}})
@@ -370,7 +370,7 @@ wire 层还有一条独立判定：写帧失败且 `wr != -4`（不是本地超�
 ## 11. 改动同步清单
 
 **加 MCP 工具**：`schema.cpp` 加 schema → `session.cpp` 的 `kTools[]` 加条目 →
-跑 `check_dispatch_consistency.py` 与 `check_tool_params.py` → 慢操作在 gg-ui 走 `post_*`。
+跑 `check_dispatch_consistency.py` 与 `check_tool_params.py` → 慢操作在 memko-ui 走 `post_*`。
 
 **加 wire 命令**：枚举末尾追加 → `dispatch` 加 case（破坏性命令加进 `g_destructive_cmds`）→
 PC 调用点 → 判断是否进快速通道 → 标量返回用 `rwproc_call(out=NULL)` → **两端同步部署**

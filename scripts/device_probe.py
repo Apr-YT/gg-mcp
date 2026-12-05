@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """device_probe.py — 不经 MCP 的 wire 直连自检工具
 
-用途：在不开 gg-ghost-mcp.exe 的情况下，直接从 PC 验证「adb forward → gg-agentd →
+用途：在不开 memko-mcp.exe 的情况下，直接从 PC 验证「adb forward → memko-agentd →
 KO 驱动」整条链。适合部署后冒烟、CI 之外的现场排查、以及写论文/记录时的取数。
 
 为什么要单独一个：MCP 那层会做参数收敛与会话管理，某些失败（驱动返回 0 字节、
@@ -18,7 +18,7 @@ KO 驱动」整条链。适合部署后冒烟、CI 之外的现场排查、以�
   ... 全局 --attach <pid> 会在子命令前先 attach（会话是 per-connection 的）
 
 前置：设备上 agentd 在跑，且 `adb forward tcp:34127 tcp:34127` 已建立。
-密钥：设备 /data/adb/GG-Ghost/wire.key（root 读）；不传则不带 key（agentd 无鉴权时才通）。
+密钥：设备 /data/adb/memko/wire.key（root 读）；不传则不带 key（agentd 无鉴权时才通）。
 """
 import argparse
 import json

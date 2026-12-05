@@ -1,7 +1,7 @@
 # GG-MCP · GameGuardian MCP Server
 
 内核驱动式内存修改服务：PC 上的 AI agent 通过 MCP 工具直接读写安卓游戏进程内存。
-链路是 `MCP client → gg-ghost-mcp → adb forward → gg-agentd → 内核模块`，
+链路是 `MCP client → memko-mcp → adb forward → memko-agentd → 内核模块`，
 不 attach 目标进程、不 hook syscall、没有用户态降级。
 
 ## 构建
@@ -13,7 +13,7 @@ build_all.bat pc         :: 只建 PC 端（没装 NDK 时用这个）
 build_ko.bat [all|rw|brk|release]
 ```
 
-产物：`build\pc\gg-ghost-mcp.exe`、`build\agentd\gg-agentd`、
+产物：`build\pc\memko-mcp.exe`、`build\agentd\memko-agentd`、
 `build\ko_built\rw-driver_*.ko` / `brk-driver_*.ko`、`build\GG-release.sh`（release 目标）。
 
 KO 必须在 WSL 里用设备 config 编，`build_ko.bat` 会自动进 WSL 并跑布局校验；
@@ -24,7 +24,7 @@ KO 必须在 WSL 里用设备 config 编，`build_ko.bat` 会自动进 WSL 并�
 ```powershell
 cd scripts
 powershell -ExecutionPolicy Bypass -File deploy.ps1   # 推 agentd + 两个 KO，拉回 wire key
-build\pc\gg-ghost-mcp.exe --config configs\server.json
+build\pc\memko-mcp.exe --config configs\server.json
 ```
 
 `configs\server.json` 由 `deploy.ps1` 生成（含设备 wire key），**不入库**；

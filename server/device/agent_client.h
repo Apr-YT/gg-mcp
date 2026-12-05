@@ -27,7 +27,7 @@ enum class CallOutcome {
     RemoteError,      // 远端明确返回失败码
 };
 
-// 与 gg-agentd 的单连接客户端（含 adb forward 管理）
+// 与 memko-agentd 的单连接客户端（含 adb forward 管理）
 class AgentClient {
 public:
     struct Config {

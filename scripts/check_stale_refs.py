@@ -6,7 +6,7 @@
     仍写旧路径，还把「改动前先读那一节」指到一个不再存在的位置
   - tests/integration/run_itest.ps1 仍引 agentd/version.c（第 1 波已改
     ko_version.c）——单元测试与十道护栏全绿，只有真跑集成测试才炸
-  - scripts/lint.bat 扫 tools/gg-ui（已移 ui/）和一个根本不存在的 native/，
+  - scripts/lint.bat 扫 tools/memko-ui（已移 ui/）和一个根本不存在的 native/，
     两行 for /R 对不存在的目录不报错，静默跳过
 
 这三处的共同点：**编译器、构建脚本、代码符号 grep 都看不见**。

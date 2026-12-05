@@ -7,7 +7,7 @@ module 搜索默认 REGION_ALL、节点打开（attach 即打开 /proc/<key>）�
 
 前置：
   - 设备 root、两 KO 已加载（ko-boot.log rc=0）
-  - agentd 在跑：su -c sh /data/adb/GG-Ghost/start_agentd.sh start
+  - agentd 在跑：su -c sh /data/adb/memko/start_agentd.sh start
   - watchtest 已推 /data/local/tmp/watchtest（tests/watchtest.c 编译）
 
 用法：
@@ -21,7 +21,7 @@ import sys
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-EXE = os.path.join(ROOT, "build", "pc", "gg-ghost-mcp.exe")
+EXE = os.path.join(ROOT, "build", "pc", "memko-mcp.exe")
 CFG_JSON = os.path.join(ROOT, "configs", "server.json")
 
 PASS = 0

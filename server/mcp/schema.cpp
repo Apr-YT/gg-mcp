@@ -217,7 +217,7 @@ static const std::vector<ToolDef>& build() {
              "清空当前搜索结果（含模糊状态）",
              json::object(), json::array()),
         tool("memko_results_save",
-             "把当前结果集（地址+最近值）存到设备 /data/adb/GG-Ghost/results/<name>.json。"
+             "把当前结果集（地址+最近值）存到设备 /data/adb/memko/results/<name>.json。"
              "agentd 重启/断线后结果集全丢，长任务保存后可用 memko_results_load 跨会话恢复；"
              "模糊搜索会先物化成地址再存。name 限 [A-Za-z0-9._-]{1,64}",
              json{{"name", prop("string", "保存名（不含路径，限 [A-Za-z0-9._-]{1,64}）")}},
@@ -238,7 +238,7 @@ static const std::vector<ToolDef>& build() {
              json::object(), json::array()),
         tool("memko_region_dump",
              "内存区域快照备份（CE Memory dump）：把 [addr, addr+len) 整块读到设备"
-             " /data/adb/GG-Ghost/dumps/<name>.bin（带原址/长度/FNV 校验和头部）。"
+             " /data/adb/memko/dumps/<name>.bin（带原址/长度/FNV 校验和头部）。"
              "改数值/做实验前先 dump 一份，改坏了用 memko_region_restore 一键写回。\n"
              "残缺即失败：区间里有读不了的页（已回收）会直接报错并删除不完整备份，"
              "不会补 0 —— 补零备份恢复时会把假数据写回目标进程。\n"
@@ -367,7 +367,7 @@ static const std::vector<ToolDef>& build() {
              json::array()),
         tool("memko_freeze_save",
              "把当前冻结表（地址/大小/值/active 状态）存到设备"
-             " /data/adb/GG-Ghost/freezes/<name>.json。agentd 重启/断线后冻结表全丢"
+             " /data/adb/memko/freezes/<name>.json。agentd 重启/断线后冻结表全丢"
              "（挂机锁血会静默失效），保存后可用 memko_freeze_load 一键恢复",
              json{{"name", prop("string", "保存名（不含路径，限 [A-Za-z0-9._-]{1,64}）")}},
              json{"name"}),
@@ -631,17 +631,17 @@ static const std::vector<ToolDef>& build() {
              json{"x1", "y1", "x2", "y2"}),
 
         // ---- UI 联动 ----
-        // 场景：人在 gg-ui 里手动搜了一串值，然后切到 AI 这边说"帮我看看这个"。
+        // 场景：人在 memko-ui 里手动搜了一串值，然后切到 AI 这边说"帮我看看这个"。
         // 没有这两个工具时，AI 只能反问"你搜的是什么值/哪个地址"；
         // 有了就直接读到。
         tool("memko_context",
-             "读取 PC 界面（gg-ui）当前的工作上下文：目标进程、**人手动输入的搜索值/类型/区域**、"
+             "读取 PC 界面（memko-ui）当前的工作上下文：目标进程、**人手动输入的搜索值/类型/区域**、"
              "结果条数、选中的那一行地址与值、最近动作、日志尾部。"
-             "另附设备侧实时的 result_count。gg-ui 没运行时仍返回它最后的状态并标 stale。"
+             "另附设备侧实时的 result_count。memko-ui 没运行时仍返回它最后的状态并标 stale。"
              "用户提到\"我刚搜的\"、\"这个地址\"、\"我选中的\"时先调它，不要反问。",
              json::object(), json::array()),
         tool("memko_ui_command",
-             "让正在运行的 gg-ui 执行一个动作（人不用手动重敲参数）。只覆盖\"看\"和\"定位\"类操作，"
+             "让正在运行的 memko-ui 执行一个动作（人不用手动重敲参数）。只覆盖\"看\"和\"定位\"类操作，"
              "不含 write/freeze —— 改内存走 memko_write。"
              "op 说明：attach(pid) / search(value,type,region) / search_range(min,max,type,region) / "
              "fuzzy_init(type,region) / refine(op) / select(addr) / read(addr) / export(csv) / refresh",

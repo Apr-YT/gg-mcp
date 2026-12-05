@@ -1,17 +1,17 @@
 #!/system/bin/sh
 # start_agentd.sh — 设备端启动/停止 agentd（KO 驱动方案）
-# 用法: su -c 'sh /data/adb/GG-Ghost/start_agentd.sh [start|stop|status|autostart]'
+# 用法: su -c 'sh /data/adb/memko/start_agentd.sh [start|stop|status|autostart]'
 #
 # 2026-08-18 hide 改造:
-#   - 目录 /data/local/tmp/ggmcp → /data/adb/GG-Ghost（避开 ACE 重点扫描目录）
+#   - 目录 /data/local/tmp/ggmcp → /data/adb/memko（避开 ACE 重点扫描目录）
 #   - 端口 19100 → 34127（非常见高位）
 #   - 进程名不再伪装：agentd 只清 argv/environ，comm 就是二进制名 gdm
 #     （早先注释写的 "prctl 伪装 lmkd" 从未实现，2026-11-27 核实后改正）
 #     → pgrep/pkill 按名不可靠，统一用 PID 文件管理
-# 部署目录必须与 scripts/deploy.ps1 的 $DevDir 一致（/data/adb/GG-Ghost），
+# 部署目录必须与 scripts/deploy.ps1 的 $DevDir 一致（/data/adb/memko），
 # 二进制在设备上伪装成 gdm。此前这里写的是 vendor_security/dspbridge，
 # 与 deploy 脚本推的位置完全不同 —— 表现为 stop/start 全部返回 1、agentd 起不来。
-DIR=/data/adb/GG-Ghost
+DIR=/data/adb/memko
 BIN=$DIR/gdm
 PORT=34127
 LOG=$DIR/agentd.log
@@ -199,7 +199,7 @@ KEOF
     cat > /data/adb/modules/vsec/service.sh <<'KEOF'
 #!/system/bin/sh
 # KernelSU boot: 启动 agentd
-sh /data/adb/GG-Ghost/start_agentd.sh start
+sh /data/adb/memko/start_agentd.sh start
 KEOF
     chmod 755 /data/adb/modules/vsec/service.sh
     echo "已写入 /data/adb/modules/vsec (KernelSU boot service)"

@@ -40,7 +40,7 @@ Write-Host "== 设备端集成测试 ==" -ForegroundColor Cyan
 $memKey = ""; $bpKey = ""
 # 2026-11-27 起驱动 key 不再写在 start_agentd.sh 里，改为部署配置 agentd.conf
 # （设备上 0600，由 deploy.ps1 生成）。优先从设备读，读不到再退回旧的脚本解析。
-$confTxt = (& $Adb shell "su -c 'cat /data/adb/GG-Ghost/agentd.conf 2>/dev/null'" 2>$null)
+$confTxt = (& $Adb shell "su -c 'cat /data/adb/memko/agentd.conf 2>/dev/null'" 2>$null)
 foreach ($line in $confTxt) {
     if ($line -match 'RWPROC_MEM_KEY=(\S+)') { $memKey = $Matches[1] }
     if ($line -match 'RWPROC_BP_KEY=(\S+)')  { $bpKey  = $Matches[1] }

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-gg_client.py — GG-Ghost MCP 客户端（GG 修改器 Lua 脚本的等价物）
+gg_client.py — memko MCP 客户端（GG 修改器 Lua 脚本的等价物）
 
 等价关系: GG 的 .lua 脚本 = 本文件 + 任务脚本(如 hillclimb_coin.py)
 用法:

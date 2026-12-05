@@ -277,7 +277,7 @@ void h_pause_resume(int fd, uint32_t seq, cJSON *p, int pause) {
 
 /* ---------------- 冻结表持久化（GGCMD_FREEZE_SAVE / GGCMD_FREEZE_LOAD） ----------------
  * 挂机锁血场景 agentd 重启即冻结全断。落盘同 results save/load：
- * /data/adb/GG-Ghost/freezes/<name>.json，纯函数在 freeze.c。
+ * /data/adb/memko/freezes/<name>.json，纯函数在 freeze.c。
  * load 填表后循环线程（attach 时已起）下一轮就写回：safe_mode 必须拒。 */
 void h_freeze_save(int fd, uint32_t seq, cJSON *p) {
     if (g_eng.session_pid <= 0) { send_err(fd, GGCMD_FREEZE_SAVE, seq, GGERR_NO_SESSION, "no session"); return; }

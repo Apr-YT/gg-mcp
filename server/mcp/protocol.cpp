@@ -60,7 +60,7 @@ std::string McpProtocol::handle(const std::string& raw) {
             resp["error"] = {{"code", e.code}, {"message", e.what()}};
         } catch (const std::exception& e) {
             // 详细原因只进服务端日志：不回传内部路径、文件名或异常原文
-            std::cerr << "[gg-mcp] internal error handling " << m["method"].get<std::string>()
+            std::cerr << "[memko-mcp] internal error handling " << m["method"].get<std::string>()
                       << ": " << e.what() << "\n";
             resp.erase("result");
             resp["error"] = {{"code", -32603}, {"message", "Internal error"}};
@@ -71,7 +71,7 @@ std::string McpProtocol::handle(const std::string& raw) {
         try {
             return resp.dump();
         } catch (const std::exception& e) {
-            std::cerr << "[gg-mcp] response not serializable: " << e.what() << "\n";
+            std::cerr << "[memko-mcp] response not serializable: " << e.what() << "\n";
             return make_error(m["id"], -32603, "Internal error: response not serializable");
         }
     };
@@ -108,7 +108,7 @@ json McpProtocol::handle_request(const json& msg) {
         json result;
         result["protocolVersion"] = "2024-11-05";
         result["capabilities"] = {{"tools", {{"listChanged", false}}}};
-        result["serverInfo"] = {{"name", "gg-ghost-mcp"}, {"version", "1.0.0"}};
+        result["serverInfo"] = {{"name", "memko-mcp"}, {"version", "1.0.0"}};
         return result;
     }
     if (method == "notifications/initialized" || method == "initialized") {

@@ -1,4 +1,4 @@
-// test_async_runner.cpp — gg-ui 异步任务队列的并发语义验证（BACKLOG P1-7 的
+// test_async_runner.cpp — memko-ui 异步任务队列的并发语义验证（BACKLOG P1-7 的
 // "并发调 call_tool 的语义没验证过"落地成测试；队列本身不依赖 Session，
 // 语义与 UI 使用方式一一对应）。
 //

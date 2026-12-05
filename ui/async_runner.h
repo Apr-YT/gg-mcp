@@ -1,4 +1,4 @@
-// async_runner.h — gg-ui 的单 worker 异步任务队列（纯 STL，不依赖 imgui/Session）
+// async_runner.h — memko-ui 的单 worker 异步任务队列（纯 STL，不依赖 imgui/Session）
 //
 // 为什么存在（BACKLOG P1-7）：UI 里搜索是同步 call_tool（全量 0.19s、模糊
 // 首帧 0.32s），期间界面卡死。解法是把阻塞调用丢给 worker 线程，UI 线程只做

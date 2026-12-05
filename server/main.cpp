@@ -1,8 +1,8 @@
-// main.cpp — gg-ghost-mcp：PC 端 C++ MCP 服务器入口
+// main.cpp — memko-mcp：PC 端 C++ MCP 服务器入口
 //
 // 用法:
-//   gg-ghost-mcp --config configs/server.json --transport stdio
-//   gg-ghost-mcp --config configs/server.json --transport http --port 8788
+//   memko-mcp --config configs/server.json --transport stdio
+//   memko-mcp --config configs/server.json --transport http --port 8788
 //
 // stdio 传输：供 Claude Desktop / Claude Code 等本地 MCP 客户端。
 // http 传输：POST /mcp（Streamable HTTP 风格），供 Cline 等远程客户端。

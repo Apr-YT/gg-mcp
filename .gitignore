@@ -26,7 +26,7 @@ build/ko/_dev/
 # 部署生成物：由 scripts/deploy.ps1 写入（含设备 wire_key，绝不能入库）
 configs/server.json
 # PC 侧的驱动节点 key 副本：deploy.ps1 写，结构护栏 check_key_plaintext.py 读。
-# 与设备 /data/adb/GG-Ghost/agentd.conf 同内容，绝不入库。
+# 与设备 /data/adb/memko/agentd.conf 同内容，绝不入库。
 configs/agentd.local.conf
 
 # 设备端部署目录
@@ -57,17 +57,17 @@ scripts/_archive/
 .workbuddy/
 
 # 临时演示产物
-gg-mcp-*.pptx
+memko-mcp-*.pptx
 slide-outline.md
 
 __pycache__/
 
-# gg-ui（imgui PC 界面）本地状态
-gg-ui.ini
-gg-ui.layout
-gg-ui-font.log
+# memko-ui（imgui PC 界面）本地状态
+memko-ui.ini
+memko-ui.layout
+memko-ui-font.log
 
-# gg-ui / AI 联动的运行时共享文件（进程间通信，不该入库）
+# memko-ui / AI 联动的运行时共享文件（进程间通信，不该入库）
 build/gg-shared/
 gg-results.csv
 gg-results.txt
@@ -75,3 +75,9 @@ gg-results.txt
 # AOCI 会话产物（仓库认知快照，由工具自动刷新，不入库）
 .aoci/
 aoci*.txt
+# UI 运行时布局（imgui 自动生成，每次改窗口大小都会变）
+memko-ui.ini
+memko-ui.layout
+# 改名前的同名残留，工作区可能还留着
+gg-ui.ini
+gg-ui.layout

@@ -42,7 +42,7 @@ C 枚举允许重复值且不报错，插进中间会与后面的自动值撞车
 
 - 未认证连接只放行 `PING` / `AUTH`，其余 `GGERR_PERM`。堵的是"设备上任意本地 App 连
   `127.0.0.1:34127` 就能拿到 root 能力"这个口子。
-- 密钥在 `/data/adb/GG-Ghost/wire.key`（0600，首启自动生成 32 字节随机 hex），
+- 密钥在 `/data/adb/memko/wire.key`（0600，首启自动生成 32 字节随机 hex），
   `--wire-key-file` 传给 agentd；PC 端 `wire_key` 必须一致，`deploy.ps1` 自动拉取回写。
 - 认证判定在 safe_mode / 驱动状态之前，失败响应不泄露引擎信息。
 - 比较用常数时间（`wire_auth.c`），避免按首个不同字节提前返回泄露前缀。

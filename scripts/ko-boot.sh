@@ -5,8 +5,8 @@
 # 不要再手工编辑设备上那份 —— 改了会被下次部署覆盖。
 #
 # 与部署侧（scripts/install_ko.sh、scripts/deploy.ps1）的约定：
-#   - 目录    /data/adb/GG-Ghost
-#   - 配置    /data/adb/GG-Ghost/agentd.conf（0600），键名 NK_MEM / NK_BRK
+#   - 目录    /data/adb/memko
+#   - 配置    /data/adb/memko/agentd.conf（0600），键名 NK_MEM / NK_BRK
 #             （旧名 RWPROC_MEM_KEY / RWPROC_BP_KEY 仍被识别）
 #   - 模块    ko/rw-driver_*.ko（内存）、ko/brk-driver_*.ko（断点）
 #             文件名带版本后缀，insmod 时按当前内核挑选
@@ -21,7 +21,7 @@
 # 断点模块为什么也要开机加载：硬件断点是 gg_watch_* 的前提，
 # 开机不加载的话每次重启都要手工 insmod。
 
-D=/data/adb/GG-Ghost
+D=/data/adb/memko
 LOG=$D/ko-boot.log
 CONF=$D/agentd.conf
 # 实际载入的模块指纹（tag file sha256 epoch），由本脚本与 install_ko.sh 共同追加。

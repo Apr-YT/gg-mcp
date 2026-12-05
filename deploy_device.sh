@@ -11,7 +11,7 @@ if [ "$(id -u)" != "0" ]; then
 fi
 
 echo "[1/3] 设置执行权限..."
-chmod 755 /data/local/tmp/ggmcp/gg-agentd
+chmod 755 /data/local/tmp/ggmcp/memko-agentd
 if [ $? -eq 0 ]; then
     echo "权限设置成功"
 else
@@ -24,6 +24,6 @@ sh /data/local/tmp/ggmcp/start_agentd.sh restart
 sleep 2
 
 echo "[3/3] 验证运行状态..."
-ps -A | grep gg-agentd
+ps -A | grep memko-agentd
 
 echo "=== 部署完成 ==="

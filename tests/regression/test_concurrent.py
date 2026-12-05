@@ -12,7 +12,7 @@ DESIGN.md §4.1 说 HTTP 下 httplib 线程池会并发进 call_tool，所以会
 
 用法:
   python tests/regression/test_concurrent.py [--n 16] [--rounds 3]
-  前置：build\\pc\\gg-ghost-mcp.exe 存在；设备在线（否则工具调用返回错误，但
+  前置：build\\pc\\memko-mcp.exe 存在；设备在线（否则工具调用返回错误，但
         那不是本脚本要判的事，只要求"有响应且 id 对得上"）
 
 退出码: 0=通过, 1=失败, 2=前置不满足
@@ -29,7 +29,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-EXE = os.path.join(ROOT, "build", "pc", "gg-ghost-mcp.exe")
+EXE = os.path.join(ROOT, "build", "pc", "memko-mcp.exe")
 CFG_REAL = os.path.join(ROOT, "configs", "server.json")
 PORT = 18788
 

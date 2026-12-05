@@ -35,7 +35,7 @@ KO 构建只认设备配置：`scripts/ko_layout_assert.h` 把设备 BTF 的 12 
 但不是设备上跑的 agentd）。
 
 **密钥**：驱动 key 运行期由 `insmod proc_key=<hex>` 传入，真值只在设备
-`/data/adb/GG-Ghost/agentd.conf`（0600）；PC 副本 `configs/agentd.local.conf`
+`/data/adb/memko/agentd.conf`（0600）；PC 副本 `configs/agentd.local.conf`
 供 `check_key_plaintext.py` 读取，两者都不入库。wire key 同级别：不入库、不入对话、不贴日志。
 `.ko` 外流等于 key 失效，只能重编重部署。
 

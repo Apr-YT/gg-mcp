@@ -79,7 +79,7 @@ pagemap 只跳确定为 absent 的页，因此不漏。
 结果集是**全局单例**（`g_eng`），PC 端用会话锁把整次工具调用串行化。这意味着
 UI 一 attach 就会 `session_drop`，AI 建的模糊基线直接没了。多结果集是已知缺口。
 
-- `results_save/load`：落 `/data/adb/GG-Ghost/results/`，load 离线校验全部条目。
+- `results_save/load`：落 `/data/adb/memko/results/`，load 离线校验全部条目。
 - `freeze_save/load`：并发下**全或无 + 单锁原子替换**。deserialize 先离线校验全部条目，
   任一条非法原表不动（半载入的冻结表＝用户以为全锁上、实际锁了一半）；
   替换必须在同一把锁内完成，循环线程正在逐条写回，逐条 add 会露出半旧半新中间态。
@@ -148,5 +148,5 @@ UI 一 attach 就会 `session_drop`，AI 建的模糊基线直接没了。多结
 
 ## 11. 二进制不得带特征字符串
 
-agentd 二进制 `strings` 不得出现 `GG-Ghost` / `gg-touch` / `GG_KO` 等特征。
+agentd 二进制 `strings` 不得出现 `memko` / `gg-touch` / `GG_KO` 等特征。
 验证方法见提交 `88d83cc`、`21b246d`。

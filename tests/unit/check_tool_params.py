@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-gg-mcp 工具参数一致性护栏（schema ↔ handler 参数键）
+memko-mcp 工具参数一致性护栏（schema ↔ handler 参数键）
 
 职责：交叉校验「对外声明的参数名」与「handler 实际读取的参数名」，把两类漂移
 当场暴露 —— 它们都不会报错，只会静默失效：

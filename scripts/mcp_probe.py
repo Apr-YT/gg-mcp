@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""mcp_probe.py — 以 stdio 驱动 gg-ghost-mcp.exe 做端到端自检
+"""mcp_probe.py — 以 stdio 驱动 memko-mcp.exe 做端到端自检
 
 和 device_probe.py 互补：那个直连 wire 看原始帧，这个走用户实际使用的 MCP 层
 （initialize → tools/call），能抓「schema 声明了但 session 没转发」「MCP 层参数
 收敛错」这类只有经过那一层才暴露的问题。
 
 用法：
-  python scripts/mcp_probe.py --exe build/pc/gg-ghost-mcp.exe \
+  python scripts/mcp_probe.py --exe build/pc/memko-mcp.exe \
       --key-file <wire.key> [--adb adb] [--serial 134d2f8] [--port 34127]
 
 前置：adb forward tcp:34127 tcp:34127 已建立、agentd 在跑。

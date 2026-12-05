@@ -1,7 +1,7 @@
 # TOOLCHAIN.md — 两条构建链
 
 > 换机器照着走。现状数字见 [PROJECT_MAP.md](PROJECT_MAP.md)。
-> 两条链互不相干：NDK 链产出 `gg-agentd`，WSL 链产出两个 KO。
+> 两条链互不相干：NDK 链产出 `memko-agentd`，WSL 链产出两个 KO。
 
 ## 1. NDK 链（agentd）
 
@@ -62,15 +62,15 @@ llvm-nm.exe --defined-only libcapstone.a | grep AArch64_get_insn_id
 scripts\build_ndk.bat [NDK 目录] [Capstone 目录]   :: 两个参数都可省
 ```
 
-脚本把 `agentd/*.c` + `third_party/cJSON.c` 编成 `build/agentd/gg-agentd`
+脚本把 `agentd/*.c` + `third_party/cJSON.c` 编成 `build/agentd/memko-agentd`
 （`-O3 -flto`，链 `libcapstone.a`，`-pie`）。任一阶段失败打印 `[FAIL]` 并非 0 退出。
 
 验收：
 
 ```bash
-llvm-readelf.exe -h build/agentd/gg-agentd | grep -E "Class:|Type:|Machine:"
+llvm-readelf.exe -h build/agentd/memko-agentd | grep -E "Class:|Type:|Machine:"
 #   ELF64 / DYN (Shared object file) / AArch64
-llvm-readelf.exe -d build/agentd/gg-agentd | grep FLAGS_1    # NOW PIE
+llvm-readelf.exe -d build/agentd/memko-agentd | grep FLAGS_1    # NOW PIE
 ```
 
 ### 1.3 常见报错
@@ -163,7 +163,7 @@ build/env 自动推导 → 布局断言 → clang 编译 → CRC 修补 → 拷�
 |---|---|
 | PowerShell | **7+（`pwsh`）**，<7 时脚本以退出码 2 结束 |
 | adb | 在 PATH，设备 `device` 状态；多设备传 `-Serial` |
-| root | KernelSU `su` 可用（写 `/data/adb/GG-Ghost`） |
+| root | KernelSU `su` 可用（写 `/data/adb/memko`） |
 | 驱动 key | 设备 `agentd.conf` 已有，或首次用 `-RwprocMemKey/-RwprocBpKey` 传入 |
 
 **为什么不兼容 5.1**：5.1 把原生命令写 stderr 的进度包成 `NativeCommandError` 并终止管道，

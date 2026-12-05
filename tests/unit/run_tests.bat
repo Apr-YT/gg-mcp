@@ -174,7 +174,7 @@ echo === test_dump ===
 "%ROOT%\build\pc\test_dump.exe"
 if errorlevel 1 ( echo [FAIL] test_dump & exit /b 1 )
 
-rem T-async gg-ui async task queue concurrency guardrail (BACKLOG P1-7):
+rem T-async memko-ui async task queue concurrency guardrail (BACKLOG P1-7):
 rem single-worker serialization (no overlap), FIFO order, no loss/dup under
 rem multi-threaded post, shutdown drops queued but finishes running, post-after-shutdown rejected.
 g++ -std=c++17 -O2 -Wall -I"%ROOT%" ^

@@ -162,7 +162,7 @@ void clients_set_frag(int fd, int on);
 
 /* ---------------- 部署根目录（运行期推导） ----------------
  * 所有落盘路径（results/freezes/dumps/wire.key.ephemeral）都以部署根目录为前缀，
- * 由 /proc/self/exe 的目录部分推导 —— 二进制里不再出现 /data/adb/GG-Ghost 这种
+ * 由 /proc/self/exe 的目录部分推导 —— 二进制里不再出现 /data/adb/memko 这种
  * 可直接 strings 命中的字面量。定义在 main.c，main() 一开始就解析完。 */
 extern char g_deploy_root[192];
 /* 拼出 <root>/<rel>，rel 可带 printf 格式。 */

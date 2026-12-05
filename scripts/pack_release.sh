@@ -9,7 +9,7 @@
 #   bash scripts/pack_release.sh --dry-run                 # 只打印会打哪些文件
 #   bash scripts/pack_release.sh --verify <包.sh>          # 自解到临时目录并校验
 #
-# 包内布局（解到 $DIR=/data/adb/GG-Ghost）：
+# 包内布局（解到 $DIR=/data/adb/memko）：
 #   ko/rw-driver_<ver>.ko   ko/brk-driver_<ver>.ko
 #   agentd.conf            0600，含 NK_MEM / NK_BRK
 #   install_ko.sh          原样放进包，unchanged
@@ -98,13 +98,13 @@ umask 077
 printf 'NK_MEM=%s\nNK_BRK=%s\n' "$mem_key" "$bp_key" > "$stage/payload/agentd.conf"
 chmod 600 "$stage/payload/agentd.conf"
 
-# 自解压头：解到 /data/adb/GG-Ghost，保留 agentd.conf 的 0600。
+# 自解压头：解到 /data/adb/memko，保留 agentd.conf 的 0600。
 cat > "$stage/head.sh" <<'HEAD'
 #!/system/bin/sh
 # 自解包：解开后调用 install_ko.sh 加载两个 ko。
 # 用法：su -c 'sh GG-release.sh'
 set -e
-DIR=/data/adb/GG-Ghost
+DIR=/data/adb/memko
 umask 077
 mkdir -p "$DIR"
 cd "$DIR"

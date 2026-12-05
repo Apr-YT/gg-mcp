@@ -1227,7 +1227,7 @@ json tool_context(Session::CallCtx& c, const json&) {
     json face;
     if (!ctx::load(&face)) {
         out["ui"] = json{{"running", false},
-                         {"hint", "没读到 build/gg-shared/context.json —— gg-ui 没启动过，"
+                         {"hint", "没读到 build/gg-shared/context.json —— memko-ui 没启动过，"
                                   "或者两个进程的 GG_SHARED_DIR / 工作目录不一致"}};
     } else {
         const bool alive = ctx::ui_alive(face);
@@ -1243,7 +1243,7 @@ json tool_context(Session::CallCtx& c, const json&) {
         out["ui"]["log_tail"]    = face.value("log_tail", json::array());
         out["ui"]["window"]      = face.value("window", json::object());
         if (!alive)
-            out["ui"]["hint"] = "上下文超过 3 秒没更新，gg-ui 可能已关闭；"
+            out["ui"]["hint"] = "上下文超过 3 秒没更新，memko-ui 可能已关闭；"
                                 "下面的 search/selected 只是它最后的状态";
     }
 
@@ -1271,8 +1271,8 @@ json tool_ui_command(Session::CallCtx& c, const json& a) {
     json face;
     if (!ctx::load(&face) || !ctx::ui_alive(face))
         return c.fail(GGERR_BUSY,
-                      "gg-ui 没在运行（context.json 缺失或超过 3 秒未更新）——"
-                      "先启动 build\\pc\\gg-ui.exe 再下发指令");
+                      "memko-ui 没在运行（context.json 缺失或超过 3 秒未更新）——"
+                      "先启动 build\\pc\\memko-ui.exe 再下发指令");
 
     static unsigned seq = 0;
     char idbuf[64];
@@ -1453,7 +1453,7 @@ const ToolEntry kTools[] = {
     {"memko_annotate_remove",  tool_annotate_remove,  false},
     {"memko_annotate_context", tool_annotate_context, false},
 
-    // UI 联动：和 gg-ui 共用一份工作上下文
+    // UI 联动：和 memko-ui 共用一份工作上下文
     {"memko_context",          tool_context,          false},
     {"memko_ui_command",       tool_ui_command,       false},
 };

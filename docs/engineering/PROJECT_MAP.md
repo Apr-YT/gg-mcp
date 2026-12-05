@@ -14,9 +14,9 @@ PC 上的 MCP 服务器 + 安卓 root 端 agentd + 两个内核模块，让 AI a
 
 | 层 | 产物 | 语言 | 位置 | 文件 | 行数 |
 |---|---|---|---:|---:|---:|
-| PC 侧 | `gg-ghost-mcp.exe` | C++17 | Windows | 14 | 4,214 |
-| PC 界面 | `gg-ui.exe` | C++17 + imgui | Windows | 2 | 2,538 |
-| 设备侧 | `gg-agentd` | C（NDK arm64） | Android root | 32 | 10,980 |
+| PC 侧 | `memko-mcp.exe` | C++17 | Windows | 14 | 4,214 |
+| PC 界面 | `memko-ui.exe` | C++17 + imgui | Windows | 2 | 2,538 |
+| 设备侧 | `memko-agentd` | C（NDK arm64） | Android root | 32 | 10,980 |
 | 协议 | `wire_protocol.h` | 纯 C | 双端共用 | 1 | 255 |
 | 内核侧 | `rw-driver.ko` / `brk-driver.ko` | C | Android kernel | 38 | 11,815 |
 
@@ -26,10 +26,10 @@ PC 上的 MCP 服务器 + 安卓 root 端 agentd + 两个内核模块，让 AI a
 ## 3. 通信链路
 
 ```
-MCP client ──JSON-RPC──▶ gg-ghost-mcp ──20B 头 + JSON──▶ adb forward tcp:34127
+MCP client ──JSON-RPC──▶ memko-mcp ──20B 头 + JSON──▶ adb forward tcp:34127
                               │                                │
                               │                                ▼
-                              │                           gg-agentd
+                              │                           memko-agentd
                               │                                │
                               │            ioctl([33B 头][payload])  或  read()
                               │                                ▼
@@ -169,7 +169,7 @@ INST_PROCESS_HWBP_ALL、UNHIDE_KERNEL_MODULE、ANON_GET_FD、CLEAR_HIT_BUF。
 工具数取 `python tests\unit\check_dispatch_consistency.py` 的输出；命令数取
 `shared/wire_protocol.h` 的枚举（去掉哨兵与占位）。
 
-当前产物：`gg-ghost-mcp.exe`、`gg-ui.exe`、`gg-agentd`（ELF64 AArch64 PIE，
+当前产物：`memko-mcp.exe`、`memko-ui.exe`、`memko-agentd`（ELF64 AArch64 PIE，
 仅 NEEDED `libc.so`/`libdl.so`）、
 `build/ko_built/rw-driver_6.12.69-android16-6-4k.ko`（50,824 B）、
 `brk-driver_6.12.69-android16-6-4k.ko`（70,768 B）。

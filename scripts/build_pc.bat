@@ -1,5 +1,5 @@
 @echo off
-rem build_pc.bat - build PC-side gg-ghost-mcp with MinGW g++
+rem build_pc.bat - build PC-side memko-mcp with MinGW g++
 setlocal
 set ROOT=%~dp0..
 set OUT=%ROOT%\build\pc
@@ -13,11 +13,11 @@ g++ -std=c++17 -O3 -flto -march=native -Wall -Wextra ^
   "%ROOT%\server\session.cpp" ^
   "%ROOT%\server\annotations.cpp" ^
   "%ROOT%\server\device\agent_client.cpp" ^
-  -o "%OUT%\gg-ghost-mcp.exe" -lws2_32
+  -o "%OUT%\memko-mcp.exe" -lws2_32
 
 if errorlevel 1 (
   echo [FAIL] PC build failed
   exit /b 1
 )
-echo [OK] %OUT%\gg-ghost-mcp.exe
+echo [OK] %OUT%\memko-mcp.exe
 endlocal

@@ -483,7 +483,7 @@ static void *conn_thread(void *arg) {
 /* ---------------- 主入口 ---------------- */
 
 /* ---------------- 部署根目录（运行期推导） ----------------
- * 二进制里不出现 /data/adb/GG-Ghost 字面量：从 /proc/self/exe 取目录部分。
+ * 二进制里不出现 /data/adb/memko 字面量：从 /proc/self/exe 取目录部分。
  * 部署路径换了（假目录/改名）也不用重编。 */
 char g_deploy_root[192] = ".";
 static char g_eph_key_path[256];

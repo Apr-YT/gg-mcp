@@ -7,10 +7,10 @@
 
 1. 设备上 agentd 在跑（进程名被伪装成 `gdm`），两个模块已 insmod
 2. `adb forward tcp:34127 tcp:34127`
-3. 握手密钥：设备 `/data/adb/GG-Ghost/wire.key`（root 读）
+3. 握手密钥：设备 `/data/adb/memko/wire.key`（root 读）
 
 ```powershell
-adb shell "su -c 'cp /data/adb/GG-Ghost/wire.key /data/local/tmp/wire.key'"
+adb shell "su -c 'cp /data/adb/memko/wire.key /data/local/tmp/wire.key'"
 adb pull /data/local/tmp/wire.key D:\tmp\wire.key
 ```
 

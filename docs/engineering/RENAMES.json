@@ -43,7 +43,7 @@
     },
     "docs/engineering/GG-GHOST.md": {
       "to": "docs/engineering/TOUCH.md",
-      "why": "ghost 一名三指（产品 / 未实现的触摸模块 / 仓库名）。这份文档讲的是触摸域，产品层保留 gg-mcp。"
+      "why": "ghost 一名三指（产品 / 未实现的触摸模块 / 仓库名）。这份文档讲的是触摸域，产品层保留 memko-mcp。"
     },
     "configs/gg-ghost.json": {
       "to": "configs/server.json",

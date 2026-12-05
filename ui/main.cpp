@@ -1,12 +1,12 @@
-// gg-ui — PC 侧内存搜索界面（imgui + Win32 + D3D11）
+// memko-ui — PC 侧内存搜索界面（imgui + Win32 + D3D11）
 //
 // 设计取向：
 //   - **零第三方运行时依赖**：imgui 源码内联，窗口/D3D11 全用系统库。
 //   - **不碰 agentd 协议**：全部操作走 server 的 Session::call_tool，与 MCP
 //     客户端同一条路径 —— 协议改了这里不用跟着改。
-//   - 配置读 configs/server.json，与 gg-ghost-mcp.exe 同源（含 adb/serial/wire_key）。
+//   - 配置读 configs/server.json，与 memko-mcp.exe 同源（含 adb/serial/wire_key）。
 //
-// 用法：在项目根目录运行 build\pc\gg-ui.exe（配置是相对路径）。
+// 用法：在项目根目录运行 build\pc\memko-ui.exe（配置是相对路径）。
 #include <windows.h>
 #include <d3d11.h>
 
@@ -1413,7 +1413,7 @@ static json ui_run_cmd(const json& cmd) {
     auto need_session = [&]() -> bool {
         if (!g_app.sess || !g_app.connected) {
             out["ok"] = false;
-            out["err"] = "gg-ui 尚未连接设备";
+            out["err"] = "memko-ui 尚未连接设备";
             return false;
         }
         return true;
@@ -1630,13 +1630,13 @@ static bool same_line_or_wrap(float need_w) {
 }
 
 /* ---- 可拖分隔条的尺寸持久化 ----
- * 存 gg-ui.layout，与 gg-ui.ini 同目录的独立小文件。为什么不用
+ * 存 memko-ui.layout，与 memko-ui.ini 同目录的独立小文件。为什么不用
  * ImGuiSettingsHandler 挂进同一个 ini：那要写 ReadLine/WriteAll 两个回调 +
  * 注册，约 40 行，收益只是"少一个文件"；独立文件还能白拿一条好处 ——
  * **旧 ini 里没有这些键，天然不存在"旧值覆盖新字段"的冲突**：
  * 文件不存在就用默认值（300 / 280 / 116、左栏展开），升级零迁移。
  * 读失败/值越界一律夹回合法区间，坏文件最坏也就是恢复默认。 */
-static const char* kLayoutPath = "gg-ui.layout";
+static const char* kLayoutPath = "memko-ui.layout";
 
 static void save_layout() {
     FILE* f = fopen(kLayoutPath, "w");
@@ -2291,7 +2291,7 @@ int main(int argc, char** argv) {
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
-    io.IniFilename = "gg-ui.ini";     // 窗口布局落盘，下次启动保持
+    io.IniFilename = "memko-ui.ini";     // 窗口布局落盘，下次启动保持
     load_layout();                    // 自绘分隔条的宽高（独立小文件，见 kLayoutPath）
     ImGui::StyleColorsDark();
     load_fonts();

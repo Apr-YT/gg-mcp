@@ -30,11 +30,11 @@ if ($LASTEXITCODE -ne 0) { throw "hwbp_smoke 编译失败" }
 & $Adb push "$Root\build\native\hwbp_smoke" "$DevDir/hwbp_smoke" 2>$null | Out-Null
 & $Adb shell "chmod 755 $DevDir/hwbp_smoke" 2>$null | Out-Null
 
-# 3) 节点 key 只在设备侧现取：root 读 /data/adb/GG-Ghost/agentd.conf 再展开，
+# 3) 节点 key 只在设备侧现取：root 读 /data/adb/memko/agentd.conf 再展开，
 #    不经过 PC 变量，也不进任何命令行参数（argv 在 /proc/<pid>/cmdline 里可见）。
 #    旧写法从本地 scripts\start_agentd.sh 读 RWPROC_BP_KEY，那份文件里已无真值。
 Write-Host "== hwbp 裸请求冒烟 ==" -ForegroundColor Cyan
-$inner = ". /data/adb/GG-Ghost/agentd.conf; GG_BP_KEY=`$RWPROC_BP_KEY $DevDir/hwbp_smoke"
+$inner = ". /data/adb/memko/agentd.conf; GG_BP_KEY=`$RWPROC_BP_KEY $DevDir/hwbp_smoke"
 $remoteProbe = "su -c '" + $inner + "'; echo __SMOKE_RC=`$?"
 $out = & $Adb shell $remoteProbe
 $rc = -1

@@ -5,7 +5,7 @@
 AI 客户端调一个 MCP 工具，从发出到收到响应要多久。链路：
 
 ```
-MCP client -> gg-ghost-mcp -> adb forward -> agentd -> KO -> 回程
+MCP client -> memko-mcp -> adb forward -> agentd -> KO -> 回程
 ```
 
 测的是**整条链**，不是设备侧单函数耗时（那由 `tests/integration/lat_probe.py` 覆盖）。
@@ -32,7 +32,7 @@ python tests\bench\bench_mcp.py --iters 50   # 改迭代次数
 环境：
 
 - 设备 `134d2f8`，Redmi myron，内核 `6.12.69-android16-6-4k`
-- `rw-driver.ko` `ED996D22…`、`brk-driver.ko` `7EC6203F…`、`gg-agentd` `41708B77…`
+- `rw-driver.ko` `ED996D22…`、`brk-driver.ko` `7EC6203F…`、`memko-agentd` `41708B77…`
 
 | tool | measures | n | ok | p50 | p95 | max |
 |---|---|---:|---:|---:|---:|---:|

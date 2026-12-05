@@ -21,7 +21,10 @@ $Root = Split-Path $PSScriptRoot -Parent
 $Adb = "adb"
 $DeviceArg = if ($Serial) { @("-s", $Serial) } else { @() }
 $Port = 34127
-$DevDir = "/data/adb/GG-Ghost"
+$DevDir = "/data/adb/memko"
+# 改名前的设备目录。设备上可能还留着 agentd.conf，新目录没有就搬过来，
+# 见 1.5) 的迁移分支。只作为升级兼容保留，不再往里写东西。
+$LegacyDevDir = "/data/adb/GG-Ghost"
 
 # 0) 运行环境前置检查：PowerShell 7+ only。
 # 为什么不做 5.1 兼容：本脚本依赖 `& adb ... 2>&1` 捕获 stderr、多层引号
@@ -107,7 +110,7 @@ try { Adb-Sh "su -c ""sh $DevDir/start_agentd.sh stop""" | Out-Null } catch { }
 # 中文路径(如仓库在 "工具\")必然乱码。先把产物暂存到无中文临时目录再 push。
 $Stage = Join-Path $env:TEMP "ggmcp_stage"
 New-Item -ItemType Directory -Force -Path $Stage | Out-Null
-Copy-Item "$Root\build\agentd\gg-agentd" "$Stage\gdm" -Force
+Copy-Item "$Root\build\agentd\memko-agentd" "$Stage\gdm" -Force
 Copy-Item "$Root\scripts\start_agentd.sh" $Stage -Force
 Copy-Item "$Root\scripts\install_ko.sh" $Stage -Force
 Copy-Item "$Root\scripts\ko-boot.sh" $Stage -Force
@@ -145,6 +148,12 @@ Adb-Sh "su -c ""chmod 755 /data/adb/service.d/99-gg-ko.sh""" | Out-Null
 $confTmp = Join-Path $env:TEMP "ggmcp_agentd.conf"
 $existingConf = ""
 try { $existingConf = (Adb-Sh "su -c ""cat $DevDir/agentd.conf 2>/dev/null""") -join "`n" } catch { }
+# 改名前的目录：2026-12-05 之前设备端装在 $LegacyDevDir。新目录还没 conf 就先从
+# 旧位置搬 —— 否则升级后被当成首次部署，会要求重传 key；key 丢了只能重编 .ko。
+if (-not $existingConf) {
+    try { $existingConf = (Adb-Sh "su -c ""cat $LegacyDevDir/agentd.conf 2>/dev/null""") -join "`n" } catch { }
+    if ($existingConf) { Write-Host ("  从旧目录 {0} 迁移 agentd.conf" -f $LegacyDevDir) -ForegroundColor Yellow }
+}
 if (-not $NKMem -and $existingConf -match 'NK_MEM=([0-9a-fA-F]+)') { $NKMem = $Matches[1] }
 if (-not $NKBRK -and $existingConf -match 'NK_BRK=([0-9a-fA-F]+)') { $NKBRK = $Matches[1] }
 # 旧设备上的 agentd.conf 用 RWPROC_* 键名，升级后仍要能读回（否则会被迫重传 key）。
@@ -426,5 +435,5 @@ if ($selfCheckFail -gt 0) {
 Write-Host ""
 Write-Host "== 部署完成 ==" -ForegroundColor Green
 Write-Host "启动 PC 端 MCP 服务器:"
-Write-Host "  build\pc\gg-ghost-mcp.exe --config configs\server.json --transport http --port 8788"
+Write-Host "  build\pc\memko-mcp.exe --config configs\server.json --transport http --port 8788"
 Write-Host "然后调 memko_kernel_status 验证: 期望 state=kernel-driver"

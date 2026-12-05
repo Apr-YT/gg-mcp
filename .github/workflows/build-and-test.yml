@@ -20,14 +20,14 @@ jobs:
           g++ -std=c++17 -O2 -Wall -Wextra -I third_party -I shared -I server \
             server/main.cpp server/mcp/protocol.cpp server/mcp/schema.cpp server/session.cpp \
             server/annotations.cpp server/device/agent_client.cpp \
-            -o build/pc/gg-ghost-mcp -lpthread
-          ls -lh build/pc/gg-ghost-mcp
+            -o build/pc/memko-mcp -lpthread
+          ls -lh build/pc/memko-mcp
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: gg-ghost-mcp-linux
-          path: build/pc/gg-ghost-mcp
+          name: memko-mcp-linux
+          path: build/pc/memko-mcp
 
   # Job 2: unit tests on Windows (MinGW), mirrors tests/unit/run_tests.bat
   unit-tests:
@@ -107,9 +107,9 @@ jobs:
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: gg-agentd-android
+          name: memko-agentd-android
           path: |
-            build/agentd/gg-agentd
+            build/agentd/memko-agentd
             build/native/libKernelGg.so
             build/native/lib5_stub
 

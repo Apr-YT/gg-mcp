@@ -1,7 +1,7 @@
 @echo off
 rem build_ui.bat - build the PC-side search UI (imgui + Win32 + D3D11)
 rem
-rem Output: build\pc\gg-ui.exe  (statically linked, only system DLLs at runtime)
+rem Output: build\pc\memko-ui.exe  (statically linked, only system DLLs at runtime)
 rem
 rem imgui is vendored under third_party\imgui (v1.91.9, trimmed to what we compile).
 rem If it is missing:
@@ -40,12 +40,12 @@ g++ -std=c++17 -O2 -w -static -static-libgcc -static-libstdc++ ^
   "%ROOT%\third_party\imgui\imgui_widgets.cpp" ^
   "%ROOT%\third_party\imgui\backends\imgui_impl_win32.cpp" ^
   "%ROOT%\third_party\imgui\backends\imgui_impl_dx11.cpp" ^
-  -o "%OUT%\gg-ui.exe" ^
+  -o "%OUT%\memko-ui.exe" ^
   -lws2_32 -ld3d11 -ldxgi -ld3dcompiler -ldwmapi -lgdi32
 
 if errorlevel 1 (
-  echo [FAIL] gg-ui build failed
+  echo [FAIL] memko-ui build failed
   exit /b 1
 )
-echo [OK] %OUT%\gg-ui.exe
+echo [OK] %OUT%\memko-ui.exe
 endlocal

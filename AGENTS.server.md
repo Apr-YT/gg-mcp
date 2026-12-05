@@ -53,12 +53,12 @@ wire 层任何"分两次写"的东西（header/body 分开、分片、chunked）
 ## 4. 鉴权：空 key 是 fail-closed
 
 未指定 `--wire-key` / `--wire-key-file` 时生成 16 字节临时密钥，落盘
-`/data/adb/GG-Ghost/wire.key.ephemeral`（0600）并复用，stderr 打印。
+`/data/adb/memko/wire.key.ephemeral`（0600）并复用，stderr 打印。
 `/dev/urandom` 不可读就拒绝启动。AUTH 的空 key 分支直接拒绝。
 
 手工调试：不传 key 启动时，客户端要用启动日志里那串临时 key（或读设备上的 `.ephemeral`）。
 `start_agentd.sh start` 在端口被别的实例占用时会误报"已启动"（只按 pidfile 判断），
-手工 `setsid` 起过实例后先 `kill $(pidof gg-agentd)`。
+手工 `setsid` 起过实例后先 `kill $(pidof memko-agentd)`。
 
 `ct_equal` 必须常量时间，密钥永不进日志。
 
@@ -101,7 +101,7 @@ stdout 重定向时默认全缓冲，用例挂住会整体丢输出，必须 `se
 
 ## 7. UI：与 server 同库，不走 wire
 
-`gg-ui` 直接链接 `server/session.cpp`，调 `Session::call_tool(name, args)`。
+`memko-ui` 直接链接 `server/session.cpp`，调 `Session::call_tool(name, args)`。
 协议、参数校验、新工具自动继承，加前端不用碰 wire。
 
 - **imgui 必须用稳定 tag**（当前 vendored v1.91.9）。用 master（1.93 WIP）时字体加载成功、

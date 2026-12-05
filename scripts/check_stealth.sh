@@ -7,14 +7,14 @@
 # 未 strip 的产物直接 FAIL —— 这些不需要 root 也能看出来。
 #
 # 用法：adb push 到设备后
-#   su -c 'sh /data/adb/GG-Ghost/check_stealth.sh'
+#   su -c 'sh /data/adb/memko/check_stealth.sh'
 #
 # 退出码：有 FAIL 时为 1，便于脚本串联。
 
 # 节点 key 不再写死在本脚本里：与 start_agentd.sh 共用同一份部署配置
-# /data/adb/GG-Ghost/agentd.conf（0600，由 deploy.ps1 生成）。
+# /data/adb/memko/agentd.conf（0600，由 deploy.ps1 生成）。
 # 调试时仍可用环境变量 MEMKEY/BPKEY 显式覆盖。
-CONF=/data/adb/GG-Ghost/agentd.conf
+CONF=/data/adb/memko/agentd.conf
 [ -r "$CONF" ] && . "$CONF"
 MEMKEY=${MEMKEY:-${NK_MEM:-}}
 BPKEY=${BPKEY:-${NK_BRK:-}}
@@ -129,7 +129,7 @@ fi
 # 做法：取最后一次 "starting (port=" 之后的全部内容再 grep；连启动标记都
 # 没有（日志被 rotate）时退回全文件 grep —— 有 channel OK 就说明模块可用。
 if [ -n "$pid" ]; then
-    LOG=/data/adb/GG-Ghost/agentd.log
+    LOG=/data/adb/memko/agentd.log
     if awk '/starting \(port=/{buf=""} {buf=buf $0 "\n"} END{printf "%s", buf}' "$LOG" 2>/dev/null | grep -q 'channel OK'; then
         ok "agentd self-test channel OK（本次启动）"
     elif grep -q 'channel OK' "$LOG" 2>/dev/null; then
@@ -142,7 +142,7 @@ fi
 # 11. .ko 静态特征（2026-11-27）：交付物里不许带构建机痕迹。
 #     .debug_* 只可能来自未 strip 的产物；.symtab 反过来必须保留（内核加载要解析重定位）。
 #     不依赖 readelf/llvm-objdump：段名与字符串都是 ASCII，tr 掉 NUL 后直接 grep。
-KO_DIR=/data/adb/GG-Ghost/ko
+KO_DIR=/data/adb/memko/ko
 if [ -d "$KO_DIR" ]; then
     for ko in "$KO_DIR"/*.ko; do
         [ -f "$ko" ] || continue
@@ -169,8 +169,8 @@ fi
 
 # 12. agentd 二进制静态特征：可执行文件不需要 .symtab，带着就是白送符号名；
 #     部署路径/模块名则是 strings 一眼能捞到的指纹。
-AGENTD=/data/adb/GG-Ghost/gdm
-[ -f "$AGENTD" ] || AGENTD=/data/adb/GG-Ghost/gg-agentd
+AGENTD=/data/adb/memko/gdm
+[ -f "$AGENTD" ] || AGENTD=/data/adb/memko/memko-agentd
 if [ -f "$AGENTD" ]; then
     if tr -d '\000' < "$AGENTD" 2>/dev/null | grep -qE '\.debug_(info|line|str|abbrev)'; then
         bad "agentd 残留 .debug_*（未 strip）"
@@ -182,7 +182,7 @@ if [ -f "$AGENTD" ]; then
     else
         ok "agentd 已去 .symtab"
     fi
-    n=$(tr -d '\000' < "$AGENTD" 2>/dev/null | grep -c '/data/adb/GG-Ghost')
+    n=$(tr -d '\000' < "$AGENTD" 2>/dev/null | grep -c '/data/adb/memko')
     [ "$n" -eq 0 ] && ok "agentd 无部署路径明文" || bad "agentd 含部署路径明文"
     n=$(tr -d '\000' < "$AGENTD" 2>/dev/null | grep -cE 'rwproc33|rwNova')
     [ "$n" -eq 0 ] && ok "agentd 无模块名指纹" || bad "agentd 含模块名指纹"

@@ -8,8 +8,8 @@ rem
 rem usage: double-click, or scripts\start_server.bat [--port 8788]
 cd /d "%~dp0.."
 echo [start_server] cwd = %CD%
-if not exist "build\pc\gg-ghost-mcp.exe" (
-    echo [start_server] ERROR: build\pc\gg-ghost-mcp.exe not found. Run scripts\build_pc.bat first.
+if not exist "build\pc\memko-mcp.exe" (
+    echo [start_server] ERROR: build\pc\memko-mcp.exe not found. Run scripts\build_pc.bat first.
     pause
     exit /b 1
 )
@@ -20,4 +20,4 @@ if not exist "configs\server.json" (
 )
 rem Exit code passthrough: a started process exits immediately when the exe
 rem rejects config or port - keep the window open so the reason is readable.
-start "GG-MCP-Server" cmd /c ""build\pc\gg-ghost-mcp.exe" --config "configs\server.json" --transport http --port 8788 %* & if errorlevel 1 pause"
+start "GG-MCP-Server" cmd /c ""build\pc\memko-mcp.exe" --config "configs\server.json" --transport http --port 8788 %* & if errorlevel 1 pause"

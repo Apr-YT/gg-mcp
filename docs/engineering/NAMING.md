@@ -1,7 +1,7 @@
 # 命名审计
 
 本仓库的命名是四代叠加出来的：上游 afei 的 `rwProcMem33` / `hwBreakpointProc_module`、
-自研时期的 `rwNova`、改名后的 `rw-driver` / `brk-driver`、以及产品名 `gg-ghost-mcp`。
+自研时期的 `rwNova`、改名后的 `rw-driver` / `brk-driver`、以及产品名 `memko-mcp`。
 每一代都留在文件系统里，所以同一个东西常有四个名字，不同东西常共用一个名字。
 
 本文只做两件事：列出对不上的地方，给出可执行的改法。共 42 条，分五层。
@@ -60,7 +60,7 @@ AFEI_CHANGES.md、7 个示例工程），目录名已不含项目名。`docs/arc
 
 ### A3. UI 放在工具脚本目录里
 
-`tools/gg-ui/` 2,538 行、两个文件，是产品组件（AI 与人的共享操作界面），却和 20 个一次性
+`tools/memko-ui/` 2,538 行、两个文件，是产品组件（AI 与人的共享操作界面），却和 20 个一次性
 逆向脚本平铺在同一层。`PROJECT_MAP` 已经把它单列为独立进程，目录没跟上。
 
 **方案**：移到 `ui/`。`scripts/build_ui.bat`、`scripts/start_ui.bat` 的路径跟改。
@@ -253,11 +253,11 @@ Remove-Item "$Stage\ko\rwNova33*.ko"
 
 | 指 | 在哪 |
 |---|---|
-| 产品（MCP 服务器） | `gg-ghost-mcp.exe`、`configs/server.json` |
+| 产品（MCP 服务器） | `memko-mcp.exe`、`configs/server.json` |
 | 未实现的触摸模块 | `GGCMD_GHOST_TAP/SWIPE`、`memko_ghost_tap/swipe`、`docs/engineering/GG-GHOST.md` |
-| 仓库名 | `gg-mcp` |
+| 仓库名 | `memko-mcp` |
 
-**方案**：产品层用 `gg-mcp`（`configs/server.json`、`server.example.json`）；
+**方案**：产品层用 `memko-mcp`（`configs/server.json`、`server.example.json`）；
 触摸域改名 `touch`（`GGCMD_TOUCH_TAP`、`gg_touch_tap`）；`GG-GHOST.md` 改名 `TOUCH.md`。
 命令值与工具名的改动放到第 4 波。
 
@@ -523,7 +523,7 @@ Makefile 指回仓库路径，那会把构建机绝对路径写进 `.ko` 的 `.r
 | `agentd/version.{c,h}` | `agentd/ko_version.{c,h}` | B8 |
 | `agentd/engine_internal.h` | `agentd/agentd_internal.h` | B9，三个空宏留待第 3 波随拆分一起删 |
 | `tests/unit/wtest.cpp` | `tools/wire_cli.cpp` | B12，`usage:` 一并改 |
-| `tools/gg-ui/{main.cpp,async_runner.h}` | `ui/{main.cpp,async_runner.h}` | A3 |
+| `tools/memko-ui/{main.cpp,async_runner.h}` | `ui/{main.cpp,async_runner.h}` | A3 |
 | `tools/ggghost.py` | `tools/gg_client.py` | A4，6 个脚本的 `from gg_client import` 跟改 |
 | `docs/engineering/GG-GHOST.md` | `docs/engineering/TOUCH.md` | C1 |
 | `configs/gg-ghost{,.example}.json` | `configs/server{,.example}.json` | C1，`.gitignore` / `main.cpp` 默认值 / `deploy.ps1` 同步 |
@@ -591,9 +591,9 @@ D9（63 个工具名统一，新旧名并存一个周期）、C1（`GHOST` → `
 | 启动日志 | `rwnova-boot.log` | `ko-boot.log` |
 
 **验证：三个二进制逐字节相同。** 改的全是注释与 PC 侧文案，重编后
-`rw-driver.ko`（`ED996D22…`）、`brk-driver.ko`（`7EC6203F…`）、`gg-agentd`
+`rw-driver.ko`（`ED996D22…`）、`brk-driver.ko`（`7EC6203F…`）、`memko-agentd`
 （`457F0485…`）的 SHA256 与改前一致，CRC 修补 `patched=42 same=64 missing=0`。
-`gg-ghost-mcp.exe` / `gg-ui.exe` 有变化，因为改了 schema 里给人看的中文描述——预期内。
+`memko-mcp.exe` / `memko-ui.exe` 有变化，因为改了 schema 里给人看的中文描述——预期内。
 
 **明确不动**（是契约与证据，不是遗留）：
 

@@ -7,23 +7,23 @@
 
 | 组件 | 位置 | 语言 | 职责 |
 |---|---|---|---|
-| `gg-ghost-mcp` | PC（Windows） | C++17 | MCP 协议面（stdio / HTTP）、63 个工具、会话锁、adb forward |
-| `gg-ui` | PC（Windows） | C++17 + imgui | 人工搜索前端；**直接链 `Session::call_tool`**，不走 MCP 传输 |
-| `gg-agentd` | 设备（root） | C（NDK arm64） | 驱动通道对接、进程/maps、搜索/冻结/监视引擎 |
+| `memko-mcp` | PC（Windows） | C++17 | MCP 协议面（stdio / HTTP）、63 个工具、会话锁、adb forward |
+| `memko-ui` | PC（Windows） | C++17 + imgui | 人工搜索前端；**直接链 `Session::call_tool`**，不走 MCP 传输 |
+| `memko-agentd` | 设备（root） | C（NDK arm64） | 驱动通道对接、进程/maps、搜索/冻结/监视引擎 |
 | KO 模块 | 设备内核 | C | `rw-driver`（内存读写 + GG-TOUCH）/ `brk-driver`（硬件断点） |
 
-`gg-ui` 与 `gg-ghost-mcp` 是**两个进程、同一条下游链路**，都通过 wire 连 agentd。
+`memko-ui` 与 `memko-mcp` 是**两个进程、同一条下游链路**，都通过 wire 连 agentd。
 agentd 的引擎是全局单例，所以两者看到同一个 attach 目标与同一份结果集——
 这正是"UI ↔ AI 联动"几乎零成本的原因（见 `GG_UI.md`），也是"不能各看各的进程"的原因。
 
 ## 2. 端到端链路
 
 ```
-AI client ──MCP(JSON-RPC)──▶ gg-ghost-mcp ─┐
+AI client ──MCP(JSON-RPC)──▶ memko-mcp ─┐
                                            ├─ wire 20B 帧 + JSON ─▶ adb forward tcp:34127
-人工操作 ──imgui──▶ gg-ui ──Session::call──┘                              │
+人工操作 ──imgui──▶ memko-ui ──Session::call──┘                              │
                                                                           ▼
-                                                                     gg-agentd
+                                                                     memko-agentd
                                                                           │ ioctl / read
                                                                           ▼
                                                         rw-driver / brk-driver
@@ -69,7 +69,7 @@ agentd 启动
 - 精确/区间/AoB：256KB 分块 + 4 worker 按 region 分片，跨块留 carry。
 - 模糊搜索：`unknown_init` 全置候选 + 256MB 快照；`refine` 逐元素比较收缩位图，候选够少时物化。
 - 冻结：独立线程每 100ms 回写，失败条目自动停写。
-- 区域快照：落盘在设备端（`/data/adb/GG-Ghost/dumps/`），大区域不走 wire。
+- 区域快照：落盘在设备端（`/data/adb/memko/dumps/`），大区域不走 wire。
 - 会话：单目标进程，操作经 `g_eng.mtx` 串行化。
 
 ## 5. 已删除的链路
@@ -87,7 +87,7 @@ wire 命令码 28/29/37/38/39 作为**占位**保留（删掉会让后续命令�
 
 | 位置 | 内容 |
 |---|---|
-| 设备 `/data/adb/GG-Ghost/` | `gg-agentd`、`agentd.conf`（含两把驱动 key，0600）、`wire.key`、`dumps/`、`freezes/`、`results/` |
+| 设备 `/data/adb/memko/` | `memko-agentd`、`agentd.conf`（含两把驱动 key，0600）、`wire.key`、`dumps/`、`freezes/`、`results/` |
 | 设备 `/data/local/tmp/ggmcp/` | 部署中转（`deploy.ps1` 生成 `install_ko.sh` / `start_agentd.sh`） |
 | PC `configs/server.json` | 运行配置（**部署生成物、不入库**；模板 `server.example.json`） |
 | PC `configs/agentd.local.conf` | 驱动 key 副本，只给 key 明文护栏读，**不入库** |

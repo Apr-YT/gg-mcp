@@ -309,7 +309,7 @@ int AgentClient::ensure_connected_locked() {
         }
     }
     last_error = "connect 127.0.0.1:" + std::to_string(cfg_.agent_port) +
-                 " failed (is gg-agentd running? adb forward ok?)";
+                 " failed (is memko-agentd running? adb forward ok?)";
     /* 两种连接方式都失败了。区分原因决定要不要让上层退避：
      *   设备在   → +2，允许重试（agentd 重启窗口，P0-6 的场景）
      *   设备不在 → -4，立刻失败。重试预算 30 秒对"没有设备"没有任何意义，
