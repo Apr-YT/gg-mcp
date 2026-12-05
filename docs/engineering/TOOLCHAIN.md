@@ -171,13 +171,13 @@ build/env 自动推导 → 布局断言 → clang 编译 → CRC 修补 → 拷�
 `su -c "..."` 再裹 `sh -c '...'` 的三段引号传参在 5.1 与 7 上规则不同，`&&`、`$?` 会被吃掉。
 实际症状是脚本跑到读 key 那步才报「缺少驱动节点 key」，排查成本远高于让用户装 pwsh。
 
-## 4. 逆向素材外置（`D:\compile\GG-mcp-assets`）
+## 4. 逆向素材外置（`D:\compile\memko-assets`）
 
 目标库、设备厂商 KO、实验截图与一次性脚本约 510 MB，不属于源码树。2026-12-05 迁到
-仓库同级的 `GG-mcp-assets/`，源码树里只留**目录联接（junction）与硬链接**。
+仓库同级的 `memko-assets/`，源码树里只留**目录联接（junction）与硬链接**。
 
 ```
-D:\compile\GG-mcp-assets\
+D:\compile\memko-assets\
 ├── ue4/        libUE4.so                     168 MB  目标库，arm64_globals / ue4_* 用
 ├── devmod/     all/ (408 .ko) + modules.tar  261 MB  CRC 映射源，build_ko.sh 用
 ├── device/     _device_config.gz                     设备内核 config 备份
@@ -199,8 +199,8 @@ WSL 侧经 `/mnt/d/` 能正常跟随 junction，实测迁移后 `build_ko.sh all
 **重建命令**（新机器或链接被清掉时）：
 
 ```powershell
-New-Item -ItemType Junction -Path build\devmod -Target D:\compile\GG-mcp-assets\devmod
-New-Item -ItemType HardLink -Path build\libUE4.so -Target D:\compile\GG-mcp-assets\ue4\libUE4.so
+New-Item -ItemType Junction -Path build\devmod -Target D:\compile\memko-assets\devmod
+New-Item -ItemType HardLink -Path build\libUE4.so -Target D:\compile\memko-assets\ue4\libUE4.so
 ```
 
 **三个坑**：
